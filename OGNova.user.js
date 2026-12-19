@@ -7472,7 +7472,9 @@
     const PTRE_URL = 'https://ptre.chez.gg/scripts/';
     const PTRE_LOG_KEY = `${NS}:ptreLog`;
     const ptreKey = () => String(settings().ptreKey || '').trim();
-    function ptreServer() { const lang = (document.querySelector('meta[name="ogame-language"]')?.content || document.documentElement.lang || 'fr').slice(0, 2); const id = (location.host.match(/^s(\d+)-/) || [])[1] || ''; return { lang, id }; }
+    // Pays et numéro lus dans l'hôte (s115-sk → sk / 115) comme OGLight : la méta ogame-language donne la langue de l'interface,
+    // qui peut différer de la communauté du serveur (compte en français sur un serveur sk) et enverrait les rapports au mauvais univers PTRE.
+    function ptreServer() { const m = location.host.match(/^s(\d+)-([a-z]+)\./i) || []; const lang = (m[2] || document.querySelector('meta[name="ogame-language"]')?.content || document.documentElement.lang || 'fr').slice(0, 2).toLowerCase(); const id = m[1] || ''; return { lang, id }; }
     function ptreLog(code, message) { const log = pmLoad(PTRE_LOG_KEY, []); log.push({ t: Date.now(), code, message: String(message || '').slice(0, 200) }); while (log.length > 15) log.shift(); pmSave(PTRE_LOG_KEY, log); }
     function ptreStatus(ok) { document.querySelectorAll('[data-ptre-dot]').forEach(d => { d.className = `${NS}-ptreDot ${ok ? `${NS}-ptreOk` : `${NS}-ptreKo`}`; d.title = ok ? 'PTRE : dernière requête OK' : 'PTRE : dernière requête en erreur (voir le diagnostic)'; }); }
     // `tool` identifie l'API utilisée (points d'entrée oglight_*) ; la version envoyée est celle du Bilan.
