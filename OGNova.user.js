@@ -7691,7 +7691,10 @@
     function shipCapacityKnown() { const id = num(settings().defaultShip) || 203; return num(pmLoad(CARGO_KEY, { cap: {} }).cap?.[id]) || CARGO_BASE[id] || 0; }
     function renderSpyTable() {
         const content = document.querySelector('#messagescomponent .content, #messagecontainercomponent .content');
-        const anchor = content?.querySelector('.messageContent, .msgContent, .messages');
+        // Sous les sous-onglets du jeu (Espionnage / Rapports de combat / …) et leur ligne de filtres, juste avant la liste des
+        // messages (DeftFr : « la sélection du type de message devrait être au-dessus ») ; à défaut, avant le contenu.
+        const holder = content?.querySelector('#messages .messagesHolder, .messagesHolder');
+        const anchor = holder || content?.querySelector('.messageContent, .msgContent, .messages');
         document.querySelector(`.${NS}-spy`)?.remove();
         if (!content || !isSpyTab() || document.querySelector(`#${NS}-msgNews`)) return;
         const html = spyTableHtml();
@@ -7699,7 +7702,7 @@
         const box = document.createElement('div');
         box.innerHTML = html;
         const table = box.firstElementChild;
-        if (anchor) content.insertBefore(table, anchor); else content.prepend(table);
+        if (anchor) anchor.parentNode.insertBefore(table, anchor); else content.prepend(table);
         table.addEventListener('click', e => {
             const s = e.target.closest('[data-spy-sort]');
             if (s) { const cur = spySort(); const st = uiState(); st.spySort = { field: s.dataset.spySort, dir: cur.field === s.dataset.spySort ? -cur.dir : -1 }; localStorage.setItem(UI_KEY, JSON.stringify(st)); renderSpyTable(); return; }
@@ -7904,10 +7907,10 @@
         try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (String(st?.url || '').includes('getMessagesList')) setTimeout(scan, 120); }); } catch { /* pas de jQuery */ }
     }
     const SPY_CSS = `
-    .${NS}-spy{margin:0 0 10px;padding:4px;box-sizing:border-box;max-width:100%;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:10.5px var(--ob-font)}.${NS}-spy .${NS}-spyTable{box-sizing:border-box;padding:3px 4px}.${NS}-sActions a{margin:0 1px}
+    .${NS}-spy{margin:0 0 10px;padding:4px;box-sizing:border-box;width:100%;max-width:100%;overflow-x:auto;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:10.5px var(--ob-font)}.${NS}-spy .${NS}-spyTable{box-sizing:border-box;padding:3px 4px;width:100%;border-collapse:collapse}.${NS}-spyTable td,.${NS}-spyTable th{white-space:nowrap}.${NS}-spyTable .${NS}-sName{max-width:90px;overflow:hidden;text-overflow:ellipsis}.${NS}-sActions a{margin:0 1px}
     .${NS}-spyTable th{cursor:pointer;text-align:center;user-select:none}
     .${NS}-spyTable th.${NS}-on{color:var(--ob-text)}
-    .${NS}-spyTable td,.${NS}-spyTable th{text-align:center;padding:3px 3px}
+    .${NS}-spyTable td,.${NS}-spyTable th{text-align:center;padding:3px 2px}
     .${NS}-spyTable td:nth-child(5),.${NS}-spyTable th:nth-child(5),.${NS}-spyTable .${NS}-sName,.${NS}-spyTable th:nth-child(6){text-align:left}
     .${NS}-sName a{text-decoration:none}
     .${NS}-sLoot{text-align:right!important}
