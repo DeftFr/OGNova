@@ -7903,10 +7903,10 @@
         try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (String(st?.url || '').includes('getMessagesList')) setTimeout(scan, 120); }); } catch { /* pas de jQuery */ }
     }
     const SPY_CSS = `
-    .${NS}-spy{margin:0 0 10px;padding:6px;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:11px var(--ob-font)}
+    .${NS}-spy{margin:0 0 10px;padding:4px;box-sizing:border-box;max-width:100%;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:10.5px var(--ob-font)}.${NS}-spy .${NS}-spyTable{box-sizing:border-box;padding:3px 4px}.${NS}-sActions a{margin:0 1px}
     .${NS}-spyTable th{cursor:pointer;text-align:center;user-select:none}
     .${NS}-spyTable th.${NS}-on{color:var(--ob-text)}
-    .${NS}-spyTable td{text-align:center;padding:3px 5px}
+    .${NS}-spyTable td,.${NS}-spyTable th{text-align:center;padding:3px 3px}
     .${NS}-spyTable td:nth-child(5),.${NS}-spyTable th:nth-child(5),.${NS}-spyTable .${NS}-sName,.${NS}-spyTable th:nth-child(6){text-align:left}
     .${NS}-sName a{text-decoration:none}
     .${NS}-sLoot{text-align:right!important}
