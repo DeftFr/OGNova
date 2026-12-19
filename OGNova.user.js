@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      3.242.3
+// @version      1.0.0
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1396,7 +1396,7 @@
     if (!playerId) return;
     const STORE_KEY = `${NS}:${location.host}:${playerId}`;
     const MISSIONS_KEY = `${STORE_KEY}:missions`;
-    const VERSION = '3.242.3';
+    const VERSION = '1.0.0';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -6902,7 +6902,7 @@
     // Version du script dans le pied de page du jeu (DeftFr) : « Bilan x.y.z » à la suite des liens, clic = réglages.
     safe('footerVersion', () => {
         const fr = document.querySelector('#siteFooter .fright'); if (!fr || fr.querySelector(`.${NS}-footVer`)) return;
-        fr.insertAdjacentHTML('beforeend', `| <a href="#" class="${NS}-footVer" title="OGNova : ouvrir les réglages">OGNova ${esc(VERSION)}</a>`);
+        fr.insertAdjacentHTML('beforeend', `| <a href="#" class="${NS}-footVer" title="OGNova : ouvrir les réglages">OGNova bêta ${esc(VERSION)}</a>`);
         fr.querySelector(`.${NS}-footVer`).addEventListener('click', e => { e.preventDefault(); openSettings(); });
     });
     safe('versionNotice', () => {
@@ -11334,6 +11334,74 @@
         new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true });
     }
     safe('objets en nombre', installShopItems);
+
+    // ---------------------------------------------------------------- onglet « OGNova » dans les messages : journal des versions
+    // Barre d'onglets du jeu (.mainTabs > .singleTab[data-category-id] > .tabImage + .tabLabel + .newMessagesCount) : un onglet
+    // de plus, sans catégorie du jeu ; son clic (capturé avant le gestionnaire délégué du jeu) remplace #messages par le journal.
+    const NEWS_LOGO = 'data:image/png;base64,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';
+    const NEWS_SEEN_KEY = `${NS}:newsSeen`;
+    // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
+    const CHANGELOG = [
+        ['Bêta 1.0.0', '19/12/2026', [['new', 'Déploiement en version privée : première bêta d’OGNova réservée à l’alliance.'], ['new', 'Un retour, une idée, un bug : la roue dentée à côté d’OGNova dans le menu de gauche (ou le bouton Signaler ci-dessus).']]],
+    ];
+    const NEWS_KIND = { new: ['Nouveauté', '#45d6a4'], imp: ['Amélioration', '#ada2f2'], fix: ['Correctif', '#f0b44c'] };
+    function newsUnseen() { return localStorage.getItem(NEWS_SEEN_KEY) !== VERSION; }
+    function newsHtml() {
+        const blocks = CHANGELOG.map(([v, d, items]) => `<section class="${NS}-newsVer"><h3>${esc(v)} <small>${esc(d)}</small></h3>
+            ${items.map(([k, t]) => { const [lbl, col] = NEWS_KIND[k] || NEWS_KIND.imp; return `<p><b style="color:${col}">[${lbl}]</b> ${esc(t)}</p>`; }).join('')}</section>`).join('');
+        return `<div id="${NS}-msgNews">
+            <div class="${NS}-newsHead"><img src="${NEWS_LOGO}" alt=""><div><b>OGNova bêta ${esc(VERSION)}</b><span>Journal des versions · le script affiche, calcule et prépare ; vous cliquez.</span></div>
+                <span class="${NS}-newsBtns"><a href="#" data-news-settings>Réglages</a><a href="#" data-news-bug>Signaler</a></span></div>
+            ${blocks}</div>`;
+    }
+    function newsShow() {
+        const mc = document.querySelector('.messageContent'); if (!mc) return;
+        document.querySelector(`#${NS}-msgNews`)?.remove();
+        mc.querySelectorAll(':scope > *').forEach(el => { el.dataset.oglbilanHidden = '1'; el.style.display = 'none'; });
+        mc.insertAdjacentHTML('beforeend', newsHtml());
+        mc.querySelector('[data-news-settings]').addEventListener('click', e => { e.preventDefault(); openSettings(); });
+        mc.querySelector('[data-news-bug]').addEventListener('click', e => { e.preventDefault(); openBugMenu(); });
+        localStorage.setItem(NEWS_SEEN_KEY, VERSION);
+        document.querySelectorAll(`.${NS}-msgTab`).forEach(t => { t.classList.add(`${NS}-msgTabOn`); t.querySelector(`.${NS}-newsDot`)?.remove(); });
+    }
+    function newsHide() {
+        document.querySelector(`#${NS}-msgNews`)?.remove();
+        document.querySelectorAll('.messageContent [data-oglbilan-hidden]').forEach(el => { el.style.display = ''; delete el.dataset.oglbilanHidden; });
+        document.querySelectorAll(`.${NS}-msgTab`).forEach(t => t.classList.remove(`${NS}-msgTabOn`));
+    }
+    function installMessagesNewsTab() {
+        if (!/component=messages/.test(location.search)) return;
+        const paint = () => {
+            const bar = document.querySelector('.mainTabs'); if (!bar || bar.querySelector(`.${NS}-msgTab`)) return;
+            const tab = document.createElement('div'); tab.className = `singleTab ${NS}-msgTab`; tab.title = 'OGNova : journal des versions';
+            tab.innerHTML = `<div class="tabImage ${NS}-msgTabImg"><img src="${NEWS_LOGO}" alt=""></div><div class="tabLabel">OGNova</div>${newsUnseen() ? `<div class="${NS}-newsDot"></div>` : ''}`;
+            bar.appendChild(tab);
+        };
+        paint();
+        new MutationObserver(() => paint()).observe(document.body, { childList: true, subtree: true });
+        document.addEventListener('click', e => {
+            const ours = e.target.closest(`.${NS}-msgTab`);
+            // Seul un vrai clic ouvre le journal : le jeu envoie des clics synthétiques sur les onglets au chargement.
+            if (ours) { e.preventDefault(); e.stopPropagation(); if (e.isTrusted) newsShow(); return; }
+            if (e.target.closest('.singleTab') && document.querySelector(`#${NS}-msgNews`)) newsHide();
+        }, true);
+    }
+    (function installNewsCss() { const s = document.createElement('style'); s.textContent = `
+        .${NS}-msgTab{cursor:pointer}.${NS}-msgTabImg{display:flex;align-items:center;justify-content:center;background:none!important}
+        .${NS}-msgTabImg img{width:44px;height:44px;border-radius:50%;box-shadow:0 0 0 1px var(--ob-line),0 0 10px rgba(63,214,167,.25);transition:box-shadow .15s}
+        .${NS}-msgTab:hover .${NS}-msgTabImg img,.${NS}-msgTabOn .${NS}-msgTabImg img{box-shadow:0 0 0 2px var(--ob-accent),0 0 14px rgba(63,214,167,.55)}
+        .${NS}-msgTabOn .tabLabel{color:var(--ob-accent)!important;font-weight:700}
+        .${NS}-newsDot{display:block!important;width:10px;height:10px;border-radius:50%;background:var(--ob-accent);box-shadow:0 0 8px var(--ob-accent);position:absolute;top:4px;right:8px}
+        #${NS}-msgNews{font:12px/1.5 var(--ob-font);color:var(--ob-text);background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:14px 18px;margin:6px}
+        #${NS}-msgNews .${NS}-newsHead{display:flex;align-items:center;gap:12px;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--ob-line)}
+        #${NS}-msgNews .${NS}-newsHead img{width:40px;height:40px;border-radius:50%}
+        #${NS}-msgNews .${NS}-newsHead b{display:block;font-size:15px}#${NS}-msgNews .${NS}-newsHead span{color:var(--ob-text2)}
+        #${NS}-msgNews .${NS}-newsBtns{margin-left:auto;display:flex;gap:6px}
+        #${NS}-msgNews .${NS}-newsBtns a{color:var(--ob-accent);border:1px solid var(--ob-accent);border-radius:999px;padding:3px 10px;text-decoration:none;font-weight:600}
+        #${NS}-msgNews .${NS}-newsVer{padding:8px 0 10px;border-bottom:1px solid var(--ob-line)}#${NS}-msgNews .${NS}-newsVer:last-child{border-bottom:0}
+        #${NS}-msgNews h3{margin:0 0 4px;font-size:14px;color:var(--ob-text)}#${NS}-msgNews h3 small{color:var(--ob-dim);font-weight:normal;margin-left:6px}
+        #${NS}-msgNews p{margin:2px 0;color:var(--ob-text2)}#${NS}-msgNews p b{font-weight:700;margin-right:4px}`; document.head.appendChild(s); })();
+    safe('onglet OGNova (messages)', installMessagesNewsTab);
     safe('boîtes de production', () => { installProductionBoxes(); const mo = new MutationObserver(() => installProductionBoxes()); const host = document.querySelector('#productionboxes, #middle'); if (host) mo.observe(host, { childList: true, subtree: true }); });
     // F2. « Disponible dans » (fiche technologie, TechManager.check) : temps avant de pouvoir payer le niveau suivant avec la
     //     production horaire lue de la planète (page Ressources), sinon rien.
