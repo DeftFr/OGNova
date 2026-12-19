@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.0.0
+// @version      1.0.1
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1396,7 +1396,7 @@
     if (!playerId) return;
     const STORE_KEY = `${NS}:${location.host}:${playerId}`;
     const MISSIONS_KEY = `${STORE_KEY}:missions`;
-    const VERSION = '1.0.0';
+    const VERSION = '1.0.1';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -11346,6 +11346,11 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.0.1', '19/12/2026', [
+            ['fix', 'Tableau d’espionnage : placé sous les onglets Espionnage / Rapports de combat et toujours dans la largeur de la colonne.'],
+            ['fix', 'PTRE : l’univers est identifié par l’adresse du serveur (pays et numéro), plus par la langue de l’interface.'],
+            ['imp', 'Réglages : Simulateur et Convertisseur sur une ligne ; ligne Webhook Discord retirée.'],
+        ]],
         ['Bêta 1.0.0', '19/12/2026', [['new', 'Déploiement en version privée : première bêta d’OGNova réservée à l’alliance.'], ['new', 'Un retour, une idée, un bug : la roue dentée à côté d’OGNova dans le menu de gauche (ou le bouton Signaler ci-dessus).']]],
     ];
     const NEWS_KIND = { new: ['Nouveauté', '#45d6a4'], imp: ['Amélioration', '#ada2f2'], fix: ['Correctif', '#f0b44c'] };
