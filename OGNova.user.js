@@ -7692,7 +7692,7 @@
         const content = document.querySelector('#messagescomponent .content, #messagecontainercomponent .content');
         const anchor = content?.querySelector('.messageContent, .msgContent, .messages');
         document.querySelector(`.${NS}-spy`)?.remove();
-        if (!content || !isSpyTab()) return;
+        if (!content || !isSpyTab() || document.querySelector(`#${NS}-msgNews`)) return;
         const html = spyTableHtml();
         if (!html) return;
         const box = document.createElement('div');
@@ -11358,6 +11358,8 @@
         const mc = document.querySelector('.messageContent'); if (!mc) return;
         document.querySelector(`#${NS}-msgNews`)?.remove();
         mc.querySelectorAll(':scope > *').forEach(el => { el.dataset.oglbilanHidden = '1'; el.style.display = 'none'; });
+        // Le tableau d'espionnage est inséré AVANT .messageContent (renderSpyTable) : masqué lui aussi.
+        document.querySelectorAll(`.${NS}-spy`).forEach(el => { el.dataset.oglbilanHidden = '1'; el.style.display = 'none'; });
         mc.insertAdjacentHTML('beforeend', newsHtml());
         mc.querySelector('[data-news-settings]').addEventListener('click', e => { e.preventDefault(); openSettings(); });
         mc.querySelector('[data-news-bug]').addEventListener('click', e => { e.preventDefault(); openBugMenu(); });
@@ -11366,7 +11368,7 @@
     }
     function newsHide() {
         document.querySelector(`#${NS}-msgNews`)?.remove();
-        document.querySelectorAll('.messageContent [data-oglbilan-hidden]').forEach(el => { el.style.display = ''; delete el.dataset.oglbilanHidden; });
+        document.querySelectorAll('.messageContent [data-oglbilan-hidden], [data-oglbilan-hidden]').forEach(el => { el.style.display = ''; delete el.dataset.oglbilanHidden; });
         document.querySelectorAll(`.${NS}-msgTab`).forEach(t => t.classList.remove(`${NS}-msgTabOn`));
     }
     function installMessagesNewsTab() {
