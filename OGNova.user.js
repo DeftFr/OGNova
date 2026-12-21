@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.19
+// @version      1.1.20
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.19';
+    const VERSION = '1.1.20';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -8435,7 +8435,12 @@
         const serverId = (location.host.match(/^s(\d+)-/) || [])[1];
         const json = { settings: { server: serverId ? `s${serverId}-${lang}` : location.host }, 0: [player1], 1: [player2] };
         const base = (SIMULATORS[settings().sim] || SIMULATORS.battlesim)[1];
-        return `${base}${lang}${api ? `?SR_KEY=${encodeURIComponent(api)}` : ''}#prefill=${btoa(unescape(encodeURIComponent(JSON.stringify(json))))}`;
+        // Les simulateurs n'ont pas de page dans toutes les langues (Orion s115-sk : « /sk » → erreur 404) : langue du jeu si elle
+        // existe chez eux, sinon celle du navigateur, sinon l'anglais. La clé du rapport et le serveur gardent la vraie langue.
+        const SIM_LANGS = ['en', 'de', 'fr', 'es', 'it', 'pl', 'pt', 'ru', 'tr', 'nl'];
+        const nav = String(navigator.language || '').slice(0, 2).toLowerCase();
+        const pageLang = SIM_LANGS.includes(lang) ? lang : SIM_LANGS.includes(nav) ? nav : 'en';
+        return `${base}${pageLang}${api ? `?SR_KEY=${encodeURIComponent(api)}` : ''}#prefill=${btoa(unescape(encodeURIComponent(JSON.stringify(json))))}`;
     }
     // Rapport d'espionnage ouvert : simulateur, attaque préremplie et marque de position (OGL checkDialog).
     function installSpyDialogButtons() {
@@ -12120,6 +12125,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.20', '21/12/2026', [
+            ['fix', 'Rapports d’espionnage : le bouton Simuler n’ouvre plus une page introuvable sur les univers dont la langue n’existe pas chez le simulateur (Orion).'],
+        ]],
         ['Bêta 1.1.19', '21/12/2026', [
             ['fix', 'Classement : la variation affichée sous le score est le gain de la journée (par rapport au dernier relevé de la veille ou d’avant), et non plus l’écart entre deux passages sur le classement.'],
         ]],
