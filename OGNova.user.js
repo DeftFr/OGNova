@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.7
+// @version      1.1.8
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.7';
+    const VERSION = '1.1.8';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4109,7 +4109,10 @@
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
       /* Le fond du jeu est « fixed » : sur téléphone il ne couvre que la fenêtre de mise en page, pas ce qui déborde (pub) → bande noire.
          Le fond suit le corps de page, étendu à tout le contenu. */
-      html{background:#000}body{background-attachment:scroll!important;min-width:max-content}
+      html{background:#000}body{background-attachment:scroll!important}
+      /* Volets posés dans la page (pas fixes : sur téléphone un élément fixe se cale sur la fenêtre dézoomée, loin de la page). */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{position:absolute!important;top:0!important;left:0!important;right:auto!important;height:auto!important;min-height:100vh;transform:none!important;transition:none!important;border-left:0;border-right:1px solid #22303d;overflow:visible}
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead,.${NS}-panHead{position:relative}
       /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
          la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
       /* Même mise en page qu'OGLight : page du jeu inchangée, menu compact (232 px), offre de la boutique poussée à droite du menu. */
@@ -4506,6 +4509,7 @@
         if (m?.dataset.playerCard) { const st = uiState(); delete st.sideCard; localStorage.setItem(UI_KEY, JSON.stringify(st)); }
         if (m) sideForget();
         m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
+        if (TOUCH && !document.getElementById(LEFT_ID)) document.body.classList.remove(`${NS}-leftOpen`);
     }
     // Volet latéral à droite (OGLight .ogl_side) : ne bloque pas le jeu, on peut continuer à jouer pendant qu'il est ouvert.
     // Même id que la fenêtre modale (un seul panneau ouvert à la fois, mêmes fermetures), classe sideMode pour le style.
@@ -4521,11 +4525,12 @@
         // Position de lecture mémorisée : retrouvée après un rafraîchissement de la page (DeftFr).
         const scrollKey = left ? 'leftScroll' : 'sideScroll';
         let scrollT = 0; side.addEventListener('scroll', () => { clearTimeout(scrollT); scrollT = setTimeout(() => { const st = uiState(); st[scrollKey] = side.scrollTop; localStorage.setItem(UI_KEY, JSON.stringify(st)); }, 150); }, { passive: true });
-        // Tactile : volet droit sur un fond assombri (un toucher à côté le referme) ; volet gauche = la page est poussée à droite, les boutons du jeu restent accessibles (DeftFr).
-        if (TOUCH && !left) { const bd = document.createElement('div'); bd.className = `${NS}-backdrop`; bd.dataset.for = side.id; bd.addEventListener('click', () => closeGains()); document.body.appendChild(bd); }
+        // Tactile (DeftFr, captures du 21/12 : volets fixes de chaque côté = page écrasée au milieu) : un seul volet à la fois, posé dans la page
+        // à gauche (position absolue, hauteur du contenu) et la page poussée à droite ; les boutons du jeu restent accessibles.
+        if (TOUCH) { if (left) closeGains(); else closeLeft(); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
-        if (left) document.body.classList.add(`${NS}-leftOpen`);
+        if (left || TOUCH) document.body.classList.add(`${NS}-leftOpen`);
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
         document.addEventListener('keydown', escClose);
         return side;
@@ -4538,7 +4543,7 @@
     const LEFT_PANELS = { chrono: () => openChrono() };
     function sideKeep(kind) { const st = uiState(); const left = kind in LEFT_PANELS; const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] !== kind) { st[k] = kind; st[sk] = 0; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
     function sideForget(left) { const st = uiState(); const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] || st[sk]) { delete st[k]; delete st[sk]; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
-    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); }
+    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); if (!(TOUCH && sideOpen())) document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); }
     // Téléphone / tablette : un volet rouvert tout seul à chaque page couvre le jeu (DeftFr, capture du 21/12) → jamais de réouverture automatique, le volet se rouvre d'un geste.
     function restoreSide() {
         if (TOUCH) { sideForget(); sideForget(true); return; }
@@ -12031,6 +12036,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.8', '21/12/2026', [
+            ['fix', 'Téléphone : un seul volet à la fois, posé à gauche dans la page (plus de volet fixé loin de la page ni de page écrasée entre deux volets) ; la page est poussée à droite et se parcourt normalement.'],
+        ]],
         ['Bêta 1.1.7', '21/12/2026', [
             ['new', 'Offre de la boutique : une croix en haut à gauche la masque jusqu’à la fermeture du navigateur.'],
             ['fix', 'Téléphone : plus de bande noire à droite de la page (le fond du jeu suit maintenant toute la largeur du contenu).'],
