@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.4
+// @version      1.1.5
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.4';
+    const VERSION = '1.1.5';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4106,8 +4106,11 @@
       html{background:#000}
       /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
          la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
-      body.${NS}-pmOn #pageContent{width:1056px!important}body.${NS}-pmOn #right{width:216px!important}body.${NS}-pmOn #rechts{width:204px!important}
+      /* Colonne de droite du jeu = flex (barre des planètes 150 px + offre de la boutique 160 px, qui déborde déjà de la page en version PC) :
+         la colonne passe à 240 px, l'offre passe À LA LIGNE sous le menu (flex-wrap) et la page tient en 1086 px. Vérifié sur Jetstream. */
+      body.${NS}-pmOn #pageContent{width:1086px!important}body.${NS}-pmOn #right{width:240px!important;flex-wrap:wrap!important}body.${NS}-pmOn #planetbarcomponent{width:240px!important}body.${NS}-pmOn #rechts{width:232px!important}
       body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
+      body.${NS}-pmOn #bannerskyscrapercomponent{margin:10px 0 0 40px}
       #planetList.${NS}-pmList .smallplanet{grid-template-columns:1fr 44px!important}
       #planetList.${NS}-pmList .moonlink .${NS}-pmRes{display:none}
       #planetList.${NS}-pmList .planetlink .${NS}-pmRes{right:26px;font-size:9.5px}
@@ -12013,6 +12016,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.5', '21/12/2026', [
+            ['fix', 'Téléphone : l’offre de la boutique (colonne de droite) passe sous le menu des planètes au lieu d’être recouverte, et la page entière tient dans l’écran (1086 px).'],
+        ]],
         ['Bêta 1.1.4', '21/12/2026', [
             ['imp', 'Téléphone : menu des planètes compact (232 px, lune réduite à son image) et page du jeu ramenée à 1056 px, pour que tout tienne dans l’écran sans bande vide ni offre cachée.'],
         ]],
