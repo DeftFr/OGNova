@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.5
+// @version      1.1.6
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.5';
+    const VERSION = '1.1.6';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -3798,6 +3798,9 @@
     .${NS}-sideTodo{display:flex;justify-content:space-between;align-items:center;margin-top:5px;padding-top:4px;border-top:1px solid #243140;font-size:10px;color:var(--ob-muted)}.${NS}-sideTodo b{color:#f0b44c}.${NS}-sideTodo:hover{color:#fff}
     /* menu des planètes (géométrie reprise d'OGLight) */
     body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:300px!important}
+    /* Offre de la boutique (colonne de droite, à côté de la barre des planètes) poussée à droite du menu élargi, comme OGLight
+       (#bannerSkyscrapercomponent{margin-left:290px}) : jamais recouverte, page du jeu inchangée (DeftFr, Jetstream). */
+    body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:170px!important}
     #planetList.${NS}-pmList{display:grid;gap:3px;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:5px 3px 3px;box-shadow:0 10px 30px rgba(0,0,0,.35);position:relative}
     #planetList.${NS}-pmList:before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;border-radius:0 0 2px 2px;background:var(--ob-aurora);opacity:.9}
     #planetList.${NS}-pmList .smallplanet{display:grid;grid-template-columns:60% auto;gap:3px;width:100%!important;height:40px!important;margin:0!important;position:relative}
@@ -4106,11 +4109,9 @@
       html{background:#000}
       /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
          la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
-      /* Colonne de droite du jeu = flex (barre des planètes 150 px + offre de la boutique 160 px, qui déborde déjà de la page en version PC) :
-         la colonne passe à 240 px, l'offre passe À LA LIGNE sous le menu (flex-wrap) et la page tient en 1086 px. Vérifié sur Jetstream. */
-      body.${NS}-pmOn #pageContent{width:1086px!important}body.${NS}-pmOn #right{width:240px!important;flex-wrap:wrap!important}body.${NS}-pmOn #planetbarcomponent{width:240px!important}body.${NS}-pmOn #rechts{width:232px!important}
+      /* Même mise en page qu'OGLight : page du jeu inchangée, menu compact (232 px), offre de la boutique poussée à droite du menu. */
       body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
-      body.${NS}-pmOn #bannerskyscrapercomponent{margin:10px 0 0 40px}
+      body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:100px!important}
       #planetList.${NS}-pmList .smallplanet{grid-template-columns:1fr 44px!important}
       #planetList.${NS}-pmList .moonlink .${NS}-pmRes{display:none}
       #planetList.${NS}-pmList .planetlink .${NS}-pmRes{right:26px;font-size:9.5px}
@@ -12016,6 +12017,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.6', '21/12/2026', [
+            ['fix', 'Offre de la boutique (colonne de droite) : poussée à droite du menu des planètes au lieu d’être recouverte, sur PC comme sur téléphone, avec la page du jeu inchangée : même mise en page qu’OGLight.'],
+        ]],
         ['Bêta 1.1.5', '21/12/2026', [
             ['fix', 'Téléphone : l’offre de la boutique (colonne de droite) passe sous le menu des planètes au lieu d’être recouverte, et la page entière tient dans l’écran (1086 px).'],
         ]],
