@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.16
+// @version      1.1.17
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -539,6 +539,8 @@
     };
     const RES_ORDER = ['m', 'c', 'd', 'dm', 'li'];
     const ARTEFACT_IMG = 'https://image.board.gameforge.com/uploads/ogame/fr/announcement_ogame_fr_59cb6f773531d4ad73e508c140cd2d3c.png'; // même image qu'OGLight (.ogl_artefact)
+    const LF_SPRITE_T = 'https://gf2.geo.gfsrv.net/cdna5/5681003b4f1fcb30edc5d0e62382a2.png', LF_POS_T = { 1: '0 86%', 2: '11% 86%', 3: '22% 86%', 4: '33% 86%' };
+    const speciesIcon = (sp, color) => `<i class="${NS}-speciesLogo ${NS}-speciesSprite" style="background-position:${LF_POS_T[sp]};border-color:${color || 'transparent'}" title="${esc(SPECIES_STYLE[sp]?.name || '')}"></i>`;
     const SPECIES_STYLE = { 1: { name: 'Humains', color: '#5ce724' }, 2: { name: 'Roctas', color: '#ff7d30' }, 3: { name: 'Mécas', color: '#29b6f6' }, 4: { name: 'Kaeleshs', color: '#ba68c8' } };
     function summarizeMessage(msgEl, raw, type) {
         const at = name => raw.getAttribute('data-raw-' + name);
@@ -551,7 +553,7 @@
             if (!obj || typeof obj !== 'object') return;
             for (const [id, v] of Object.entries(obj)) { const n = typeof v === 'object' ? num(v?.amount ?? v?.count) : num(v); if (n && !isNaN(id)) r.ships.push({ id, n: sign * n }); }
         };
-        const word = (text, kind, tip) => { r.words.push({ text, kind, tip }); r.kind = r.kind || kind; };
+        const word = (text, kind, tip, n) => { r.words.push({ text, kind, tip, n }); r.kind = r.kind || kind; };
         if (type === '41') {
             const result = (at('expeditionresult') || '').toLowerCase();
             addRes(json(at('resourcesgained')));
@@ -580,13 +582,13 @@
             for (const a of raw.attributes) if (/lithium/i.test(a.name) && num(a.value)) r.res.push({ k: 'li', n: num(a.value) });
             if (r.res.length) r.kind = 'reward';
             const isArtefact = art > 0 || /artifact|artefact/i.test(at('discoverytype') || '') || raw.hasAttribute('data-raw-artifactssize') || raw.hasAttribute('data-raw-artifactsfound');
-            if (art) word(`+${fmtExact(art)}`, 'artefact');
+            if (art) word(`+${fmtExact(art)}`, 'artefact', undefined, art);
             else if (isArtefact) word('0', 'artefact', 'stock d’artefacts plein');
             if (isArtefact) r.artefactImg = [...msgEl.querySelectorAll('.msgContent img')].map(i => i.getAttribute('src') || '').find(src => /artifact|artefact/i.test(src)) || ARTEFACT_IMG;
             // Rapport d'expérience : XP > 0, ou une forme de vie indiquée (XP 0 quand elle est au niveau maximum).
             const lfId = num(at('lifeform'));
             if (xp || lfId || /experience|lifeform/i.test(at('discoverytype') || '')) {
-                word(`+${fmtExact(xp)} XP`, 'lifeform');
+                word(`+${fmtExact(xp)} XP`, 'lifeform', undefined, xp);
                 r.species = lfId || null;
                 // Logo de la forme de vie : l'image que le jeu met dans le message lui-même.
                 r.speciesImg = [...msgEl.querySelectorAll('.msgContent img, img')].map(i => i.getAttribute('src') || '').find(src => /lifeform|species|lf_/i.test(src)) || msgEl.querySelector('.msgContent img')?.getAttribute('src') || null;
@@ -662,7 +664,7 @@
         const sp = r.species ? SPECIES_STYLE[r.species] : null;
         const words = r.words.map(w => {
             const color = w.kind === 'lifeform' && sp ? sp.color : (KINDS[w.kind] || kind).color;
-            const logo = w.kind === 'lifeform' && r.speciesImg ? `<img class="${NS}-speciesLogo" src="${esc(r.speciesImg)}" alt="" title="${esc(sp?.name || '')}" style="border-color:${color}">`
+            const logo = w.kind === 'lifeform' && LF_POS_T[r.species] ? speciesIcon(r.species, color) : w.kind === 'lifeform' && r.speciesImg ? `<img class="${NS}-speciesLogo" src="${esc(r.speciesImg)}" alt="" title="${esc(sp?.name || '')}" style="border-color:${color}">`
                 : w.kind === 'artefact' && r.artefactImg ? `<img class="${NS}-speciesLogo ${NS}-artefactLogo" src="${esc(r.artefactImg)}" alt="">` : '';
             return `<span class="${NS}-sumWord" style="color:${color}"${w.tip ? ` title="${esc(w.tip)}"` : ''}>${logo}${esc(w.text)}</span>`;
         }).join('');
@@ -743,13 +745,17 @@
             notif.el.addEventListener('click', closeNotif);
             document.body.appendChild(notif.el);
         }
-        const res = {}, ships = {}, words = {};
-        let loss = 0, n = 0;
+        const res = {}, ships = {}, words = {}, xpBy = {};
+        let loss = 0, n = 0, artSum = null;
         for (const { r } of notif.blocks) {
             n++;
             for (const x of r.res) res[x.k] = (res[x.k] || 0) + x.n;
             for (const x of r.ships) ships[x.id] = (ships[x.id] || 0) + x.n;
-            for (const w of r.words) words[w.kind] = (words[w.kind] || 0) + 1;
+            for (const w of r.words) {
+                if (w.kind === 'lifeform') { const k = r.species || 0; xpBy[k] = (xpBy[k] || 0) + num(w.n); }
+                else if (w.kind === 'artefact') artSum = (artSum || 0) + num(w.n);
+                else words[w.kind] = (words[w.kind] || 0) + 1;
+            }
             loss += num(r.lossValue);
         }
         const icon = k => RES_IMG[k] ? `<img src="${RES_IMG[k]}" alt="">` : `<i class="${NS}-li">Li</i>`;
@@ -762,6 +768,9 @@
         if (shipCells.length) groups.push(shipCells.join(''));
         const WORD_LABEL = { nothing: 'rien', early: 'avance', late: 'retard', trader: 'marchand', blackhole: 'trou noir', pirate: 'pirates', alien: 'aliens', item: 'objet', lifeform: 'XP', artefact: 'artefacts', win: 'victoire', lose: 'défaite', draw: 'nul', shiplost: 'vaisseau perdu' };
         const wordCells = Object.entries(words).map(([k, v]) => `<span class="${NS}-res" style="color:${(KINDS[k] || KINDS.nothing).color}"><i class="${NS}-glyph">${(KINDS[k] || KINDS.nothing).glyph}</i><b>${v} ${esc(WORD_LABEL[k] || k)}</b></span>`);
+        // Expérience et artefacts : on additionne les valeurs trouvées (DeftFr), l'expérience par forme de vie avec son logo.
+        for (const [sp, v] of Object.entries(xpBy)) { const st = SPECIES_STYLE[sp]; wordCells.push(`<span class="${NS}-res" style="color:${st?.color || KINDS.lifeform?.color || ''}" title="${esc(st?.name || 'forme de vie')}">${st ? speciesIcon(sp, st.color) : ''}<b>+${esc(fmt(v))} XP</b></span>`); }
+        if (artSum != null) wordCells.push(`<span class="${NS}-res" style="color:${KINDS.artefact.color}"><img class="${NS}-speciesLogo ${NS}-artefactLogo" src="${ARTEFACT_IMG}" alt=""><b>+${esc(fmt(artSum))} artefacts</b></span>`);
         if (wordCells.length) groups.push(wordCells.join(''));
         // Total MSU (DeftFr) : ressources + vaisseaux trouvés au pourcentage réglé, moins les unités perdues.
         const gained = Object.fromEntries(Object.entries(ships).filter(([, v]) => v > 0));
@@ -1406,6 +1415,7 @@
     .${NS}-hiddenContent{display:none!important}
     .${NS}-sum.${NS}-clickable{cursor:pointer}
     .${NS}-speciesLogo{width:26px;height:26px;border-radius:4px;border:1px solid;object-fit:cover;vertical-align:middle;margin-right:8px}
+    .${NS}-speciesSprite{display:inline-block;background-image:url(${LF_SPRITE_T});background-size:265px;image-rendering:pixelated}
     .${NS}-artefactLogo{border:none;object-fit:contain;background:transparent}
     .${NS}-sumWord{display:inline-flex;align-items:center;font:bold 11px/18px var(--ob-font);letter-spacing:.2em;text-transform:uppercase;padding:2px 8px}
     .${NS}-sumTitle{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;font:700 12px var(--ob-font);color:var(--ob-text)}.${NS}-sumTitle small{font-weight:normal;color:var(--ob-muted);font-size:11px;font-variant-numeric:tabular-nums}
@@ -1707,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.16';
+    const VERSION = '1.1.17';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -2993,7 +3003,7 @@
         const disco = { n: 0, occ: {}, art: 0, xp: {} };
         for (const x of rows) if (x.disco) { disco.n += x.disco.n; disco.art += x.disco.art; for (const [k, v] of Object.entries(x.disco.occ)) disco.occ[k] = (disco.occ[k] || 0) + num(v); for (const [k, v] of Object.entries(x.disco.xp)) disco.xp[k] = (disco.xp[k] || 0) + num(v); }
         const dTile = (v, l, icon = '') => `<span class="${NS}-discoTile">${icon}<b>${v}</b><small>${l}</small></span>`;
-        const discoHtml = disco.n ? `<div class="${NS}-disco">${dTile(fmt(disco.n), 'rapports')}${dTile(fmt(num(disco.occ.artefact)), 'artefacts', `<i class="${NS}-discoArt">✧</i>`)}${disco.art ? dTile(`+${fmt(disco.art)}`, 'trouvés') : ''}${[1, 2, 3, 4].filter(sp => disco.xp[sp] != null).map(sp => dTile(`+${fmt(disco.xp[sp])} XP`, SPECIES[sp]?.name || '', lfIcon(sp))).join('')}${num(disco.xp[0]) ? dTile(`+${fmt(disco.xp[0])} XP`, 'forme de vie') : ''}${dTile(fmt(num(disco.occ.nothing)), 'rien')}${num(disco.occ.shiplost) ? dTile(fmt(disco.occ.shiplost), 'vaisseaux perdus', `<i class="${NS}-discoLost">✕</i>`) : ''}</div>` : '';
+        const discoHtml = disco.n ? `<div class="${NS}-disco">${dTile(fmt(disco.n), 'rapports')}${num(disco.occ.artefact) ? dTile(`+${fmt(disco.art)}`, 'artefacts', `<i class="${NS}-discoArt" title="${fmt(num(disco.occ.artefact))} rapports d’artefacts">✧</i>`) : ''}${[1, 2, 3, 4].filter(sp => disco.xp[sp] != null).map(sp => dTile(`+${fmt(disco.xp[sp])} XP`, SPECIES[sp]?.name || '', lfIcon(sp))).join('')}${num(disco.xp[0]) ? dTile(`+${fmt(disco.xp[0])} XP`, 'forme de vie') : ''}${dTile(fmt(num(disco.occ.nothing)), 'rien')}${num(disco.occ.shiplost) ? dTile(fmt(disco.occ.shiplost), 'vaisseaux perdus', `<i class="${NS}-discoLost">✕</i>`) : ''}</div>` : '';
         // Anomalies par type sur la période (événements du suivi : type, PvE/PvP, coût, gains).
         const byType = {};
         for (const x of rows) for (const ev of x.anomEvents || []) {
@@ -12094,6 +12104,10 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.17', '21/12/2026', [
+            ['imp', 'Rapports de découverte : le logo de la forme de vie s’affiche à côté de l’expérience trouvée.'],
+            ['fix', 'Récapitulatifs : l’expérience (par forme de vie) et les artefacts additionnent les valeurs trouvées, plus le nombre de rapports.'],
+        ]],
         ['Bêta 1.1.16', '21/12/2026', [
             ['fix', 'Téléphone : les petits messages, la fenêtre des nouveaux gains, les alertes et les barres de collecte et de série d’expéditions suivent aussi la partie visible de l’écran, à une taille lisible.'],
             ['fix', 'Bas de page : le lien Mmorpg-stat et le numéro de version s’affichent de nouveau (ils avaient disparu depuis la 1.0.127).'],
