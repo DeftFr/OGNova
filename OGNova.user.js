@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.1
+// @version      1.2.2
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.1';
+    const VERSION = '1.2.2';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4123,12 +4123,16 @@
       /* Téléphone : la page du jeu n'a pas de balise viewport, le navigateur la dessine donc sur 980 px puis dézoome pour montrer ce qui
          déborde (menu, offre) : les éléments fixes et le fond ne suivent pas (volets loin de la page, bandes noires). fitViewport() pose une
          balise viewport à la largeur réelle du contenu ; la page est calée à gauche pour que cette largeur reste minimale. */
-      html{background-color:#000}
+      /* Bas d'écran blanc (captures DeftFr 21 déc.) : quand la page est plus courte que l'écran, la bande que libère la barre du
+         navigateur n'est pas peinte. La page fait donc au moins la hauteur du grand écran. */
+      html{background-color:#000;min-height:100vh;min-height:100lvh}
+      body{min-height:100vh;min-height:calc(100lvh + 2px)}
       #pageContent{margin-left:8px!important;margin-right:0!important}
       #ogGains-notif:not(.ogGains-on){pointer-events:none}
       body.${NS}-leftOpen #pageContent{margin-left:393px!important}
       /* Un seul volet à la fois : Chronologie à gauche (la page est poussée à droite), les autres à droite comme sur PC (DeftFr). */
-      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px}
+      /* Hauteur = partie réellement visible (la barre du navigateur mange le bas d'un volet à 100 %) + marge pour atteindre les derniers boutons (testeur, 21 déc.). */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px;height:100dvh;height:var(--ob-vvh,100dvh);max-height:none;padding-bottom:140px}
       /* Menu des planètes : même géométrie que sur PC (300 px). La version compacte faisait se chevaucher timers et ressources (DeftFr). */
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
@@ -5070,10 +5074,14 @@
         if (blank && shown(blank) && !shown(filled) && !document.querySelector('#eventContent .eventFleet, #eventboxContent .eventFleet, #eventboxContent .friendly, #eventboxContent .hostile, #eventboxContent .neutral')) { const empty = { time: Date.now(), list: [] }; pmSave(PM_EVENTS_KEY, empty); return empty; }
         // Lignes déjà dans la page : pas de requête.
         if (document.querySelector('#eventContent tr.eventFleet, #eventboxContent tr.eventFleet')) { const live = { time: Date.now(), list: parseEventList(document) }; saveEvents(live); return live; }
-        // Liste fermée : on ne la demande JAMAIS au serveur (DeftFr 21 déc. : l'affichage des flottes doit suivre l'option du jeu ;
-        // un testeur voyait la liste s'ouvrir à chaque rechargement). On garde le dernier relevé ; il se met à jour dès que le
-        // joueur ouvre la liste ou que l'option du jeu l'affiche.
-        return st;
+        // Liste fermée : relevé demandé au jeu au plus une fois par minute, sans rien ouvrir dans la page (l'affichage reste celui de
+        // l'option du jeu). Retiré à tort en 1.2.1 : le téléphone de DeftFr, avec la même requête, n'a jamais vu la liste s'ouvrir seule.
+        const url = (typeof window.eventlistLink === 'string' && window.eventlistLink) || 'index.php?page=componentOnly&component=eventList&ajax=1';
+        const html = await gameFetch(url);
+        const doc = toDoc(/^\s*[{[]/.test(html) ? (() => { try { const j = JSON.parse(html); let best = ''; const walk = v => { if (typeof v === 'string') { if (v.length > best.length && /eventRow|eventFleet/.test(v)) best = v; } else if (v && typeof v === 'object') Object.values(v).forEach(walk); }; walk(j); return best; } catch { return html; } })() : html);
+        const next = { time: Date.now(), list: parseEventList(doc) };
+        saveEvents(next);
+        return next;
     }
     // --- file de production
     async function refreshQueue(force) {
@@ -6659,6 +6667,7 @@
             const onScreen = (window.screen?.width || vv.width) / vv.width; // taille à l'écran d'un pixel de la page
             const f = Math.max(1, 1.1 / onScreen);
             const keysH = document.getElementById(`${NS}-keys`)?.offsetHeight || 0;
+            document.documentElement.style.setProperty('--ob-vvh', `${Math.round(Math.min(vv.height, window.innerHeight || vv.height))}px`);
             for (const [sel, anchor, full] of PIN_RULES) for (const el of document.querySelectorAll(sel)) {
                 const set = (k, v) => el.style.setProperty(k, v, 'important');
                 set('left', '0'); set('top', '0'); set('right', 'auto'); set('bottom', 'auto'); set('transform-origin', '0 0');
@@ -12120,6 +12129,11 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.2', '21/12/2026', [
+            ['fix', 'Téléphone : les volets (Réglages, Marques…) s’arrêtent au bas de l’écran visible ; les derniers boutons restent atteignables même quand la page est courte.'],
+            ['fix', 'Téléphone : la page occupe toute la hauteur de l’écran, pour supprimer la bande blanche en bas quand le contenu est court.'],
+            ['fix', 'Menu des planètes : les flottes en vol sont de nouveau relevées même quand la liste des événements est fermée (retiré par erreur en 1.2.1). L’ouverture de la liste reste celle de l’option du jeu.'],
+        ]],
         ['Bêta 1.2.1', '21/12/2026', [
             ['fix', 'Liste des flottes : le script ne la demande plus au serveur quand elle est fermée ; son affichage suit uniquement l’option du jeu (Options › Affichage). Le menu des planètes se met à jour quand la liste est ouverte.'],
             ['fix', 'Téléphone : plus de bande blanche sous la page quand elle est plus courte que l’écran.'],
