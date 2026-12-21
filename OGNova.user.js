@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.2
+// @version      1.1.3
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.2';
+    const VERSION = '1.1.3';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -7003,6 +7003,12 @@
     }
     const fd = () => window.fleetDispatcher;
     const fdReady = () => !!fd() && !fd().fetchTargetPlayerDataTimeout;
+    // Le jeu interroge parfois encore la cible au chargement (fetchTargetPlayerDataTimeout) : on attend qu'il ait fini au lieu
+    // d'abandonner (DeftFr, Hubble : une planète sur deux arrivait sans vaisseaux chargés pendant la collecte).
+    function whenFdReady(fn, tries = 40) {
+        if (fdReady()) { fn(); return; }
+        let n = 0; const t = setInterval(() => { if (fdReady()) { clearInterval(t); fn(); } else if (++n >= tries) { clearInterval(t); shortcutToast('Flotte non prête'); } }, 200);
+    }
     // « Tout charger » sans danger : selectMaxAll() du jeu lit les champs de ressources de l'étape 2 ; appelé à l'étape 1 il met
     // NaN dans cargoMetal/Crystal/Deuterium (DeftFr, Hubble : « Espace cargo disponible : NaN » après la touche q). Sur fleet1 on
     // attend l'arrivée à l'étape 2, puis on charge ; et on remet à 0 tout cargo devenu NaN.
@@ -7193,7 +7199,7 @@
             // Un mode explicite dans l'URL (sim, fs, expe…) passe avant une collecte en cours : elle ne doit pas confisquer la page Flotte.
             if (mode === 'sim') simSendPrefill();
             else if (mode === 'harvest' || (!mode && harvestState())) harvestPrefill(panel);
-            else if (mode === 'sibling') selectHarvest(num(settings().defaultShip) || 203, true);
+            else if (mode === 'sibling') whenFdReady(() => selectHarvest(num(settings().defaultShip) || 203, true));
             if (!mode && !harvestState()) setTimeout(() => safe('banque', proposeBank), 400);
             else if (mode === 'fs') setTimeout(fsRun, 200);
             else if (mode === 'expe' && num(fd().expeditionCount) < num(fd().maxExpeditionCount)) selectExpedition(pmLoad(`${STORE_KEY}:lastExpeShip`, 203));
@@ -8989,7 +8995,8 @@
         const h = harvestState(); if (!h) return;
         const cur = Number(document.querySelector('meta[name="ogame-planet-id"]')?.content);
         if (cur !== h.queue[h.idx]) { if (h.queue.includes(cur)) { h.idx = h.queue.indexOf(cur); pmSave(HARVEST_KEY, h); } else return; }
-        const f = fd(); if (!fdReady()) return;
+        if (!fdReady()) { whenFdReady(() => harvestPrefill(panel)); return; }
+        const f = fd();
         f.resetShips?.();
         const n = shipsForResources(h.ship);
         // Rien à emporter ou aucun vaisseau : on passe au corps suivant sans s'arrêter (la page suivante s'ouvre).
@@ -12000,6 +12007,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.3', '21/12/2026', [
+            ['fix', 'Collecte : sur certaines planètes la page Flotte arrivait sans vaisseaux chargés ni ligne « Collecte → banque » (le jeu interrogeait encore la cible au moment du préremplissage). OGNova attend maintenant que la page soit prête avant de remplir.'],
+        ]],
         ['Bêta 1.1.2', '21/12/2026', [
             ['fix', 'Téléphone : le menu des planètes ne déborde plus de la page du jeu (la colonne de droite est élargie à sa taille) : plus de bande blanche à droite ni d’offre de la boutique cachée derrière. La Chronologie pousse la page vers la droite au lieu de recouvrir les boutons du menu.'],
         ]],
