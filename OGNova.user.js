@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.0
+// @version      1.2.1
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.0';
+    const VERSION = '1.2.1';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4123,6 +4123,7 @@
       /* Téléphone : la page du jeu n'a pas de balise viewport, le navigateur la dessine donc sur 980 px puis dézoome pour montrer ce qui
          déborde (menu, offre) : les éléments fixes et le fond ne suivent pas (volets loin de la page, bandes noires). fitViewport() pose une
          balise viewport à la largeur réelle du contenu ; la page est calée à gauche pour que cette largeur reste minimale. */
+      html{background-color:#000}
       #pageContent{margin-left:8px!important;margin-right:0!important}
       #ogGains-notif:not(.ogGains-on){pointer-events:none}
       body.${NS}-leftOpen #pageContent{margin-left:393px!important}
@@ -5069,12 +5070,10 @@
         if (blank && shown(blank) && !shown(filled) && !document.querySelector('#eventContent .eventFleet, #eventboxContent .eventFleet, #eventboxContent .friendly, #eventboxContent .hostile, #eventboxContent .neutral')) { const empty = { time: Date.now(), list: [] }; pmSave(PM_EVENTS_KEY, empty); return empty; }
         // Lignes déjà dans la page : pas de requête.
         if (document.querySelector('#eventContent tr.eventFleet, #eventboxContent tr.eventFleet')) { const live = { time: Date.now(), list: parseEventList(document) }; saveEvents(live); return live; }
-        const url = (typeof window.eventlistLink === 'string' && window.eventlistLink) || 'index.php?page=componentOnly&component=eventList&ajax=1';
-        const html = await gameFetch(url);
-        const doc = toDoc(/^\s*[{[]/.test(html) ? (() => { try { const j = JSON.parse(html); let best = ''; const walk = v => { if (typeof v === 'string') { if (v.length > best.length && /eventRow|eventFleet/.test(v)) best = v; } else if (v && typeof v === 'object') Object.values(v).forEach(walk); }; walk(j); return best; } catch { return html; } })() : html);
-        const next = { time: Date.now(), list: parseEventList(doc) };
-        saveEvents(next);
-        return next;
+        // Liste fermée : on ne la demande JAMAIS au serveur (DeftFr 21 déc. : l'affichage des flottes doit suivre l'option du jeu ;
+        // un testeur voyait la liste s'ouvrir à chaque rechargement). On garde le dernier relevé ; il se met à jour dès que le
+        // joueur ouvre la liste ou que l'option du jeu l'affiche.
+        return st;
     }
     // --- file de production
     async function refreshQueue(force) {
@@ -12121,6 +12120,10 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.1', '21/12/2026', [
+            ['fix', 'Liste des flottes : le script ne la demande plus au serveur quand elle est fermée ; son affichage suit uniquement l’option du jeu (Options › Affichage). Le menu des planètes se met à jour quand la liste est ouverte.'],
+            ['fix', 'Téléphone : plus de bande blanche sous la page quand elle est plus courte que l’écran.'],
+        ]],
         ['Bêta 1.2.0', '21/12/2026', [
             ['new', 'Version publique de la bêta.'],
         ]],
