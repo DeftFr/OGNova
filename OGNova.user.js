@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.2
+// @version      1.2.3
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.2';
+    const VERSION = '1.2.3';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -7282,7 +7282,9 @@
             const mode = (new URLSearchParams(location.search)).get('bilan');
             // Un mode explicite dans l'URL (sim, fs, expe…) passe avant une collecte en cours : elle ne doit pas confisquer la page Flotte.
             if (mode === 'sim') simSendPrefill();
-            else if (mode === 'harvest' || (!mode && harvestState())) harvestPrefill(panel);
+            // Une cible ou une mission dans l'adresse (bouton Attaquer d'un rapport, lien de galaxie, flotte préparée) : la collecte en
+            // cours ne touche pas au formulaire (DeftFr 21 déc. : « attaquer une lune ennemie me fait un Q automatique »).
+            else if (mode === 'harvest' || (!mode && harvestState() && !fleetUrlHasTarget())) harvestPrefill(panel);
             else if (mode === 'sibling') whenFdReady(() => selectHarvest(num(settings().defaultShip) || 203, true));
             if (!mode && !harvestState()) setTimeout(() => safe('banque', proposeBank), 400);
             else if (mode === 'fs') setTimeout(fsRun, 200);
@@ -8918,7 +8920,11 @@
         });
     }
     // --- collecte : rapatrier les ressources de chaque planète vers une destination, une page Flotte préremplie après l'autre.
-    const harvestState = () => pmLoad(HARVEST_KEY, null);
+    // Une collecte laissée en plan s'éteint d'elle-même une heure après son dernier pas.
+    const harvestState = () => { const h = pmLoad(HARVEST_KEY, null); if (h && Date.now() - num(h.time) > 3600e3) { pmSave(HARVEST_KEY, null); return null; } return h; };
+    // Un passage par la vue d'ensemble, ou un rafraîchissement de la page (F5), arrête la collecte en cours (DeftFr 21 déc.).
+    try { const reloaded = performance.getEntriesByType?.('navigation')?.[0]?.type === 'reload'; if ((reloaded || new URLSearchParams(location.search).get('component') === 'overview') && pmLoad(HARVEST_KEY, null)) pmSave(HARVEST_KEY, null); } catch (e) { /* stockage indisponible */ }
+    const fleetUrlHasTarget = () => { const q = new URLSearchParams(location.search); return !!(q.get('galaxy') || q.get('system') || q.get('position') || q.get('mission') || q.get('targetid') || [...q.keys()].some(k => /^am\d+$/.test(k))); };
     // Corps du menu de gauche (planète + lune liée) avec leurs images.
     function harvestRows() {
         return [...document.querySelectorAll('#planetList .smallplanet')].map(r => {
@@ -9103,6 +9109,7 @@
         const h = harvestState(); if (!h) return;
         h.idx += 1;
         if (h.idx >= h.queue.length) { pmSave(HARVEST_KEY, null); shortcutToast('Collecte terminée'); location.href = `${location.pathname}?page=ingame&component=fleetdispatch&cp=${h.to.id}`; return; }
+        h.time = Date.now();
         pmSave(HARVEST_KEY, h);
         location.href = `${location.pathname}?page=ingame&component=fleetdispatch&cp=${h.queue[h.idx]}&bilan=harvest`;
     }
@@ -12129,6 +12136,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.3', '21/12/2026', [
+            ['fix', 'Flotte : une collecte laissée en cours ne remplit plus le formulaire quand on arrive avec une cible (bouton Attaquer d’un rapport, lien de galaxie). Une collecte non terminée s’arrête dès que l’on repasse par la vue d’ensemble ou que l’on rafraîchit la page, et d’elle-même au bout d’une heure.'],
+        ]],
         ['Bêta 1.2.2', '21/12/2026', [
             ['fix', 'Téléphone : les volets (Réglages, Marques…) s’arrêtent au bas de l’écran visible ; les derniers boutons restent atteignables même quand la page est courte.'],
             ['fix', 'Téléphone : la page occupe toute la hauteur de l’écran, pour supprimer la bande blanche en bas quand le contenu est court.'],
