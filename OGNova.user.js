@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.9
+// @version      1.1.10
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.9';
+    const VERSION = '1.1.10';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4107,23 +4107,20 @@
     /* Tactile : cibles plus grandes, pas de zoom automatique sur les champs (iOS zoome sous 16 px). */
     @media (hover: none){
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
-      /* Le fond du jeu est « fixed » : sur téléphone il ne couvre que la fenêtre de mise en page, pas ce qui déborde (pub) → bande noire.
-         Le fond suit le corps de page, étendu à tout le contenu. */
-      html{background:#000}body{background-attachment:scroll!important}
-      /* Volets posés dans la page (pas fixes : sur téléphone un élément fixe se cale sur la fenêtre dézoomée, loin de la page). */
-      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{position:absolute!important;top:0!important;left:0!important;right:auto!important;height:auto!important;min-height:100vh;transform:none!important;transition:none!important;border-left:0;border-right:1px solid #22303d;overflow:visible}
-      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead,.${NS}-panHead{position:relative}
-      /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
-         la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
-      /* Même mise en page qu'OGLight : page du jeu inchangée, menu compact (232 px), offre de la boutique poussée à droite du menu. */
+      /* Téléphone : la page du jeu n'a pas de balise viewport, le navigateur la dessine donc sur 980 px puis dézoome pour montrer ce qui
+         déborde (menu, offre) : les éléments fixes et le fond ne suivent pas (volets loin de la page, bandes noires). fitViewport() pose une
+         balise viewport à la largeur réelle du contenu ; la page est calée à gauche pour que cette largeur reste minimale. */
+      #pageContent{margin-left:8px!important;margin-right:0!important}
+      body.${NS}-leftOpen #pageContent{margin-left:393px!important}
+      /* Un seul volet à la fois, toujours à gauche, la page poussée à droite. */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{left:0;right:auto;width:385px;font-size:12px;border-left:0;border-right:1px solid #22303d;transform:translateX(-100%)}
+      /* Même mise en page qu'OGLight : menu compact (232 px), offre de la boutique poussée à droite du menu. */
       body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
       body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:100px!important}
       #planetList.${NS}-pmList .smallplanet{grid-template-columns:1fr 44px!important}
       #planetList.${NS}-pmList .moonlink .${NS}-pmRes{display:none}
       #planetList.${NS}-pmList .planetlink .${NS}-pmRes{right:26px;font-size:9.5px}
       #planetList.${NS}-pmList .planetlink .${NS}-pmBadges{width:24px}
-      body.${NS}-leftOpen #pageContent{margin-left:calc(min(385px,92vw) + 8px)!important}
-      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:min(385px,92vw);font-size:12px}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
@@ -4510,6 +4507,7 @@
         if (m) sideForget();
         m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
         if (TOUCH && !document.getElementById(LEFT_ID)) document.body.classList.remove(`${NS}-leftOpen`);
+        fitViewportSoon();
     }
     // Volet latéral à droite (OGLight .ogl_side) : ne bloque pas le jeu, on peut continuer à jouer pendant qu'il est ouvert.
     // Même id que la fenêtre modale (un seul panneau ouvert à la fois, mêmes fermetures), classe sideMode pour le style.
@@ -4531,6 +4529,7 @@
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
         if (left || TOUCH) document.body.classList.add(`${NS}-leftOpen`);
+        fitViewportSoon();
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
         document.addEventListener('keydown', escClose);
         return side;
@@ -4543,7 +4542,19 @@
     const LEFT_PANELS = { chrono: () => openChrono() };
     function sideKeep(kind) { const st = uiState(); const left = kind in LEFT_PANELS; const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] !== kind) { st[k] = kind; st[sk] = 0; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
     function sideForget(left) { const st = uiState(); const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] || st[sk]) { delete st[k]; delete st[sk]; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
-    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); if (!(TOUCH && sideOpen())) document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); }
+    // Téléphone : balise viewport à la largeur réelle du contenu (voir le bloc CSS tactile). Une balise posée par le jeu n'est jamais modifiée.
+    function fitViewport() {
+        if (!TOUCH) return;
+        let m = document.querySelector('meta[name="viewport"]');
+        if (m && !m.dataset.ognova) return;
+        const right = sel => Math.max(0, ...[...document.querySelectorAll(sel)].filter(e => e.offsetWidth > 0).map(e => e.getBoundingClientRect().right + window.scrollX));
+        const need = Math.max(1000, Math.ceil(right(`#pageContent, #myPlanets, #myWorlds, #bannerskyscrapercomponent, #banner_skyscraper, #${NS}-topbar`)) + 8);
+        if (!m) { m = document.createElement('meta'); m.name = 'viewport'; m.dataset.ognova = '1'; document.head.appendChild(m); }
+        const c = `width=${need}`;
+        if (m.content !== c) m.content = c;
+    }
+    const fitViewportSoon = () => { if (TOUCH) [60, 450].forEach(ms => setTimeout(() => safe('viewport', fitViewport), ms)); };
+    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); if (!(TOUCH && sideOpen())) document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); fitViewportSoon(); }
     // Téléphone / tablette : un volet rouvert tout seul à chaque page couvre le jeu (DeftFr, capture du 21/12) → jamais de réouverture automatique, le volet se rouvre d'un geste.
     function restoreSide() {
         if (TOUCH) { sideForget(); sideForget(true); return; }
@@ -7780,10 +7791,11 @@
         if (sessionStorage.getItem(AD_HIDE_KEY)) { ad.style.display = 'none'; return; }
         ad.style.position = 'relative';
         const b = document.createElement('button'); b.type = 'button'; b.className = `${NS}-adClose`; b.title = 'Masquer cette offre jusqu’à la prochaine session'; b.textContent = '✕';
-        b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); sessionStorage.setItem(AD_HIDE_KEY, '1'); ad.style.display = 'none'; });
+        b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); sessionStorage.setItem(AD_HIDE_KEY, '1'); ad.style.display = 'none'; fitViewportSoon(); });
         ad.prepend(b);
     }
     safe('pub', installAdClose);
+    if (TOUCH) [300, 1500, 4000].forEach(ms => setTimeout(() => safe('viewport', fitViewport), ms));
     [1500, 4000].forEach(ms => setTimeout(() => safe('pub', installAdClose), ms));
     function playerCardHtml(uid, p, loading, err) {
         return playerSheetHtml(uid, p, 'card', loading) + (err ? `<small class="${NS}-pAge">API indisponible : ${esc(err)}</small>` : '') + (loading && !p.api ? `<small class="${NS}-pLoad">chargement de l’API joueur…</small>` : '');
@@ -12042,6 +12054,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.10', '21/12/2026', [
+            ['fix', 'Téléphone (Firefox Android) : la page est maintenant dessinée à la largeur réelle du contenu. Plus de bandes noires ni blanches, le fond couvre tout l’écran, les volets s’ouvrent au bord gauche de l’écran et poussent la page, un seul volet à la fois.'],
+        ]],
         ['Bêta 1.1.9', '21/12/2026', [
             ['fix', 'Offre de la boutique : la croix n’apparaît plus quand l’offre est absente ou déjà masquée.'],
         ]],
