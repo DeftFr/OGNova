@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.15
+// @version      1.1.16
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.15';
+    const VERSION = '1.1.16';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4114,6 +4114,7 @@
          déborde (menu, offre) : les éléments fixes et le fond ne suivent pas (volets loin de la page, bandes noires). fitViewport() pose une
          balise viewport à la largeur réelle du contenu ; la page est calée à gauche pour que cette largeur reste minimale. */
       #pageContent{margin-left:8px!important;margin-right:0!important}
+      #ogGains-notif:not(.ogGains-on){pointer-events:none}
       body.${NS}-leftOpen #pageContent{margin-left:393px!important}
       /* Un seul volet à la fois : Chronologie à gauche (la page est poussée à droite), les autres à droite comme sur PC (DeftFr). */
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px}
@@ -6639,23 +6640,40 @@
     // Téléphone : la page est dessinée en largeur PC puis réduite, la barre des raccourcis devenait minuscule et, dès qu'on zoome, elle
     // restait accrochée au bas de la page, hors de l'écran (DeftFr). Elle suit maintenant la partie VISIBLE de l'écran (visualViewport)
     // et garde une taille de doigt quel que soit le zoom.
+    const PIN_RULES = [ // [sélecteur, ancrage : bc bas centre / br bas droite / tr haut droite, pleine largeur]
+        [`#${NS}-keys`, 'bc', true], [`#${NS}-keyToast`, 'bc'], [`#${NS}-hvBar`, 'bc'], [`.${NS}-exBarBox`, 'bc'],
+        [`#${NS}-notifBox`, 'br'], ['#ogGains-notif', 'tr'],
+    ];
     function pinShortcuts() {
         const vv = window.visualViewport; if (!TOUCH || !vv) return;
         const place = () => {
-            const bar = document.getElementById(`${NS}-keys`); if (!bar) return;
             const onScreen = (window.screen?.width || vv.width) / vv.width; // taille à l'écran d'un pixel de la page
             const f = Math.max(1, 1.1 / onScreen);
-            bar.style.cssText = `left:0;top:0;bottom:auto;max-width:none;width:${Math.floor(vv.width / f)}px;transform-origin:0 0;transform:translate(${vv.offsetLeft}px,${vv.offsetTop + vv.height - (bar.offsetHeight + 30) * f}px) scale(${f})`;
+            const keysH = document.getElementById(`${NS}-keys`)?.offsetHeight || 0;
+            for (const [sel, anchor, full] of PIN_RULES) for (const el of document.querySelectorAll(sel)) {
+                const set = (k, v) => el.style.setProperty(k, v, 'important');
+                set('left', '0'); set('top', '0'); set('right', 'auto'); set('bottom', 'auto'); set('transform-origin', '0 0');
+                if (full) { set('max-width', 'none'); set('width', `${Math.floor(vv.width / f)}px`); }
+                else { set('max-width', `${Math.floor((vv.width - 20) / f)}px`); if (getComputedStyle(el).display.includes('flex')) { set('flex-wrap', 'wrap'); set('height', 'auto'); } }
+                const w = el.offsetWidth, h = el.offsetHeight;
+                const fe = full ? f : Math.min(f, (vv.width - 20) / Math.max(1, w));
+                const off = full ? 30 : (keysH ? (keysH + 30) * f / fe : 30) + 8;
+                const x = full ? vv.offsetLeft : anchor === 'bc' ? vv.offsetLeft + (vv.width - w * fe) / 2 : vv.offsetLeft + vv.width - (w + 12) * fe;
+                const y = anchor === 'tr' ? vv.offsetTop + 12 * fe : vv.offsetTop + vv.height - (h + off) * fe;
+                set('transform', `translate(${Math.round(x)}px,${Math.round(y)}px) scale(${fe.toFixed(3)})`);
+            }
         };
         place();
         if (pinShortcuts.bound) return; pinShortcuts.bound = true;
         let raf = 0; const soon = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
         vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon); window.addEventListener('scroll', soon, { passive: true });
+        // Les messages et fenêtres apparaissent après coup : chaque ajout direct à la page relance le placement.
+        new MutationObserver(soon).observe(document.body, { childList: true });
         [400, 1600, 4200].forEach(ms => setTimeout(place, ms));
     }
     function installShortcuts() {
         document.getElementById(`${NS}-keys`)?.remove();
-        if (!shortcutsEnabled()) return;
+        if (!shortcutsEnabled()) { safe('écran', pinShortcuts); return; }
         const list = shortcutList();
         const byKey = new Map(list.map(s => [s.key, s]));
         const wrap = document.createElement('div');
@@ -8113,8 +8131,8 @@
     const ptrePostPositions = data => ptreRequest('api_galaxy_import_infos.php', null, data).catch(() => {});
     // Fiche joueur MMORPG-stat (même adresse que celle qu'ouvre OGLight) : pays = code du serveur, univers = son numéro.
     // « pays » est le RANG de la communauté dans la liste du site (fr = 0, de = 1, en = 2…), pas son code.
-    const MMO_LANGS = ['fr', 'de', 'en', 'es', 'pl', 'it', 'ru', 'ar', 'mx', 'tr', 'fi', 'tw', 'gr', 'br', 'nl', 'hr', 'sk', 'cz', 'ro', 'us', 'pt', 'dk', 'no', 'se', 'si', 'hu', 'jp', 'ba'];
-    function mmoPlayerUrl(uid) { const srv = ptreServer(); const i = MMO_LANGS.indexOf(srv.lang); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${i >= 0 ? i : srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
+    function mmoLangs() { return ['fr', 'de', 'en', 'es', 'pl', 'it', 'ru', 'ar', 'mx', 'tr', 'fi', 'tw', 'gr', 'br', 'nl', 'hr', 'sk', 'cz', 'ro', 'us', 'pt', 'dk', 'no', 'se', 'si', 'hu', 'jp', 'ba']; } // fonction : le pied de page s'en sert avant cette ligne
+    function mmoPlayerUrl(uid) { const srv = ptreServer(); const i = mmoLangs().indexOf(srv.lang); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${i >= 0 ? i : srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
     function ptreProfileUrl(uid) { const srv = ptreServer(); return `https://ptre.chez.gg/?country=${srv.lang}&univers=${srv.id}&player_id=${uid}`; }
     // Galaxie : positions (changements de propriétaire / lune) et activités des joueurs épinglés, construites AVANT la mise à jour
     // de notre base (il faut l'ancien propriétaire), format identique à OGLight (GalaxyManager).
@@ -12076,6 +12094,10 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.16', '21/12/2026', [
+            ['fix', 'Téléphone : les petits messages, la fenêtre des nouveaux gains, les alertes et les barres de collecte et de série d’expéditions suivent aussi la partie visible de l’écran, à une taille lisible.'],
+            ['fix', 'Bas de page : le lien Mmorpg-stat et le numéro de version s’affichent de nouveau (ils avaient disparu depuis la 1.0.127).'],
+        ]],
         ['Bêta 1.1.15', '21/12/2026', [
             ['fix', 'Téléphone : la barre des raccourcis reste en bas de la partie visible de l’écran, à une taille utilisable au doigt, même quand on zoome ou qu’on fait défiler la page.'],
         ]],
