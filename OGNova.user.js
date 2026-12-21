@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.20
+// @version      1.1.21
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.20';
+    const VERSION = '1.1.21';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -7793,11 +7793,7 @@
             if (stale) fetchPlayerApi(uid).then(p2 => { if (forEl === el && box.style.display === 'block') { box.innerHTML = playerTipHtml(uid, p2, false); place(); } }).catch(() => { if (forEl === el && box.style.display === 'block') { p.api = p.api || null; box.innerHTML = playerTipHtml(uid, p, false); } });
         };
         document.addEventListener('click', e => {
-            const sp = e.target.closest?.('[data-tip-spy]'); if (sp) { e.preventDefault(); const [g, sy, po, t] = sp.dataset.tipSpy.split(':').map(Number); const n = (() => { const oc = document.querySelector('[onclick*="sendShipsWithPopup(6"], [onclick*="sendShips(6"]')?.getAttribute('onclick') || ''; const m = oc.match(/sendShips(?:WithPopup)?\(6[^)]*?,\s*(\d+)\s*\)/); return m ? num(m[1]) : 1; })();
-                // Page Messages : le jeu passe par sendShipsWithPopup (sendShips y plante : shipsendingDone absent).
-                // Ailleurs (classement, vue générale, fiche depuis une marque) : page Flotte préremplie, mission espionnage, sondes choisies.
-                const viaFleet = () => { location.href = `/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${sy}&position=${po}&type=${t}&mission=6&am210=${n}`; };
-                try { if (typeof window.sendShipsWithPopup === 'function') window.sendShipsWithPopup(6, g, sy, po, t, n); else if (typeof window.sendShips === 'function' && typeof window.shipsendingDone !== 'undefined') window.sendShips(6, g, sy, po, t, n); else viaFleet(); } catch (err) { logError('espionner', err); viaFleet(); } return; }
+            // Aucun bouton d'espionnage propre au script (DeftFr : interdit) : on espionne depuis la vue Galaxie, avec le bouton du jeu.
             const cd = e.target.closest?.('[data-tip-card]'); if (cd) { e.preventDefault(); hide(); openPlayerCard(Number(cd.dataset.tipCard)); }
         });
         if (TOUCH) document.addEventListener('click', e => {
@@ -8514,7 +8510,7 @@
         const title = `<a href="#" class="${NS}-gName" data-uid="${r.uid}" data-tip-card="${r.uid}">${esc(r.name || '?')}</a>${r.ally ? `<span class="${NS}-mAlly">[${esc(r.ally)}]</span>` : ''}${f ? `<span class="${NS}-mFlag" style="color:${f[1]};border-color:${f[1]}">${f[0]} ${esc(f[2])}</span>` : ''}${st ? `<span class="${NS}-mFlag" style="color:${st[1]};border-color:${st[1]}">${esc(st[0])}</span>` : ''}<small>· ${r.type === 3 ? 'lune' : 'planète'} ${esc(r.coords)} · activité ${r.activity >= 60 ? '> 60 min' : `${r.activity} min`}${r.attacking ? ' · <b>attaque en cours</b>' : ''}</small>${tokens}`;
         const kv = `<div class="${NS}-mKv"><span>Butin ${Math.round(r.loot * 100)} % <b>${fmt(wave)}</b></span><span title="${esc(ships || 'aucun vaisseau vu')}">Flotte <b${r.fleet > 0 ? ` class="${NS}-mO"` : ''}>${fleetTxt}</b></span><span title="${esc(defs || 'aucune défense vue')}">Défense <b${r.def > 0 ? ` class="${NS}-mO"` : ''}>${defTxt}</b></span>${tech ? `<span>Technos <b>${tech}</b></span>` : ''}<span title="${esc(`${fmtFull(nOther)} ${shipAbbr(otherId)} · vaisseau choisi dans les réglages`)}">Vaisseaux <b>${fmtFull(nShip)} ${shipAbbr(shipId)}</b></span></div>`;
         const meter = `<div class="${NS}-mMeter"><i style="width:${r.res[0] / tot * 100}%;background:var(--ob-metal)"></i><i style="width:${r.res[1] / tot * 100}%;background:var(--ob-crystal)"></i><i style="width:${r.res[2] / tot * 100}%;background:var(--ob-deut)"></i></div>`;
-        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}<a href="#" data-tip-spy="${g}:${s}:${p}:${r.type}">🔭 Ré-espionner</a>${r.api ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">∿ MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
+        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">∿ MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
         return sumCard({ kind: 'spy', title, res: resList({ m: r.res[0], c: r.res[1], d: r.res[2] }), total: tot, rows: [kv, meter], actions: acts }, '🔭', `${NS}-mOk`);
     }
     function counterSpyCardHtml(d, text, msgId) {
@@ -8530,7 +8526,7 @@
         // Faits en pastilles lisibles (DeftFr 19 déc. : « pas très lisible ») : d'où, sur quel corps à nous, répétition, sondes, contre-espionnage.
         const pctN = pct == null ? null : num(pct);
         const kv = `<div class="${NS}-mFacts"><span>Depuis <b>${esc(from)}</b></span><span>Sur ${d.rawTargetplanettype == 3 ? 'ta lune' : 'ta planète'} <b>${esc(d.rawCoordinates || '')}</b></span>${n24 > 1 ? `<span class="${NS}-mFactWarn"><b>${n24}ᵉ fois</b> en 24 h</span>` : ''}</div>${probes || pct ? `<div class="${NS}-mFacts">${probes ? `<span>Sondes <b>${probes}</b></span>` : ''}${pct ? `<span class="${pctN > 0 ? `${NS}-mFactOk` : ''}">Contre-espionnage <b>${pct} %</b></span>` : ''}</div>` : ''}`;
-        const acts = `<a class="ogGains-sumW ${NS}-mW" href="/game/index.php?page=ingame&component=fleetdispatch">⇄ Save flotte</a>${g ? `<a href="#" data-tip-spy="${g}:${s}:${p}:1">🔭 Espionner en retour</a>` : ''}<a href="#" data-tip-card="${uid}">☺ Fiche joueur</a><a href="#" data-pin-flag="${uid}">⚑ Épingler</a>`;
+        const acts = `<a class="ogGains-sumW ${NS}-mW" href="/game/index.php?page=ingame&component=fleetdispatch">⇄ Save flotte</a>${g ? `<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>` : ''}<a href="#" data-tip-card="${uid}">☺ Fiche joueur</a><a href="#" data-pin-flag="${uid}">⚑ Épingler</a>`;
         return sumCard({ kind: 'counterspy', title, rows: [kv], actions: acts }, '👁', `${NS}-mWarn`);
     }
     function transportCardHtml(d, type) {
@@ -12125,6 +12121,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.21', '21/12/2026', [
+            ['fix', 'Messages : les boutons « Ré-espionner » et « Espionner en retour » sont retirés. L’espionnage se fait depuis la vue Galaxie, avec le bouton du jeu ; un lien Galaxie reste sur chaque rapport.'],
+        ]],
         ['Bêta 1.1.20', '21/12/2026', [
             ['fix', 'Rapports d’espionnage : le bouton Simuler n’ouvre plus une page introuvable sur les univers dont la langue n’existe pas chez le simulateur (Orion).'],
         ]],
