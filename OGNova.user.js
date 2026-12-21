@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.13
+// @version      1.1.14
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.13';
+    const VERSION = '1.1.14';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4117,13 +4117,7 @@
       body.${NS}-leftOpen #pageContent{margin-left:393px!important}
       /* Un seul volet à la fois : Chronologie à gauche (la page est poussée à droite), les autres à droite comme sur PC (DeftFr). */
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px}
-      /* Même mise en page qu'OGLight : menu compact (232 px), offre de la boutique poussée à droite du menu. */
-      body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
-      body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:100px!important}
-      #planetList.${NS}-pmList .smallplanet{grid-template-columns:1fr 44px!important}
-      #planetList.${NS}-pmList .moonlink .${NS}-pmRes{display:none}
-      #planetList.${NS}-pmList .planetlink .${NS}-pmRes{right:26px;font-size:9.5px}
-      #planetList.${NS}-pmList .planetlink .${NS}-pmBadges{width:24px}
+      /* Menu des planètes : même géométrie que sur PC (300 px). La version compacte faisait se chevaucher timers et ressources (DeftFr). */
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
@@ -12064,6 +12058,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.14', '21/12/2026', [
+            ['fix', 'Téléphone : le menu des planètes reprend exactement la mise en page du PC (les timers ne recouvrent plus les ressources, la lune retrouve ses chiffres).'],
+        ]],
         ['Bêta 1.1.13', '21/12/2026', [
             ['new', 'Pied de page : lien « Mmorpg-stat » vers ton profil de joueur sur cet univers, à côté de la version.'],
             ['fix', 'Pied de page : la barre du bas (versions et liens) ne disparaît plus quand OGNova y ajoute ses liens, notamment sur téléphone.'],
