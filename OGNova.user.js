@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.0
+// @version      1.1.1
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.0';
+    const VERSION = '1.1.1';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4102,6 +4102,9 @@
     .${NS}-empty{padding:12px;color:var(--ob-muted);background:var(--ob-bg1);border:1px dashed var(--ob-line2);border-radius:var(--ob-rs);font-size:11px;line-height:1.5}
     /* Tactile : cibles plus grandes, pas de zoom automatique sur les champs (iOS zoome sous 16 px). */
     @media (hover: none){
+      .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:min(385px,92vw);font-size:12px}
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
       #${NS}-keys button{height:34px;min-width:42px}#${NS}-keys button i{font-size:17px}
@@ -4485,7 +4488,7 @@
         const m = document.getElementById(MODAL_ID);
         if (m?.dataset.playerCard) { const st = uiState(); delete st.sideCard; localStorage.setItem(UI_KEY, JSON.stringify(st)); }
         if (m) sideForget();
-        m?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
+        m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
     }
     // Volet latéral à droite (OGLight .ogl_side) : ne bloque pas le jeu, on peut continuer à jouer pendant qu'il est ouvert.
     // Même id que la fenêtre modale (un seul panneau ouvert à la fois, mêmes fermetures), classe sideMode pour le style.
@@ -4501,6 +4504,7 @@
         // Position de lecture mémorisée : retrouvée après un rafraîchissement de la page (DeftFr).
         const scrollKey = left ? 'leftScroll' : 'sideScroll';
         let scrollT = 0; side.addEventListener('scroll', () => { clearTimeout(scrollT); scrollT = setTimeout(() => { const st = uiState(); st[scrollKey] = side.scrollTop; localStorage.setItem(UI_KEY, JSON.stringify(st)); }, 150); }, { passive: true });
+        if (TOUCH) { const bd = document.createElement('div'); bd.className = `${NS}-backdrop`; bd.dataset.for = side.id; bd.addEventListener('click', () => { if (left) closeLeft(); else closeGains(); }); document.body.appendChild(bd); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
@@ -4515,8 +4519,10 @@
     const LEFT_PANELS = { chrono: () => openChrono() };
     function sideKeep(kind) { const st = uiState(); const left = kind in LEFT_PANELS; const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] !== kind) { st[k] = kind; st[sk] = 0; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
     function sideForget(left) { const st = uiState(); const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] || st[sk]) { delete st[k]; delete st[sk]; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
-    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); sideForget(true); }
+    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${LEFT_ID}"]`)?.remove(); sideForget(true); }
+    // Téléphone / tablette : un volet rouvert tout seul à chaque page couvre le jeu (DeftFr, capture du 21/12) → jamais de réouverture automatique, le volet se rouvre d'un geste.
     function restoreSide() {
+        if (TOUCH) { sideForget(); sideForget(true); return; }
         const st = uiState();
         const openR = SIDE_PANELS[st.sidePanel];
         if (openR && !document.getElementById(MODAL_ID)) {
@@ -7768,6 +7774,7 @@
     }
     function restorePlayerCard() {
         const uid = Number(uiState().sideCard); if (!uid || document.getElementById(MODAL_ID)) return;
+        if (TOUCH) { const st = uiState(); delete st.sideCard; localStorage.setItem(UI_KEY, JSON.stringify(st)); return; }
         openPlayerCard(uid);
     }
     document.addEventListener('click', e => {
@@ -11987,6 +11994,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.1', '21/12/2026', [
+            ['imp', 'Téléphone : les volets (Chronologie, Réglages, fiche joueur…) ne se rouvrent plus tout seuls à chaque page sur écran tactile ; ils ne s’ouvrent qu’à la demande. Un simple toucher en dehors du volet le referme, et la croix de fermeture est plus grande.'],
+        ]],
         ['Bêta 1.1.0', '21/12/2026', [
             ['new', 'Publication de la bêta : installation et mises à jour automatiques depuis github.com/DeftFr/OGNova. Reprend tout ce qui a été corrigé en version privée (1.0.3 → 1.0.114).'],
         ]],
