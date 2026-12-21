@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.11
+// @version      1.1.12
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.11';
+    const VERSION = '1.1.12';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4547,7 +4547,12 @@
         let m = document.querySelector('meta[name="viewport"]');
         if (m && !m.dataset.ognova) return;
         const right = sel => Math.max(0, ...[...document.querySelectorAll(sel)].filter(e => e.offsetWidth > 0).map(e => e.getBoundingClientRect().right + window.scrollX));
-        const need = Math.max(1000, Math.ceil(right(`#pageContent, #myPlanets, #myWorlds, #bannerskyscrapercomponent, #banner_skyscraper, #${NS}-topbar`)) + 8);
+        // Tout ce qui dépasse à droite compte, y compris les flèches de flotte accrochées au menu des planètes (DeftFr : liseré blanc).
+        const need = Math.max(1000, Math.ceil(right(`#pageContent, #myPlanets, #myWorlds, #planetList *, #bannerskyscrapercomponent, #banner_skyscraper, #${NS}-topbar`)) + 8);
+        // Le fond du jeu est fixe : il ne couvre pas la bande que la barre d'adresse du téléphone libère en se repliant. La page reçoit
+        // le même fond, défilant, pour qu'aucune zone ne reste blanche.
+        const root = document.documentElement;
+        if (!root.dataset.ognovaBg) { const img = getComputedStyle(document.body).backgroundImage; root.dataset.ognovaBg = '1'; root.style.background = `#000 ${img && img !== 'none' ? img : ''} repeat 50% 0`; }
         if (!m) { m = document.createElement('meta'); m.name = 'viewport'; m.dataset.ognova = '1'; document.head.appendChild(m); }
         const c = `width=${need}`;
         if (m.content !== c) m.content = c;
@@ -12053,6 +12058,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.12', '21/12/2026', [
+            ['fix', 'Téléphone : plus de liseré blanc en bas de page ni au bord droit (flèches de flotte du menu des planètes prises en compte, fond étendu sous la barre d’adresse).'],
+        ]],
         ['Bêta 1.1.11', '21/12/2026', [
             ['fix', 'Téléphone : les volets Marques, Réglages et fiche joueur s’ouvrent de nouveau à droite de l’écran ; seule la Chronologie reste à gauche.'],
         ]],
