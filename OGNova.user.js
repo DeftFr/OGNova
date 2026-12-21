@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.12
+// @version      1.1.13
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.12';
+    const VERSION = '1.1.13';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -3801,6 +3801,9 @@
     /* Offre de la boutique (colonne de droite, à côté de la barre des planètes) poussée à droite du menu élargi, comme OGLight
        (#bannerSkyscrapercomponent{margin-left:290px}) : jamais recouverte, page du jeu inchangée (DeftFr, Jetstream). */
     body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:170px!important}
+    /* Pied de page du jeu : 850 px, déjà presque pleins ; nos liens faisaient passer le bloc de droite à la ligne, hors de la barre
+       (DeftFr, téléphone : « la barre des versions disparaît »). Bloc élargi, texte sur une seule ligne. */
+    #siteFooter .content{width:1150px!important;max-width:100%}#siteFooter .content .fright,#siteFooter .content .fleft{white-space:nowrap}
     .${NS}-adClose{position:absolute;left:4px;top:4px;z-index:5;width:22px;height:22px;padding:0;border-radius:50%;background:var(--ob-bg0);border:1px solid var(--ob-line2);color:var(--ob-text);font:bold 13px/20px var(--ob-font);text-align:center;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.6)}.${NS}-adClose:hover{color:#fff;border-color:var(--ob-accent)}
     #planetList.${NS}-pmList{display:grid;gap:3px;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:5px 3px 3px;box-shadow:0 10px 30px rgba(0,0,0,.35);position:relative}
     #planetList.${NS}-pmList:before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;border-radius:0 0 2px 2px;background:var(--ob-aurora);opacity:.9}
@@ -7444,7 +7447,8 @@
     // Version du script dans le pied de page du jeu (DeftFr) : « Bilan x.y.z » à la suite des liens, clic = réglages.
     safe('footerVersion', () => {
         const fr = document.querySelector('#siteFooter .fright'); if (!fr || fr.querySelector(`.${NS}-footVer`)) return;
-        fr.insertAdjacentHTML('beforeend', `| <a href="#" class="${NS}-footVer" title="OGNova : ouvrir les réglages">OGNova bêta ${esc(VERSION)}</a>`);
+        const me = document.querySelector('meta[name="ogame-player-id"]')?.content;
+        fr.insertAdjacentHTML('beforeend', `${me ? `| <a href="${esc(mmoPlayerUrl(me))}" target="_blank" rel="noopener" class="${NS}-footMmo" title="Ton profil sur MMORPG-stat">Mmorpg-stat</a> ` : ''}| <a href="#" class="${NS}-footVer" title="OGNova : ouvrir les réglages">OGNova bêta ${esc(VERSION)}</a>`);
         fr.querySelector(`.${NS}-footVer`).addEventListener('click', e => { e.preventDefault(); openSettings(); });
     });
     safe('versionNotice', () => {
@@ -8096,7 +8100,9 @@
     const ptrePostActivities = data => ptreRequest('oglight_import_player_activity.php', null, data).catch(() => {});
     const ptrePostPositions = data => ptreRequest('api_galaxy_import_infos.php', null, data).catch(() => {});
     // Fiche joueur MMORPG-stat (même adresse que celle qu'ouvre OGLight) : pays = code du serveur, univers = son numéro.
-    function mmoPlayerUrl(uid) { const srv = ptreServer(); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
+    // « pays » est le RANG de la communauté dans la liste du site (fr = 0, de = 1, en = 2…), pas son code.
+    const MMO_LANGS = ['fr', 'de', 'en', 'es', 'pl', 'it', 'ru', 'ar', 'mx', 'tr', 'fi', 'tw', 'gr', 'br', 'nl', 'hr', 'sk', 'cz', 'ro', 'us', 'pt', 'dk', 'no', 'se', 'si', 'hu', 'jp', 'ba'];
+    function mmoPlayerUrl(uid) { const srv = ptreServer(); const i = MMO_LANGS.indexOf(srv.lang); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${i >= 0 ? i : srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
     function ptreProfileUrl(uid) { const srv = ptreServer(); return `https://ptre.chez.gg/?country=${srv.lang}&univers=${srv.id}&player_id=${uid}`; }
     // Galaxie : positions (changements de propriétaire / lune) et activités des joueurs épinglés, construites AVANT la mise à jour
     // de notre base (il faut l'ancien propriétaire), format identique à OGLight (GalaxyManager).
@@ -12058,6 +12064,11 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.13', '21/12/2026', [
+            ['new', 'Pied de page : lien « Mmorpg-stat » vers ton profil de joueur sur cet univers, à côté de la version.'],
+            ['fix', 'Pied de page : la barre du bas (versions et liens) ne disparaît plus quand OGNova y ajoute ses liens, notamment sur téléphone.'],
+            ['fix', 'Liens MMORPG-stat (fiche joueur) : le pays est maintenant transmis au format attendu par le site.'],
+        ]],
         ['Bêta 1.1.12', '21/12/2026', [
             ['fix', 'Téléphone : plus de liseré blanc en bas de page ni au bord droit (flèches de flotte du menu des planètes prises en compte, fond étendu sous la barre d’adresse).'],
         ]],
