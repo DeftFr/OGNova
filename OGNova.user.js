@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.3
+// @version      1.1.4
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.3';
+    const VERSION = '1.1.4';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4104,8 +4104,14 @@
     @media (hover: none){
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
       html{background:#000}
-      /* Le menu des planètes (300 px) ne déborde plus de la page : la colonne de droite du jeu est élargie d'autant (plus de bande blanche à droite, l'offre de la boutique n'est plus recouverte). */
-      body.${NS}-pmOn #pageContent{width:1159px!important}body.${NS}-pmOn #right{width:313px!important}body.${NS}-pmOn #rechts{width:300px!important}
+      /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
+         la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
+      body.${NS}-pmOn #pageContent{width:1056px!important}body.${NS}-pmOn #right{width:216px!important}body.${NS}-pmOn #rechts{width:204px!important}
+      body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
+      #planetList.${NS}-pmList .smallplanet{grid-template-columns:1fr 44px!important}
+      #planetList.${NS}-pmList .moonlink .${NS}-pmRes{display:none}
+      #planetList.${NS}-pmList .planetlink .${NS}-pmRes{right:26px;font-size:9.5px}
+      #planetList.${NS}-pmList .planetlink .${NS}-pmBadges{width:24px}
       body.${NS}-leftOpen #pageContent{margin-left:calc(min(385px,92vw) + 8px)!important}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:min(385px,92vw);font-size:12px}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
@@ -12007,6 +12013,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.4', '21/12/2026', [
+            ['imp', 'Téléphone : menu des planètes compact (232 px, lune réduite à son image) et page du jeu ramenée à 1056 px, pour que tout tienne dans l’écran sans bande vide ni offre cachée.'],
+        ]],
         ['Bêta 1.1.3', '21/12/2026', [
             ['fix', 'Collecte : sur certaines planètes la page Flotte arrivait sans vaisseaux chargés ni ligne « Collecte → banque » (le jeu interrogeait encore la cible au moment du préremplissage). OGNova attend maintenant que la page soit prête avant de remplir.'],
         ]],
