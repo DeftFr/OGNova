@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.17
+// @version      1.1.18
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.17';
+    const VERSION = '1.1.18';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -8992,7 +8992,7 @@
     }
     // Mode « choisir les banques » sur le menu des planètes (DeftFr : « sélectionner sur la vue générale avec un petit curseur »,
     // à redéfinir chaque jour si besoin) : un petit curseur sur chaque planète / lune, vert = banque ; barre flottante ; touche c = lancer.
-    let hvPickTimer = null;
+    let hvPickTimer = null, hvMode = 'bank';
     const hvPickOn = () => document.body.classList.contains(`${NS}-hvPick`);
     function hvBanks() { const last = settings().harvest || {}; return (Array.isArray(last.banks) ? last.banks : last.to ? [last.to] : []).map(Number); }
     // Le menu planètes porte le badge 🏦 : il est redessiné aussitôt (DeftFr : il fallait F5).
@@ -9015,7 +9015,7 @@
             }
         });
         const bar = document.getElementById(`${NS}-hvBar`);
-        if (bar) { const n = banks.length; bar.querySelector('[data-hv-n]').textContent = n ? `${n} banque${n > 1 ? 's' : ''}` : 'aucune banque : clique les curseurs'; bar.querySelector('[data-hv-go]').disabled = !n; }
+        if (bar) { const n = banks.length; bar.querySelector('[data-hv-n]').textContent = `Banques · ${n}`; bar.querySelector('[data-hv-go]').disabled = !n; }
     }
     function harvestPick(on) {
         const was = hvPickOn();
@@ -9028,12 +9028,21 @@
         document.querySelectorAll(`.${NS}-exDot`).forEach(d => d.remove());
         const last = settings().harvest || {};
         const bar = document.createElement('div'); bar.id = `${NS}-hvBar`;
-        bar.innerHTML = `<b>🚚 Collecte</b><span data-hv-n></span><span data-hv-ex title="Planètes de la série d’expéditions : clique le curseur ✦"></span><label><input type="checkbox" data-hv-moons${last.moons ? ' checked' : ''}> lunes aussi</label><label>seuil <input type="text" inputmode="numeric" class="${NS}-num" data-hv-min value="${Math.round((last.min ?? 5e6) / 1e6)}"> M MSU</label><button type="button" class="${NS}-pillBtn" data-hv-all>tout retirer</button><button type="button" class="${NS}-pillBtn" data-hv-win title="Fenêtre détaillée">⊞</button><button type="button" class="${NS}-pillBtn ${NS}-on" data-hv-go title="Touche ${esc(kb('harvest', 'q'))}">Lancer <kbd>${esc(kb('harvest', 'q'))}</kbd></button><button type="button" class="${NS}-pillBtn" data-hv-quit title="Quitter sans lancer">✕</button>`;
+        bar.innerHTML = `<b>🚚 Collecte</b><span class="${NS}-hvModes"><button type="button" class="${NS}-pillBtn" data-hv-mode="bank" title="Choisir les banques : touche les planètes ou lunes qui reçoivent les ressources">🏦 <span data-hv-n></span></button><button type="button" class="${NS}-pillBtn" data-hv-mode="ex" title="Choisir les planètes de la série d’expéditions : touche-les dans l’ordre, chaque appui ajoute une expédition">✦ <span data-hv-ex></span></button></span><small data-hv-hint></small><label><input type="checkbox" data-hv-moons${last.moons ? ' checked' : ''}> lunes aussi</label><label>seuil <input type="text" inputmode="numeric" class="${NS}-num" data-hv-min value="${Math.round((last.min ?? 5e6) / 1e6)}"> M MSU</label><button type="button" class="${NS}-pillBtn" data-hv-all>tout retirer</button><button type="button" class="${NS}-pillBtn" data-hv-win title="Fenêtre détaillée">⊞</button><button type="button" class="${NS}-pillBtn ${NS}-on" data-hv-go title="Touche ${esc(kb('harvest', 'q'))}">Lancer <kbd>${esc(kb('harvest', 'q'))}</kbd></button><button type="button" class="${NS}-pillBtn" data-hv-quit title="Quitter sans lancer">✕</button>`;
         document.body.appendChild(bar);
         const saveOpts = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), harvest: { ...(settings().harvest || {}), moons: bar.querySelector('[data-hv-moons]').checked, min: Math.max(0, parseNumber(bar.querySelector('[data-hv-min]').value)) * 1e6 } }));
         bar.querySelector('[data-hv-moons]').addEventListener('change', saveOpts);
         bar.querySelector('[data-hv-min]').addEventListener('change', saveOpts);
-        bar.querySelector('[data-hv-all]').addEventListener('click', () => { hvSaveBanks([]); harvestDots(); });
+        // Deux catégories distinctes (DeftFr) : un bouton pour définir les banques, un pour les planètes d'expédition ; un seul curseur visible à la fois.
+        const setMode = m => {
+            hvMode = m === 'ex' ? 'ex' : 'bank';
+            document.body.classList.toggle(`${NS}-hvModeEx`, hvMode === 'ex'); document.body.classList.toggle(`${NS}-hvModeBank`, hvMode === 'bank');
+            bar.querySelectorAll('[data-hv-mode]').forEach(b => b.classList.toggle(`${NS}-on`, b.dataset.hvMode === hvMode));
+            bar.querySelector('[data-hv-hint]').textContent = hvMode === 'ex' ? 'touche les planètes d’expédition' : 'touche les banques';
+        };
+        bar.querySelectorAll('[data-hv-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.hvMode)));
+        setMode(hvMode);
+        bar.querySelector('[data-hv-all]').addEventListener('click', () => { if (hvMode === 'ex') { exchSave({ planets: [] }); exchDots(); renderPlanetMenu(); } else { hvSaveBanks([]); harvestDots(); } });
         bar.querySelector('[data-hv-win]').addEventListener('click', () => { harvestPick(false); openHarvest(); });
         bar.querySelector('[data-hv-quit]').addEventListener('click', () => harvestPick(false));
         bar.querySelector('[data-hv-go]').addEventListener('click', () => { saveOpts(); harvestPick(false); const l = settings().harvest || {}; harvestStart(harvestSavedTargets(), !!l.moons, num(l.min) || 0); });
@@ -10194,7 +10203,7 @@
             dot.title = i >= 0 ? `${i + 1}ᵉ corps de la série · ${lim ? `${lim} expédition${lim > 1 ? 's' : ''}` : 'jusqu’à épuisement des vaisseaux'}\nclic : +1 expédition (après 9 : jusqu’à épuisement) · clic droit ou appui long : retirer` : 'Clic : ajouter ce corps à la série (1 expédition ; chaque clic en ajoute une) · ordre = ordre des clics';
         });
         const hb = document.getElementById(`${NS}-hvBar`);
-        if (hb) { const n = order.length; const el = hb.querySelector('[data-hv-ex]'); if (el) el.textContent = n ? `✦ ${n} corps · ${order.reduce((a, id) => a + exchLimit(id), 0) || '∞'} expé` : '✦ aucun corps expé'; }
+        if (hb) { const n = order.length; const el = hb.querySelector('[data-hv-ex]'); if (el) el.textContent = n ? `Expéditions · ${n} corps, ${order.reduce((a, id) => a + exchLimit(id), 0) || '∞'} expé` : 'Expéditions · 0'; }
         const bar = document.getElementById(`${NS}-exBar`);
         if (bar) { const n = order.length; bar.querySelector('[data-ex-n]').textContent = n ? `${n} planète${n > 1 ? 's' : ''} dans l’ordre` : 'aucune : clique les curseurs dans l’ordre'; bar.querySelector('[data-ex-go]').disabled = !n; }
     }
@@ -10290,6 +10299,9 @@
     body.${NS}-hvPick #planetList .${NS}-pmBadges,body.${NS}-exPick #planetList .${NS}-pmBadges{display:none}
     body.${NS}-hvPick #planetList .${NS}-hvDot,body.${NS}-exPick #planetList .${NS}-hvDot{left:auto!important;right:3px!important;top:5px!important;bottom:auto!important;width:16px!important;height:16px!important;line-height:14px!important;font-size:10px!important}
     body.${NS}-hvPick #planetList .${NS}-exDot{top:auto!important;bottom:5px!important}
+    body.${NS}-hvPick.${NS}-hvModeBank #planetList .${NS}-exDot,body.${NS}-hvPick.${NS}-hvModeEx #planetList .${NS}-hvDot:not(.${NS}-exDot){display:none!important}
+    body.${NS}-hvPick #planetList .${NS}-hvDot{top:50%!important;bottom:auto!important;margin-top:-11px;width:22px!important;height:22px!important;line-height:20px!important;font-size:12px!important}
+    .${NS}-hvModes{display:inline-flex;gap:4px}#${NS}-hvBar small{color:var(--ob-muted)}
     body.${NS}-exPick #planetList .${NS}-exDot{top:50%!important;transform:translateY(-50%)}body.${NS}-exPick #planetList .${NS}-exDot:hover{transform:translateY(-50%) scale(1.25)}
     body.${NS}-hvPick #planetList .${NS}-hvDot:not(.${NS}-exDot):not(.${NS}-hvDotOn){color:var(--ob-muted)}
     #${NS}-fleet input[type=text],#${NS}-fleet input[type=number],#${NS}-fleet input[type=time],#${NS}-fleet input:focus,#${NS}-fleet input:focus-visible{background:var(--ob-bg0)!important;color:var(--ob-text)!important;border:1px solid var(--ob-line2)!important;box-shadow:none!important;outline:none!important;text-shadow:none!important}
@@ -12104,6 +12116,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.18', '21/12/2026', [
+            ['imp', 'Collecte : deux boutons distincts dans la barre, « 🏦 Banques » et « ✦ Expéditions ». Le bouton actif dit ce que l’on choisit et un seul curseur s’affiche par planète.'],
+        ]],
         ['Bêta 1.1.17', '21/12/2026', [
             ['imp', 'Rapports de découverte : le logo de la forme de vie s’affiche à côté de l’expérience trouvée.'],
             ['fix', 'Récapitulatifs : l’expérience (par forme de vie) et les artefacts additionnent les valeurs trouvées, plus le nombre de rapports.'],
