@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.8
+// @version      1.1.9
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.8';
+    const VERSION = '1.1.9';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -7771,7 +7771,12 @@
     // Croix en haut à gauche de l'offre de la boutique (colonne de droite) : la masque jusqu'à la fermeture du navigateur (DeftFr).
     const AD_HIDE_KEY = `${NS}:adHidden`;
     function installAdClose() {
-        const ad = document.getElementById('bannerskyscrapercomponent') || document.getElementById('bannerSkyscrapercomponent'); if (!ad || ad.querySelector(`.${NS}-adClose`)) return;
+        const ad = document.getElementById('bannerskyscrapercomponent') || document.getElementById('bannerSkyscrapercomponent'); if (!ad) return;
+        // Offre absente ou déjà masquée (par le jeu, un autre script ou un bloqueur) : pas de croix orpheline (DeftFr).
+        const shown = () => { const im = ad.querySelector('#banner_skyscraper img, #banner_skyscraper a, img'); return !!im && im.offsetWidth > 20 && im.offsetHeight > 20; };
+        const old = ad.querySelector(`.${NS}-adClose`);
+        if (!shown()) { old?.remove(); return; }
+        if (old) return;
         if (sessionStorage.getItem(AD_HIDE_KEY)) { ad.style.display = 'none'; return; }
         ad.style.position = 'relative';
         const b = document.createElement('button'); b.type = 'button'; b.className = `${NS}-adClose`; b.title = 'Masquer cette offre jusqu’à la prochaine session'; b.textContent = '✕';
@@ -7779,6 +7784,7 @@
         ad.prepend(b);
     }
     safe('pub', installAdClose);
+    [1500, 4000].forEach(ms => setTimeout(() => safe('pub', installAdClose), ms));
     function playerCardHtml(uid, p, loading, err) {
         return playerSheetHtml(uid, p, 'card', loading) + (err ? `<small class="${NS}-pAge">API indisponible : ${esc(err)}</small>` : '') + (loading && !p.api ? `<small class="${NS}-pLoad">chargement de l’API joueur…</small>` : '');
     }
@@ -12036,6 +12042,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.9', '21/12/2026', [
+            ['fix', 'Offre de la boutique : la croix n’apparaît plus quand l’offre est absente ou déjà masquée.'],
+        ]],
         ['Bêta 1.1.8', '21/12/2026', [
             ['fix', 'Téléphone : un seul volet à la fois, posé à gauche dans la page (plus de volet fixé loin de la page ni de page écrasée entre deux volets) ; la page est poussée à droite et se parcourt normalement.'],
         ]],
