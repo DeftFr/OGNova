@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.10
+// @version      1.1.11
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.10';
+    const VERSION = '1.1.11';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4112,8 +4112,8 @@
          balise viewport à la largeur réelle du contenu ; la page est calée à gauche pour que cette largeur reste minimale. */
       #pageContent{margin-left:8px!important;margin-right:0!important}
       body.${NS}-leftOpen #pageContent{margin-left:393px!important}
-      /* Un seul volet à la fois, toujours à gauche, la page poussée à droite. */
-      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{left:0;right:auto;width:385px;font-size:12px;border-left:0;border-right:1px solid #22303d;transform:translateX(-100%)}
+      /* Un seul volet à la fois : Chronologie à gauche (la page est poussée à droite), les autres à droite comme sur PC (DeftFr). */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px}
       /* Même mise en page qu'OGLight : menu compact (232 px), offre de la boutique poussée à droite du menu. */
       body.${NS}-pmOn #planetbarcomponent #myPlanets,body.${NS}-pmOn #planetbarcomponent #myWorlds{width:232px!important}
       body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:100px!important}
@@ -4506,7 +4506,6 @@
         if (m?.dataset.playerCard) { const st = uiState(); delete st.sideCard; localStorage.setItem(UI_KEY, JSON.stringify(st)); }
         if (m) sideForget();
         m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
-        if (TOUCH && !document.getElementById(LEFT_ID)) document.body.classList.remove(`${NS}-leftOpen`);
         fitViewportSoon();
     }
     // Volet latéral à droite (OGLight .ogl_side) : ne bloque pas le jeu, on peut continuer à jouer pendant qu'il est ouvert.
@@ -4528,7 +4527,7 @@
         if (TOUCH) { if (left) closeGains(); else closeLeft(); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
-        if (left || TOUCH) document.body.classList.add(`${NS}-leftOpen`);
+        if (left) document.body.classList.add(`${NS}-leftOpen`);
         fitViewportSoon();
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
         document.addEventListener('keydown', escClose);
@@ -4554,7 +4553,7 @@
         if (m.content !== c) m.content = c;
     }
     const fitViewportSoon = () => { if (TOUCH) [60, 450].forEach(ms => setTimeout(() => safe('viewport', fitViewport), ms)); };
-    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); if (!(TOUCH && sideOpen())) document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); fitViewportSoon(); }
+    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); fitViewportSoon(); }
     // Téléphone / tablette : un volet rouvert tout seul à chaque page couvre le jeu (DeftFr, capture du 21/12) → jamais de réouverture automatique, le volet se rouvre d'un geste.
     function restoreSide() {
         if (TOUCH) { sideForget(); sideForget(true); return; }
@@ -12054,6 +12053,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.11', '21/12/2026', [
+            ['fix', 'Téléphone : les volets Marques, Réglages et fiche joueur s’ouvrent de nouveau à droite de l’écran ; seule la Chronologie reste à gauche.'],
+        ]],
         ['Bêta 1.1.10', '21/12/2026', [
             ['fix', 'Téléphone (Firefox Android) : la page est maintenant dessinée à la largeur réelle du contenu. Plus de bandes noires ni blanches, le fond couvre tout l’écran, les volets s’ouvrent au bord gauche de l’écran et poussent la page, un seul volet à la fois.'],
         ]],
