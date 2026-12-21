@@ -10,6 +10,10 @@ Script Tampermonkey pour OGame : bilan du compte, suivi des gains, menu planète
 
 Les mises à jour sont automatiques (Tampermonkey vérifie ce lien chaque jour).
 
+## Synchronisation PC ⇄ téléphone
+
+Les bilans journaliers des 7 derniers jours sont copiés automatiquement dans les notes du jeu (notes « OGNova sync », ne pas les effacer) et fusionnés sur chaque appareil où OGNova est installé, au plus une fois par heure. Réglable dans Réglages › Données.
+
 ## Signaler un problème
 
 Roue dentée à côté d'OGNova dans le menu de gauche : bug, problème d'affichage ou proposition, envoyés sur le Discord OGNova.
