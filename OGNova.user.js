@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.1
+// @version      1.1.2
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.1';
+    const VERSION = '1.1.2';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4103,6 +4103,10 @@
     /* Tactile : cibles plus grandes, pas de zoom automatique sur les champs (iOS zoome sous 16 px). */
     @media (hover: none){
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
+      html{background:#000}
+      /* Le menu des planètes (300 px) ne déborde plus de la page : la colonne de droite du jeu est élargie d'autant (plus de bande blanche à droite, l'offre de la boutique n'est plus recouverte). */
+      body.${NS}-pmOn #pageContent{width:1159px!important}body.${NS}-pmOn #right{width:313px!important}body.${NS}-pmOn #rechts{width:300px!important}
+      body.${NS}-leftOpen #pageContent{margin-left:calc(min(385px,92vw) + 8px)!important}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:min(385px,92vw);font-size:12px}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
@@ -4504,9 +4508,11 @@
         // Position de lecture mémorisée : retrouvée après un rafraîchissement de la page (DeftFr).
         const scrollKey = left ? 'leftScroll' : 'sideScroll';
         let scrollT = 0; side.addEventListener('scroll', () => { clearTimeout(scrollT); scrollT = setTimeout(() => { const st = uiState(); st[scrollKey] = side.scrollTop; localStorage.setItem(UI_KEY, JSON.stringify(st)); }, 150); }, { passive: true });
-        if (TOUCH) { const bd = document.createElement('div'); bd.className = `${NS}-backdrop`; bd.dataset.for = side.id; bd.addEventListener('click', () => { if (left) closeLeft(); else closeGains(); }); document.body.appendChild(bd); }
+        // Tactile : volet droit sur un fond assombri (un toucher à côté le referme) ; volet gauche = la page est poussée à droite, les boutons du jeu restent accessibles (DeftFr).
+        if (TOUCH && !left) { const bd = document.createElement('div'); bd.className = `${NS}-backdrop`; bd.dataset.for = side.id; bd.addEventListener('click', () => closeGains()); document.body.appendChild(bd); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
+        if (left) document.body.classList.add(`${NS}-leftOpen`);
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
         document.addEventListener('keydown', escClose);
         return side;
@@ -4519,7 +4525,7 @@
     const LEFT_PANELS = { chrono: () => openChrono() };
     function sideKeep(kind) { const st = uiState(); const left = kind in LEFT_PANELS; const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] !== kind) { st[k] = kind; st[sk] = 0; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
     function sideForget(left) { const st = uiState(); const k = left ? 'leftPanel' : 'sidePanel', sk = left ? 'leftScroll' : 'sideScroll'; if (st[k] || st[sk]) { delete st[k]; delete st[sk]; localStorage.setItem(UI_KEY, JSON.stringify(st)); } }
-    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${LEFT_ID}"]`)?.remove(); sideForget(true); }
+    function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); }
     // Téléphone / tablette : un volet rouvert tout seul à chaque page couvre le jeu (DeftFr, capture du 21/12) → jamais de réouverture automatique, le volet se rouvre d'un geste.
     function restoreSide() {
         if (TOUCH) { sideForget(); sideForget(true); return; }
@@ -11994,6 +12000,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.2', '21/12/2026', [
+            ['fix', 'Téléphone : le menu des planètes ne déborde plus de la page du jeu (la colonne de droite est élargie à sa taille) : plus de bande blanche à droite ni d’offre de la boutique cachée derrière. La Chronologie pousse la page vers la droite au lieu de recouvrir les boutons du menu.'],
+        ]],
         ['Bêta 1.1.1', '21/12/2026', [
             ['imp', 'Téléphone : les volets (Chronologie, Réglages, fiche joueur…) ne se rouvrent plus tout seuls à chaque page sur écran tactile ; ils ne s’ouvrent qu’à la demande. Un simple toucher en dehors du volet le referme, et la croix de fermeture est plus grande.'],
         ]],
