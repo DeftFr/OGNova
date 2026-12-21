@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.6
+// @version      1.1.7
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.6';
+    const VERSION = '1.1.7';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -3801,6 +3801,7 @@
     /* Offre de la boutique (colonne de droite, à côté de la barre des planètes) poussée à droite du menu élargi, comme OGLight
        (#bannerSkyscrapercomponent{margin-left:290px}) : jamais recouverte, page du jeu inchangée (DeftFr, Jetstream). */
     body.${NS}-pmOn #bannerskyscrapercomponent,body.${NS}-pmOn #bannerSkyscrapercomponent{margin-left:170px!important}
+    .${NS}-adClose{position:absolute;left:4px;top:4px;z-index:5;width:22px;height:22px;padding:0;border-radius:50%;background:var(--ob-bg0);border:1px solid var(--ob-line2);color:var(--ob-text);font:bold 13px/20px var(--ob-font);text-align:center;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.6)}.${NS}-adClose:hover{color:#fff;border-color:var(--ob-accent)}
     #planetList.${NS}-pmList{display:grid;gap:3px;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:5px 3px 3px;box-shadow:0 10px 30px rgba(0,0,0,.35);position:relative}
     #planetList.${NS}-pmList:before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;border-radius:0 0 2px 2px;background:var(--ob-aurora);opacity:.9}
     #planetList.${NS}-pmList .smallplanet{display:grid;grid-template-columns:60% auto;gap:3px;width:100%!important;height:40px!important;margin:0!important;position:relative}
@@ -4106,7 +4107,9 @@
     /* Tactile : cibles plus grandes, pas de zoom automatique sur les champs (iOS zoome sous 16 px). */
     @media (hover: none){
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
-      html{background:#000}
+      /* Le fond du jeu est « fixed » : sur téléphone il ne couvre que la fenêtre de mise en page, pas ce qui déborde (pub) → bande noire.
+         Le fond suit le corps de page, étendu à tout le contenu. */
+      html{background:#000}body{background-attachment:scroll!important;min-width:max-content}
       /* Menu des planètes compact à la manière d'OGLight (page 1056 px, colonne de droite 204 px, menu 232 px, lune réduite à son image) :
          la page tient dans l'écran du téléphone, plus de bande blanche ni d'offre de la boutique recouverte (DeftFr). */
       /* Même mise en page qu'OGLight : page du jeu inchangée, menu compact (232 px), offre de la boutique poussée à droite du menu. */
@@ -7760,6 +7763,17 @@
     safe('playerTips', installPlayerTips);
     safe('playerCard', () => setTimeout(restorePlayerCard, 800));
     safe('sidePanel', () => setTimeout(restoreSide, 900));
+    // Croix en haut à gauche de l'offre de la boutique (colonne de droite) : la masque jusqu'à la fermeture du navigateur (DeftFr).
+    const AD_HIDE_KEY = `${NS}:adHidden`;
+    function installAdClose() {
+        const ad = document.getElementById('bannerskyscrapercomponent') || document.getElementById('bannerSkyscrapercomponent'); if (!ad || ad.querySelector(`.${NS}-adClose`)) return;
+        if (sessionStorage.getItem(AD_HIDE_KEY)) { ad.style.display = 'none'; return; }
+        ad.style.position = 'relative';
+        const b = document.createElement('button'); b.type = 'button'; b.className = `${NS}-adClose`; b.title = 'Masquer cette offre jusqu’à la prochaine session'; b.textContent = '✕';
+        b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); sessionStorage.setItem(AD_HIDE_KEY, '1'); ad.style.display = 'none'; });
+        ad.prepend(b);
+    }
+    safe('pub', installAdClose);
     function playerCardHtml(uid, p, loading, err) {
         return playerSheetHtml(uid, p, 'card', loading) + (err ? `<small class="${NS}-pAge">API indisponible : ${esc(err)}</small>` : '') + (loading && !p.api ? `<small class="${NS}-pLoad">chargement de l’API joueur…</small>` : '');
     }
@@ -12017,6 +12031,10 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.7', '21/12/2026', [
+            ['new', 'Offre de la boutique : une croix en haut à gauche la masque jusqu’à la fermeture du navigateur.'],
+            ['fix', 'Téléphone : plus de bande noire à droite de la page (le fond du jeu suit maintenant toute la largeur du contenu).'],
+        ]],
         ['Bêta 1.1.6', '21/12/2026', [
             ['fix', 'Offre de la boutique (colonne de droite) : poussée à droite du menu des planètes au lieu d’être recouverte, sur PC comme sur téléphone, avec la page du jeu inchangée : même mise en page qu’OGLight.'],
         ]],
