@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.18
+// @version      1.1.19
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.18';
+    const VERSION = '1.1.19';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -9383,6 +9383,7 @@
             if (category !== 1) return;
             const hist = pmLoad(HS_HIST_KEY, {}), players = playersDb(), now = Date.now();
             hist[type] ||= {};
+            const hsD = new Date(now), hsToday = `${hsD.getFullYear()}-${hsD.getMonth() + 1}-${hsD.getDate()}`;
             let changedPlayers = false, changedHist = false;
             // Présentation du jeu (DeftFr 20 déc., comme OGL) : lignes d'origine, variation sous le score ; sinon les cartes OGNova.
             const gameLook = settings().hsGameLook !== false;
@@ -9416,15 +9417,18 @@
                 }
                 const score = parseNumber((scoreEl.firstChild || scoreEl).textContent), rank = parseNumber(tr.querySelector('.position')?.textContent);
                 const old = hist[type][uid];
-                const delta = old && now - old.time > 3600e3 ? score - old.score : null;
+                // Points gagnés DANS LA JOURNÉE (DeftFr) : la référence est le dernier relevé d'avant aujourd'hui, figée jusqu'à minuit ;
+                // elle ne bouge plus à chaque passage sur le classement.
+                const ref = old ? (old.day === hsToday ? old.ref : old.score) : null, refTime = old ? (old.day === hsToday ? old.refTime : old.time) : null;
+                const delta = ref != null ? score - ref : null;
                 const tag = document.createElement('span');
                 tag.className = `${NS}-hs`;
                 const sepDots = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-                if (delta != null && delta !== 0) { tag.innerHTML = `<em class="${delta > 0 ? NS + '-hsUp' : NS + '-hsDown'}" title="depuis ${ago(old.time)}">${delta > 0 ? '+' : '−'}${gameLook ? sepDots(Math.abs(delta)) : fmtUnit(Math.abs(delta))}</em>`; }
-                else if (gameLook && delta === 0) tag.innerHTML = `<em class="${NS}-hsZero" title="depuis ${ago(old.time)}">0</em>`;
+                if (delta != null && delta !== 0) { tag.innerHTML = `<em class="${delta > 0 ? NS + '-hsUp' : NS + '-hsDown'}" title="aujourd’hui · référence : relevé ${ago(refTime)}">${delta > 0 ? '+' : '−'}${gameLook ? sepDots(Math.abs(delta)) : fmtUnit(Math.abs(delta))}</em>`; }
+                else if (gameLook && delta === 0) tag.innerHTML = `<em class="${NS}-hsZero" title="aujourd’hui · référence : relevé ${ago(refTime)}">0</em>`;
                 tag.insertAdjacentHTML('beforeend', `<a href="#" data-hs-player="${uid}" title="Fiche joueur">▤</a><a href="#" data-hs-home="${uid}" title="Planète mère en galaxie">⌖</a>${uid !== Number(playerId) ? pinFlagButton(uid) : ''}`);
                 scoreEl.appendChild(tag);
-                if (!old || now - old.time > 3600e3) { hist[type][uid] = { score, rank, time: now }; changedHist = true; }
+                if (!old || old.score !== score || old.rank !== rank || old.day !== hsToday) { hist[type][uid] = { score, rank, time: now, day: hsToday, ...(ref != null ? { ref, refTime } : {}) }; changedHist = true; }
                 const name = nameEl.textContent.trim();
                 if (players[uid]) {
                     if (name && !name.includes('…') && !name.includes('...') && players[uid].name !== name) { players[uid].name = name; changedPlayers = true; }
@@ -12116,6 +12120,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.19', '21/12/2026', [
+            ['fix', 'Classement : la variation affichée sous le score est le gain de la journée (par rapport au dernier relevé de la veille ou d’avant), et non plus l’écart entre deux passages sur le classement.'],
+        ]],
         ['Bêta 1.1.18', '21/12/2026', [
             ['imp', 'Collecte : deux boutons distincts dans la barre, « 🏦 Banques » et « ✦ Expéditions ». Le bouton actif dit ce que l’on choisit et un seul curseur s’affiche par planète.'],
         ]],
