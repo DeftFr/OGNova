@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.1.14
+// @version      1.1.15
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1707,7 +1707,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.1.14';
+    const VERSION = '1.1.15';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -6636,6 +6636,23 @@
         return list;
     }
     let shortcutLocked = false;
+    // Téléphone : la page est dessinée en largeur PC puis réduite, la barre des raccourcis devenait minuscule et, dès qu'on zoome, elle
+    // restait accrochée au bas de la page, hors de l'écran (DeftFr). Elle suit maintenant la partie VISIBLE de l'écran (visualViewport)
+    // et garde une taille de doigt quel que soit le zoom.
+    function pinShortcuts() {
+        const vv = window.visualViewport; if (!TOUCH || !vv) return;
+        const place = () => {
+            const bar = document.getElementById(`${NS}-keys`); if (!bar) return;
+            const onScreen = (window.screen?.width || vv.width) / vv.width; // taille à l'écran d'un pixel de la page
+            const f = Math.max(1, 1.1 / onScreen);
+            bar.style.cssText = `left:0;top:0;bottom:auto;max-width:none;width:${Math.floor(vv.width / f)}px;transform-origin:0 0;transform:translate(${vv.offsetLeft}px,${vv.offsetTop + vv.height - (bar.offsetHeight + 30) * f}px) scale(${f})`;
+        };
+        place();
+        if (pinShortcuts.bound) return; pinShortcuts.bound = true;
+        let raf = 0; const soon = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(place); };
+        vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon); window.addEventListener('scroll', soon, { passive: true });
+        [400, 1600, 4200].forEach(ms => setTimeout(place, ms));
+    }
     function installShortcuts() {
         document.getElementById(`${NS}-keys`)?.remove();
         if (!shortcutsEnabled()) return;
@@ -6646,6 +6663,7 @@
         wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + list.map(s => `<button type="button" data-key="${esc(s.key)}" title="${esc(s.label)}">${s.icon ? `<i${s.color ? ` style="color:${s.color}"` : ''}>${s.icon}</i>` : ''}<span>${s.key === 'enter' ? '' : esc(s.key)}</span></button>`).join('');
         wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); if (b) byKey.get(b.dataset.key)?.run(b.dataset.key === '2-9' ? 2 : undefined); });
         document.body.appendChild(wrap);
+        safe('raccourcis : écran', pinShortcuts);
         if (installShortcuts.bound) return;
         installShortcuts.bound = true;
         document.addEventListener('keydown', e => {
@@ -12058,6 +12076,9 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.1.15', '21/12/2026', [
+            ['fix', 'Téléphone : la barre des raccourcis reste en bas de la partie visible de l’écran, à une taille utilisable au doigt, même quand on zoome ou qu’on fait défiler la page.'],
+        ]],
         ['Bêta 1.1.14', '21/12/2026', [
             ['fix', 'Téléphone : le menu des planètes reprend exactement la mise en page du PC (les timers ne recouvrent plus les ressources, la lune retrouve ses chiffres).'],
         ]],
