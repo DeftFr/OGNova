@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.41
+// @version      1.2.43
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1781,7 +1781,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.41';
+    const VERSION = '1.2.43';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -9240,17 +9240,29 @@
         return true;
     }
     function proposeBank() {
-        if (settings().bankAuto === false) return;
         const f = fd(); if (!fdReady() || f.currentPage !== 'fleet1') return;
         const q = new URLSearchParams(location.search);
         if (q.get('galaxy') || q.get('system') || q.get('bilan') || q.get('targetid')) return; // cible déjà voulue
         const cp = f.currentPlanet || {}, t = f.targetPlanet || {};
         if (num(t.galaxy) !== num(cp.galaxy) || num(t.system) !== num(cp.system) || num(t.position) !== num(cp.position)) return; // cible déjà changée
-        selectBank(false);
+        if (settings().bankAuto !== false && nearestBank()) { selectBank(false); return; }
+        proposeSibling();
+    }
+    // 1.2.42 (haribo) : sans banque à proposer, la destination par défaut devient la lune ou la planète de la même position
+    // (au lieu du corps courant, cible invalide), avec la mission par défaut si c'est Transporter ou Stationner.
+    function proposeSibling() {
+        const f = fd(); const cp = f.currentPlanet || {};
+        const isMoon = num(cp.type) === 3 || document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon';
+        const cur = document.querySelector('meta[name="ogame-planet-id"]')?.content;
+        if (!isMoon && !document.querySelector(`#planet-${cur} a.moonlink`)) return; // planète sans lune
+        setTarget({ galaxy: num(cp.galaxy), system: num(cp.system), position: num(cp.position), type: isMoon ? 1 : 3 });
+        f.selectMission?.(num(settings().defaultMission) === 4 ? 4 : 3);
+        f.refresh?.();
     }
     // Touche c : collecte en cours sur la page Flotte → corps suivant ; sinon lance avec les banques mémorisées, ou ouvre la fenêtre.
     function harvestKey() {
         const h = harvestState();
+        if (h && h.paused && /component=fleetdispatch/.test(location.search)) { h.paused = false; h.time = Date.now(); pmSave(HARVEST_KEY, h); document.querySelector(`.${NS}-hvBar`)?.remove(); harvestPrefill(); return; }
         if (h && /component=fleetdispatch/.test(location.search)) { harvestNext(true); return; }
         const last = settings().harvest || {};
         const targets = harvestSavedTargets();
@@ -9372,6 +9384,15 @@
         const h = harvestState(); if (!h) return;
         const cur = Number(document.querySelector('meta[name="ogame-planet-id"]')?.content);
         if (cur !== h.queue[h.idx]) { if (h.queue.includes(cur)) { h.idx = h.queue.indexOf(cur); pmSave(HARVEST_KEY, h); } else return; }
+        // 1.2.43 (haribo) : Collecte en pause = rien n'est prérempli, une barre permet de reprendre où l'on en était.
+        if (h.paused) {
+            const pb = document.createElement('div'); pb.className = `${NS}-fRow ${NS}-hvBar`;
+            pb.innerHTML = `<span>Collecte en pause</span><small>${h.idx + 1}/${h.queue.length}</small><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-resume title="Reprendre la collecte ici (touche Q)">▶ Reprendre</button><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-stop title="Arrêter la collecte">✕</button>`;
+            pb.querySelector('[data-hv-resume]').addEventListener('click', () => { const x = harvestState(); if (x) { x.paused = false; x.time = Date.now(); pmSave(HARVEST_KEY, x); } pb.remove(); harvestPrefill(panel); });
+            pb.querySelector('[data-hv-stop]').addEventListener('click', () => { pmSave(HARVEST_KEY, null); pb.remove(); });
+            (panel || document.querySelector(`#${NS}-fleet`))?.prepend(pb);
+            return;
+        }
         if (!fdReady()) { whenFdReady(() => harvestPrefill(panel)); return; }
         const f = fd();
         f.resetShips?.();
@@ -9384,16 +9405,20 @@
         // 1.2.39 (haribo) : la Collecte prend la mission par défaut des Réglages si c'est Transporter ou Stationner, sinon Transporter.
         const hvMission = num(settings().defaultMission) === 4 ? 4 : 3;
         f.selectMission?.(hvMission);
-        try { todoForceMission = hvMission; } catch { /* rien */ }
+        try { todoForceMission = hvMission; todoForceKey = `${num(to.g)}:${num(to.s)}:${num(to.p)}:${num(to.type) || 1}`; } catch { /* rien */ }
         selectMaxAllSafe(); f.refresh?.(); f.focusSubmitFleet1?.();
         const bar = document.createElement('div');
         bar.className = `${NS}-fRow ${NS}-hvBar`;
-        bar.innerHTML = `<span>Collecte</span><b>→ ${esc(to.name)} ${to.g}:${to.s}:${to.p}</b><small>${h.idx + 1}/${h.queue.length}${n > shipsOnPlanet(h.ship) ? ` · ${fmtFull(n)} ${esc(SHIP_NAMES[h.ship] || '')} nécessaires, ${fmtFull(shipsOnPlanet(h.ship))} présents` : ''}</small><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-next title="Passer à la planète suivante sans envoyer">⏭</button><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-stop title="Arrêter la collecte">✕</button>`;
+        bar.innerHTML = `<span>Collecte</span><b>→ ${esc(to.name)} ${to.g}:${to.s}:${to.p}</b><small>${h.idx + 1}/${h.queue.length}${n > shipsOnPlanet(h.ship) ? ` · ${fmtFull(n)} ${esc(SHIP_NAMES[h.ship] || '')} nécessaires, ${fmtFull(shipsOnPlanet(h.ship))} présents` : ''}</small><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-pause title="Mettre la collecte en pause pour envoyer autre chose ; elle reprendra où elle en est">⏸</button><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-next title="Passer à la planète suivante sans envoyer">⏭</button><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-hv-stop title="Arrêter la collecte">✕</button>`;
         bar.querySelector('[data-hv-next]').addEventListener('click', () => harvestNext(true));
-        document.querySelector('#fleet1')?.addEventListener('change', e => { if (e.target.matches('.technology input')) setTimeout(() => { try { selectMaxAllSafe(); } catch { /* rien */ } }, 50); });
+        const hvKey = todoForceKey;
+        const hvIsMine = () => { const x = harvestState(); return !!x && !x.paused && tgtKey() === hvKey && (num(f.mission) === 3 || num(f.mission) === 4 || !num(f.mission)); };
+        const hvPause = why => { const x = harvestState(); if (!x) return; x.paused = true; x.time = Date.now(); pmSave(HARVEST_KEY, x); todoForceMission = 0; bar.remove(); if (why) shortcutToast(why); };
+        bar.querySelector('[data-hv-pause]').addEventListener('click', () => { hvPause('Collecte en pause'); try { f.resetShips?.(); f.resetCargo?.(); f.refresh?.(); } catch { /* rien */ } harvestPrefill(panel); });
+        document.querySelector('#fleet1')?.addEventListener('change', e => { if (e.target.matches('.technology input') && hvIsMine()) setTimeout(() => { try { selectMaxAllSafe(); } catch { /* rien */ } }, 50); });
         bar.querySelector('[data-hv-stop]').addEventListener('click', () => { pmSave(HARVEST_KEY, null); bar.remove(); });
         (panel || document.querySelector(`#${NS}-fleet`))?.prepend(bar);
-        try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (!/sendFleet|fleetdispatch.*action=send/i.test(String(st?.url || ''))) return; try { const j = JSON.parse(xhr.responseText); if (j?.success === true && harvestState()) setTimeout(() => harvestNext(false), 50); } catch { /* rien */ } }); } catch { /* pas de jQuery */ }
+        try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (!/sendFleet|fleetdispatch.*action=send/i.test(String(st?.url || ''))) return; try { const j = JSON.parse(xhr.responseText); if (j?.success !== true || !harvestState() || harvestState().paused) return; if (hvIsMine()) setTimeout(() => harvestNext(false), 50); else hvPause('Collecte en pause : autre flotte envoyée. Touche Q pour reprendre.'); } catch { /* rien */ } }); } catch { /* pas de jQuery */ }
     }
     const MARKS_CSS = `
     .${NS}-hvGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;max-height:60vh;overflow:auto;padding:2px}
@@ -11987,6 +12012,8 @@
     }
     // C5. Fret pour la todolist de la cible (FleetManager.prefillTodolistCargo) : ressources manquantes de la todolist du corps visé
     //     (coût − stock lu), vaisseaux de fret par défaut, bornés par ce qui est au sol.
+    let todoForceKey = '';
+    const tgtKey = () => { const t = fd()?.targetPlanet || {}; return `${num(t.galaxy)}:${num(t.system)}:${num(t.position)}:${num(t.type)}`; };
     let todoForceMission = 0; // mission Transporter réappliquée après la vérification de cible du jeu (qui remet la mission à zéro)
     function bodyCoordsLive(pid) {
         try {
@@ -12035,7 +12062,7 @@
         f.cargoMetal = cargo[0]; f.cargoCrystal = cargo[1]; f.cargoDeuterium = cargo[2];
         const inputs = document.querySelectorAll('#fleet2 #resources .res_wrap input');
         inputs.forEach((inp, i) => { if (i < 3) inp.value = cargo[i]; });
-        if (targetId) todoForceMission = 3;
+        if (targetId) { todoForceMission = 3; todoForceKey = tgtKey(); }
         if (!num(f.mission) || targetId) { try { f.selectMission?.(3); } catch { /* mission indisponible avant la vérification de cible : réappliquée ensuite */ } }
         f.refresh?.(); f.focusSubmitFleet1?.();
         setTimeout(() => updateCapacity(document.getElementById(`${NS}-fleet`)), 100);
@@ -12217,7 +12244,7 @@
                         if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&cp=${next}&bilan=expe`; }, 400);
                     }
                 }
-                else if (/checkTarget/i.test(url)) setTimeout(() => { applyDefaultMission(); if (todoForceMission) { const f = fd(); try { if (num(f?.mission) !== todoForceMission) { f.selectMission?.(todoForceMission); f.refresh?.(); } } catch { /* rien */ } } }, 50);
+                else if (/checkTarget/i.test(url)) setTimeout(() => { applyDefaultMission(); if (todoForceMission && (!todoForceKey || todoForceKey === tgtKey())) { const f = fd(); try { if (num(f?.mission) !== todoForceMission) { f.selectMission?.(todoForceMission); f.refresh?.(); } } catch { /* rien */ } } }, 50);
             });
         } catch { /* pas de jQuery */ }
         const p = new URLSearchParams(location.search);
@@ -12595,6 +12622,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.43', '22/12/2026', [['fix', 'Collecte en cours : lancer une expédition (ou toute autre flotte) garde bien sa mission ; la Collecte n’impose plus Transporter ou Stationner à une autre destination.'], ['new', 'Collecte : bouton ⏸ pour la mettre en pause et la reprendre où elle en était (bouton Reprendre ou touche Q). Envoyer une autre flotte la met en pause d’elle-même.'], ['imp', 'Page Flotte : sans destination choisie, la cible proposée est la lune ou la planète de la même position, avec la mission par défaut (Transporter ou Stationner).']]],
         ['Bêta 1.2.41', '22/12/2026', [
             ['new', 'Synchronisation PC ⇄ téléphone par les notes du jeu : gains de la semaine, réglages, todolists, groupes, limiteurs et save flotte. Elle part après chaque modification et chaque appareil vérifie à l’ouverture d’une page si l’autre a envoyé du nouveau.'],
             ['new', 'Annonce de mise à jour : une pastille sur l’enveloppe des messages et sur l’onglet OGNova indique le nombre de versions de retard ; les nouveautés et le bouton « Mettre à jour » sont dans l’onglet OGNova.'],
