@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.4
+// @version      1.2.41
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1004,8 +1004,9 @@
         const tabs = Object.entries(r.tabs || {}).map(([t, i]) => `${MSG_TAB_NAMES[t] || 'onglet ' + t} : ${i.error ? 'erreur' : i.note || `${i.msgs} msg, ${i.added} nouveaux`}`).join(' · ');
         return `il y a ${Math.round((Date.now() - r.time) / 60000)} min · ${tabs}${r.captured ? '' : ' · format par défaut (ouvre chaque onglet Messages une fois)'}`;
     }
-    function importOGLight() {
-        const stats = window.ogl?.db?.stats;
+    function importOGLight(db) {
+        db = db && typeof db === 'object' ? db : window.ogl?.db;
+        const stats = db?.stats;
         if (!stats) return 0;
         let n = 0;
         for (const [k, src] of Object.entries(stats)) {
@@ -1047,7 +1048,7 @@
             n++;
         }
         // Réglages d'OGLight repris une fois (ratio MSU, % des vaisseaux d'expédition), s'ils n'ont pas déjà été fixés ici.
-        const opt = window.ogl?.db?.options || {};
+        const opt = db?.options || {};
         if (!state.oglImported) {
             if (/^\d+(\.\d+)?:\d+(\.\d+)?:\d+(\.\d+)?$/.test(String(opt.msu || '')) && state.settings.msu === '3:2:1') state.settings.msu = String(opt.msu);
             if (num(opt.expeditionShipRatio) > 0 && num(state.settings.shipPct) === 100) state.settings.shipPct = num(opt.expeditionShipRatio);
@@ -1297,10 +1298,33 @@
         for (const [dev, ds] of Object.entries(peers)) { const f = {}; for (const k of keys) if (ds?.[k]) f[k] = ds[k]; if (Object.keys(f).length) loc[dev] = f; }
         const ids = Object.keys(state.seen), numeric = ids.every(i => /^\d+$/.test(i));
         let prev = 0; const seen = numeric ? ids.map(Number).sort((a, b) => a - b).map(v => { const d = v - prev; prev = v; return d; }) : ids;
-        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen };
+        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen, ...(state.sync?.x ? { x: state.sync.x } : {}) };
     }
     let syncBusy = false;
-    async function syncNotes(onStep) {
+    // 1.2.6 (DeftFr) : réglages et todolists voyagent aussi par les notes, mais seulement sur demande (« Envoyer ») : l'appareil qui
+    // envoie fige une copie datée ; les autres l'appliquent à leur prochaine synchro si elle est plus récente que la dernière reçue.
+    // Jamais d'envoi implicite : un téléphone tout neuf ne peut pas écraser les réglages du PC.
+    const SYNC_X_BASE = `oglBilan:${location.host}:${playerId}`, SYNC_X_KEYS = ['settings', 'todo', 'todoGroups', 'limiter', 'fs'];
+    function syncXSnapshot(me) {
+        const keys = {};
+        for (const k of SYNC_X_KEYS) { let v = localStorage.getItem(`${SYNC_X_BASE}:${k}`); if (v == null) continue; if (k === 'settings') { try { const o = JSON.parse(v); delete o.bugWebhook; v = JSON.stringify(o); } catch { continue; } } keys[k] = v; }
+        return { t: Date.now(), dev: me, keys, gs: { ...state.settings } };
+    }
+    function syncXApply(x) {
+        for (const k of SYNC_X_KEYS) {
+            let v = x.keys?.[k]; if (typeof v !== 'string') continue;
+            try { const o = JSON.parse(v); if (k === 'settings') { const cur = JSON.parse(localStorage.getItem(`${SYNC_X_BASE}:${k}`) || '{}'); if (cur.bugWebhook) o.bugWebhook = cur.bugWebhook; v = JSON.stringify(o); } } catch { continue; }
+            localStorage.setItem(`${SYNC_X_BASE}:${k}`, v);
+        }
+        if (x.gs && typeof x.gs === 'object') Object.assign(state.settings, x.gs);
+    }
+    // 1.2.35 (DeftFr : « à chaque modification ») : empreintes de ce qui voyage. Une synchro part dès qu'une empreinte a changé
+    // depuis le dernier envoi (gains, réglages, todolists, limiteurs, fleet save), plus seulement une fois par heure.
+    const syncHash = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return `${str.length}:${h}`; };
+    function syncGFp() { try { const keys = Object.keys(state.days).sort().slice(-SYNC_DAYS); return syncHash(JSON.stringify([keys.map(k => state.days[k]), state.classOverrides || {}])); } catch { return ''; } }
+    function syncXFp() { try { const x = syncXSnapshot(''); const gs = { ...x.gs }; return syncHash(JSON.stringify([x.keys, gs])); } catch { return ''; } }
+    function syncPushSettings(onStep) { const x = syncXSnapshot(syncDeviceId()); state.sync = { ...(state.sync || {}), x, xT: x.t }; save(); return syncNotes(onStep); }
+    async function syncNotes(onStep, opts) {
         if (syncBusy) throw new Error('synchronisation déjà en cours');
         if (typeof CompressionStream !== 'function') throw new Error('navigateur trop ancien (compression indisponible)');
         syncBusy = true;
@@ -1310,11 +1334,26 @@
             step('Lecture des notes…');
             const all = await notesList();
             const indexes = all.filter(n => SYNC_INDEX.test(n.subject)).sort((a, b) => b.id - a.id);
-            let merged = { added: 0, updated: 0 }, from = null, reuse = [], warn = '';
+            let merged = { added: 0, updated: 0 }, from = null, reuse = [], warn = '', remoteOk = false;
+            const wasDirty = !opts?.auto || syncDirty();
             if (indexes.length) {
                 const got = await syncReadNotes(indexes[0]);
                 reuse = got.ids; warn = got.error || '';
+                remoteOk = !!got.data?.days && !got.error;
                 if (got.data?.days) { merged = syncMerge(got.data, me); from = got.data.dev !== me ? { dev: got.data.dev, time: got.data.time } : null; save(); }
+                const x = got.data?.x;
+                if (x && num(x.t) > num(state.sync?.xT)) { if (x.dev !== me) { syncXApply(x); merged.settings = true; } state.sync = { ...(state.sync || {}), x, xT: num(x.t) }; save(); }
+            }
+            // Envoi automatique des réglages/todolists modifiés ici. Jamais si une copie plus récente vient d'être reçue (elle gagne),
+            // ni tant que cet appareil n'a pas d'empreinte de référence : un téléphone tout neuf ne peut pas écraser le PC.
+            if (opts?.auto && !merged.settings && state.sync?.xFp != null && syncXFp() !== state.sync.xFp) { const x = syncXSnapshot(me); state.sync = { ...(state.sync || {}), x, xT: x.t }; save(); merged.sent = true; }
+            // Rien de nouveau à envoyer d'ici (synchro automatique) : on a seulement lu et fusionné ce que l'autre appareil a écrit.
+            // Sans cela, deux appareils actifs se réécriraient les notes à tour de rôle sans fin.
+            if (opts?.auto && !wasDirty && !merged.sent && remoteOk) {
+                const total = Object.keys(state.days).length;
+                state.sync = { ...(state.sync || {}), gFp: syncGFp(), xFp: syncXFp(), idxId: indexes[0].id, last: { time: Date.now(), notes: reuse.length, size: 0, days: Math.min(SYNC_DAYS, total), total, from, warn, readOnly: true, ...merged } };
+                save();
+                return state.sync.last;
             }
             step('Écriture des notes…');
             let maxDays = Math.min(SYNC_DAYS, Object.keys(state.days).length || 1), chunks = [];
@@ -1333,26 +1372,49 @@
                 ids.push(num(r.id) || reuse[i]);
             }
             // Nouvel index (en tête de liste), puis on efface l'ancien index et les parts devenues inutiles.
-            await notesPost('saveNote', new URLSearchParams({ id: '-1', noticeSubject: SYNC_INDEX_SUBJ, noticePrio: '1', noticeText: `${SYNC_HEAD} ${stamp} idx\n${ids.join(',')}` }));
+            const idxR = await notesPost('saveNote', new URLSearchParams({ id: '-1', noticeSubject: SYNC_INDEX_SUBJ, noticePrio: '1', noticeText: `${SYNC_HEAD} ${stamp} idx\n${ids.join(',')}` }));
             const dead = [...indexes.map(n => n.id), ...reuse.filter(id => !ids.includes(id))];
             if (dead.length) { const body = new URLSearchParams(); dead.forEach(id => body.append('delIds[]', String(id))); body.append('deleteMode', '1'); await notesPost('deleteNotes', body).catch(e => { warn = warn || `ancienne note non effacée (${e.message})`; }); }
             const total = Object.keys(state.days).length;
-            state.sync = { ...(state.sync || {}), last: { time: Date.now(), notes: chunks.length, size: chunks.reduce((a, c) => a + c.length, 0), days: Math.min(maxDays, total), total, from, warn, ...merged } };
+            state.sync = { ...(state.sync || {}), gFp: syncGFp(), xFp: syncXFp(), idxId: num(idxR?.id) || 0, last: { time: Date.now(), notes: chunks.length, size: chunks.reduce((a, c) => a + c.length, 0), days: Math.min(maxDays, total), total, from, warn, ...merged } };
             save();
             return state.sync.last;
         } finally { syncBusy = false; }
     }
-    // Synchro automatique : lancée après le chargement d'une page (visite de l'utilisateur), si la dernière date de plus d'une heure.
-    // Le verrou `<STORE_KEY>:syncAt` évite que plusieurs onglets la lancent en même temps.
-    function syncAuto() {
-        if (state.settings.syncAuto === false || typeof fetch !== 'function' || typeof CompressionStream !== 'function') return;
+    // Synchro automatique (toujours à la suite d'une visite ou d'une action du joueur, jamais en boucle) :
+    //  - dès qu'une modification locale n'a pas encore été envoyée (gains lus, todolist, réglage…), au plus toutes les 2 minutes ;
+    //  - sinon, à l'ouverture d'une page, un coup d'œil à la liste des notes (une requête, au plus toutes les 10 minutes) : si un
+    //    autre appareil a écrit depuis, on synchronise pour recevoir ses changements ;
+    //  - et au moins une fois par heure. Le verrou `<STORE_KEY>:syncAt` évite que plusieurs onglets la lancent en même temps.
+    const SYNC_MIN_GAP = 2 * 60e3, SYNC_PEEK_EVERY = 10 * 60e3;
+    function syncDirty() { const sy = state.sync || {}; return syncGFp() !== sy.gFp || (sy.xFp != null && syncXFp() !== sy.xFp); }
+    function syncAuto(fromLoad) {
+        if (state.settings.syncAuto === false || typeof fetch !== 'function' || typeof CompressionStream !== 'function' || syncBusy) return;
         if (!document.querySelector('meta[name="ogame-player-id"]') || !window.token) return;
+        // Un autre onglet a pu synchroniser entre-temps : on repart de l'état enregistré le plus récent.
+        try { const fresh = load(); if (num(fresh.sync?.last?.time) > num(state.sync?.last?.time)) state = fresh; } catch { /* rien */ }
         const lockKey = `${STORE_KEY}:syncAt`, last = Math.max(num(state.sync?.last?.time), num(localStorage.getItem(lockKey)));
-        if (Date.now() - last < SYNC_AUTO_EVERY) return;
-        localStorage.setItem(lockKey, String(Date.now()));
-        syncNotes().then(r => { if (r && (r.added || r.updated)) { try { window.dispatchEvent(new CustomEvent('ogGains:update')); } catch { /* rien */ } } })
-            .catch(e => { console.warn('[OGNova] synchro automatique', e); state.sync = { ...(state.sync || {}), lastError: { time: Date.now(), message: String(e?.message || e) } }; save(); });
+        const age = Date.now() - last;
+        if (age < SYNC_MIN_GAP) return;
+        const run = () => {
+            localStorage.setItem(lockKey, String(Date.now()));
+            syncNotes(null, { auto: true }).then(r => { if (r && (r.added || r.updated)) { try { window.dispatchEvent(new CustomEvent('ogGains:update')); } catch { /* rien */ } } if (r?.settings) { try { window.dispatchEvent(new CustomEvent('ogGains:settingsReceived')); } catch { /* rien */ } } })
+                .catch(e => { console.warn('[OGNova] synchro automatique', e); state.sync = { ...(state.sync || {}), lastError: { time: Date.now(), message: String(e?.message || e) } }; save(); });
+        };
+        if (syncDirty() || age >= SYNC_AUTO_EVERY) { run(); return; }
+        if (!fromLoad) return;
+        const peekKey = `${STORE_KEY}:syncPeek`;
+        if (Date.now() - num(localStorage.getItem(peekKey)) < SYNC_PEEK_EVERY) return;
+        localStorage.setItem(peekKey, String(Date.now()));
+        notesList().then(all => { const idx = all.filter(n => SYNC_INDEX.test(n.subject)).sort((x, y) => y.id - x.id)[0]; if (idx && idx.id !== num(state.sync?.idxId)) run(); }).catch(() => { /* on réessaiera */ });
     }
+    // Après une action du joueur dans OGNova (ou des gains nouvellement lus), on regarde 15 s plus tard s'il y a quelque chose à envoyer.
+    let syncSoonT = 0;
+    function syncSoon() { clearTimeout(syncSoonT); syncSoonT = setTimeout(() => safe('sync notes', () => syncAuto(false)), 15000); }
+    try {
+        window.addEventListener('ogGains:update', syncSoon);
+        ['click', 'change'].forEach(tp => document.addEventListener(tp, e => { if (e.isTrusted && e.target.closest?.('[id^="oglBilan"], [class*="oglBilan-"], [id^="ogGains"], [class*="ogGains-"]')) syncSoon(); }, true));
+    } catch { /* rien */ }
     function syncText() {
         const l = state.sync?.last; if (!l) return state.sync?.lastError ? `synchro impossible (${state.sync.lastError.message})` : 'jamais synchronisé';
         return `dernière synchro ${new Date(l.time).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} : ${l.added} jour(s) reçu(s), ${l.updated} complété(s), ${l.notes} note(s)${l.days < l.total ? ` (${l.days} derniers jours sur ${l.total})` : ''}`;
@@ -1374,7 +1436,9 @@
         openPanel,
         syncMessages,
         messageSync: () => state.msgSync ? JSON.parse(JSON.stringify(state.msgSync)) : null,
+        importHistory: db => importOGLight(db),
         syncNotes,
+        syncPushSettings,
         syncText,
         syncAuto,
     };
@@ -1607,7 +1671,7 @@
     safe('messages', scanMessages);
     safe('messages', scanLoadedMessages);
     setTimeout(() => safe('sync messages', () => syncMessages(false)), 6000);
-    setTimeout(() => safe('sync notes', syncAuto), 9000);
+    setTimeout(() => safe('sync notes', () => syncAuto(true)), 9000);
     try {
         window.$?.(document).on('ajaxSuccess', (ev, xhr, settings) => {
             if (String(settings?.url || '').includes('action=getMessagesList') && !String(settings?.data || '').includes('showTrash=true')) setTimeout(scanLoadedMessages, 50);
@@ -1717,7 +1781,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.4';
+    const VERSION = '1.2.41';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4243,6 +4307,9 @@
         const overlay = side ? openSide(side === 'left') : document.createElement('div');
         if (side !== 'left') overlay.id = MODAL_ID;
         const keepScroll = side ? overlay.scrollTop : 0;
+        // Volet réutilisé : les écouteurs posés par l'affichage précédent sont retirés, sinon ils s'empilent à chaque réaffichage
+        // et une action se joue plusieurs fois (haribo : une règle supprimée emportait les suivantes).
+        if (side && overlay[`${NS}Ls`]) { overlay[`${NS}Ls`].forEach(([t, fn, o]) => overlay.removeEventListener(t, fn, o)); overlay[`${NS}Ls`].length = 0; }
         overlay.innerHTML = `<div class="${NS}-modalBox"><div class="${NS}-modalHead"><h3>${esc(title)}</h3><button type="button" class="${NS}-close" title="Fermer">✕</button></div><div class="${NS}-modalBody">${html}</div></div>`;
         overlay.querySelector(`.${NS}-close`).addEventListener('click', side === 'left' ? closeLeft : closeGains);
         if (!side) overlay.addEventListener('click', e => { if (e.target === overlay) closeGains(); });
@@ -4254,6 +4321,8 @@
     }
     function openGains() {
         closeGains();
+        // 1.2.33 (DeftFr) : à l'ouverture, toujours le jour en cours (vue Jour, mois courant) ; la navigation reste libre ensuite.
+        { const u = uiState(), now = new Date(); u.hist = { ...(u.hist || {}), mode: 'J', month: `${now.getFullYear()}-${now.getMonth() + 1}`, day: dayKey(now) }; localStorage.setItem(UI_KEY, JSON.stringify(u)); }
         const overlay = document.createElement('div');
         overlay.id = MODAL_ID;
         const draw = () => {
@@ -4372,6 +4441,7 @@
                     sw('radar', 'Raid Radar', 'inactifs encadrés, butin projeté, liste des cibles', settings().radar !== false),
                     row('Seuil de débris et de butin', 'champs de débris et cibles mis en valeur à partir de', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="debrisThreshold" value="${fmtFull(debrisThreshold())}">`),
                     row('Alerte ghost (MSU)', 'planètes et lunes marquées 👻 dans le menu quand ressources au sol + CDR de la flotte à quai (coût × % de débris du serveur) dépassent cette valeur (0 = désactivé)', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="ghostValue" value="${fmtFull(ghostValue())}">`),
+                    row('Rappel « déjà espionné »', 'durée en minutes pendant laquelle une position espionnée reste signalée en Galaxie (pastille jaune avec les minutes écoulées, sur la planète ou la lune) ; 0 = désactivé', `<input type="text" inputmode="numeric" class="${NS}-num" data-cfg="spiedMinutes" value="${Math.round(spiedDelay() / 60e3)}">`),
                     sw('colorblind', 'Mode daltonien', 'vacances et cibles honorables sans code couleur', settings().colorblind),
                 ])}
                 ${sec('bilan', '📈', 'Bilan et stats', [
@@ -4398,6 +4468,7 @@
                 ])}
                 ${sec('messages', '✉', 'Messages', [
                     sw('combatOgl', 'Combats : résumé simple en bas', 'texte du jeu conservé, pertes / débris / butin en ressources sous le rapport ; décoché : carte détaillée', settings().combatOgl !== false),
+                    row('Butin du tableau d’espionnage', 'MSU : chaque ressource pondérée par ton taux (1M + 1M + 1M = 5,5M à 3:2:1, par exemple) ; Ressources : simple addition (1M + 1M + 1M = 3M)', tilesHtml('data-cfg="spyMsu"', [{ v: 'msu', label: 'MSU' }, { v: 'res', label: 'Ressources' }], settings().spyMsu === false ? 'res' : 'msu')),
                     sw('msgCards', 'Cartes en tête des messages', 'espionnage, contre-espionnage, transports, retours de flotte', settings().msgCards !== false),
                     row('Convertisseur de combat', 'bouton sur les rapports de combat', tilesHtml('data-cfg="converter"', [{ v: 'ogotcha', label: 'Ogotcha' }, { v: 'ogamedb', label: 'OGameDB' }], settings().converter === 'ogamedb' ? 'ogamedb' : 'ogotcha')),
                     row('Simulateur', 'bouton sur les rapports d’espionnage', tilesHtml('data-cfg="sim"', Object.entries(SIMULATORS).map(([k, v]) => ({ v: k, label: v[0] })), settings().sim || 'battlesim')),
@@ -4406,12 +4477,13 @@
                 ])}
                 ${sec('donnees', '💾', 'Données', [
                     row('Partager le bilan', 'copie un résumé du compte à coller sur un forum ou dans Discord ; l’image évite la limite de 2 000 caractères de Discord', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="shareBb">BBCode</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareTxt">Texte</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareImg">Image</button><button type="button" class="${NS}-pillBtn" data-cfg-act="dayImg">Image du jour</button></span>`),
-                    row('PC ⇄ téléphone', `les 7 derniers jours du suivi des gains sont réunis entre tes appareils par les notes du jeu (« OGNova sync », sans compte ni serveur), automatiquement à l’ouverture d’une page, au plus une fois par heure ; ${window.ogGains?.syncText?.() || ''}`, `<span class="${NS}-inl"><label class="${NS}-inl" title="Synchronisation automatique"><input type="checkbox" data-sync-auto${window.ogGains?.settings?.().syncAuto === false ? '' : ' checked'}> auto</label><button type="button" class="${NS}-pillBtn" data-cfg-act="syncNotes">Maintenant</button></span>`),
-                    row('Sauvegarde', 'bilan et suivi des gains, en JSON', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="export">Exporter</button><label class="${NS}-pillBtn">Importer<input type="file" accept="application/json" data-cfg-import="all" hidden></label><label class="${NS}-pillBtn">Suivi seul<input type="file" accept="application/json" data-cfg-import="stats" hidden></label></span>`),
+                    row('PC ⇄ téléphone', `les 7 derniers jours du suivi des gains sont réunis entre tes appareils par les notes du jeu (« OGNova sync », sans compte ni serveur), automatiquement après chaque modification (gains, todolists, réglages) et à l’ouverture d’une page ; ${window.ogGains?.syncText?.() || ''}`, `<span class="${NS}-inl"><label class="${NS}-inl" title="Synchronisation automatique"><input type="checkbox" data-sync-auto${window.ogGains?.settings?.().syncAuto === false ? '' : ' checked'}> auto</label><button type="button" class="${NS}-pillBtn" data-cfg-act="syncNotes">Maintenant</button></span>`),
+                    row('Réglages et todolists', 'envoie les réglages (clé PTRE comprise), les todolists, leurs groupes, les limiteurs et le save flotte de CET appareil vers tes autres appareils, par les mêmes notes du jeu ; ils les reçoivent à leur prochaine synchronisation. Rien ne part sans ce bouton.', `<button type="button" class="${NS}-pillBtn" data-cfg-act="syncPush">Envoyer vers mes appareils</button>`),
+                    row('Sauvegarde', 'bilan et suivi des gains, en JSON. « Importer » accepte aussi le fichier d’export de données d’un autre script de suivi : ses gains des jours d’avant ton installation sont repris, sans toucher aux jours déjà relevés ici.', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="export">Exporter</button><label class="${NS}-pillBtn">Importer<input type="file" accept="application/json" data-cfg-import="all" hidden></label><label class="${NS}-pillBtn">Suivi seul<input type="file" accept="application/json" data-cfg-import="stats" hidden></label></span>`),
                     row('Signaler', 'bug, souci d’affichage ou idée d’amélioration, envoyé sur le Discord de l’équipe (diagnostic joint, sans clé PTRE)', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="bug">🐞 Bug</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugUi">🎨 Affichage</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugIdea">💡 Idée</button></span>`),
                     row('Diagnostic', 'à coller dans ton message pour signaler un problème', `<button type="button" class="${NS}-pillBtn" data-cfg-act="diag">Copier</button>`),
                     sw('debugMode', 'Mode développeur', 'identifiants des technologies et journal détaillé', settings().debugMode),
-                    row('Clé d’équipe PTRE', 'ptre.chez.gg › Team key (TM-XXXX-…) ; rapports d’espionnage, positions et activités envoyés à ton équipe', `<span class="${NS}-inl"><input type="password" class="${NS}-num ${NS}-wide" data-cfg="ptreKey" placeholder="TM-XXXX-XXXX-XXXX-XXXX" value="${esc(settings().ptreKey || '')}" autocomplete="off"><button type="button" class="${NS}-pillBtn" data-cfg-act="ptreTest">Tester</button><i data-ptre-dot class="${NS}-ptreDot"></i></span>`),
+                    row('Clé d’équipe PTRE', 'ptre.chez.gg › Team key (TM-XXXX-…) ; rapports d’espionnage, positions et activités envoyés à ton équipe', `<span class="${NS}-inl" style="flex-wrap:wrap;justify-content:flex-end"><input type="text" class="${NS}-num ${NS}-wide" style="flex:1 1 100%;min-width:210px;box-sizing:border-box" data-cfg="ptreKey" placeholder="colle ta clé ici" value="${esc(settings().ptreKey || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" name="${NS}-tk-${Date.now()}"><button type="button" class="${NS}-pillBtn" data-cfg-act="ptrePaste" title="Colle la clé copiée">Coller</button><button type="button" class="${NS}-pillBtn" data-cfg-act="ptreTest">Tester</button><i data-ptre-dot class="${NS}-ptreDot"></i></span>`),
                     sw('ptreGalaxy', 'Galaxie → PTRE', 'positions (changements de propriétaire) et activités des joueurs épinglés envoyées quand tu regardes la galaxie', settings().ptreGalaxy !== false),
                     row('À propos', 'version, auteur et licences', `<span class="${NS}-inl"><b>v${VERSION}</b> · © DeftFr <button type="button" class="${NS}-pillBtn" data-cfg-act="licence">Licences</button></span>`),
                     ...(otherAccounts().length ? [row('Autres comptes', 'données d’autres comptes ou univers gardées dans ce navigateur (deux clics pour purger)', `<span class="${NS}-accList">${otherAccounts().map(a => `<span><b>${esc(a.host.split('.')[0])}</b> · joueur ${esc(a.pid)} · ${(a.size / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} Ko${a.last ? ` · vu ${esc(ago(a.last))}` : ''}<button type="button" class="${NS}-pillBtn" data-cfg-act="purge" data-purge="${esc(`${a.host}:${a.pid}`)}">Purger</button></span>`).join('')}</span>`)] : []),
@@ -4431,10 +4503,24 @@
                 if (btn.dataset.cfgAct === 'shareImg') { shareBilan('image'); return; }
                 if (btn.dataset.cfgAct === 'dayImg') { shareDayImage().catch(e => logError('image du jour', e)); return; }
                 if (btn.dataset.cfgAct === 'shareBb' || btn.dataset.cfgAct === 'shareTxt') { const ok = shareBilan(btn.dataset.cfgAct === 'shareBb' ? 'bbcode' : 'text'); msg.textContent = ok ? 'Bilan copié dans le presse-papiers.' : 'Bilan indisponible : ouvre la vue Empire.'; return; }
+                if (btn.dataset.cfgAct === 'ptrePaste') {
+                    const inp = overlay.querySelector('[data-cfg="ptreKey"]');
+                    const put = t => { const v = String(t || '').trim(); if (!v) { msg.textContent = 'Presse-papiers vide.'; return; } inp.value = v; localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ptreKey: v })); msg.textContent = 'Clé PTRE collée et enregistrée.'; };
+                    if (navigator.clipboard?.readText) navigator.clipboard.readText().then(put).catch(() => { inp.value = ''; inp.focus(); msg.textContent = 'Collage refusé par le navigateur : appuie longuement dans la case, puis « Coller ».'; });
+                    else { inp.value = ''; inp.focus(); msg.textContent = 'Appuie longuement dans la case, puis « Coller ».'; }
+                    return;
+                }
+                if (btn.dataset.cfgAct === 'syncPush') {
+                    if (!window.ogGains?.syncPushSettings) { msg.textContent = 'Suivi des gains indisponible sur cette page.'; return; }
+                    btn.disabled = true;
+                    window.ogGains.syncPushSettings(t => { msg.textContent = t; }).then(() => { msg.textContent = 'Réglages et todolists envoyés. Sur l’autre appareil : Réglages › Données › PC ⇄ téléphone › Maintenant (ou attends la synchro automatique), puis recharge la page.'; })
+                        .catch(e => { logError('synchro réglages', e); msg.textContent = `Envoi impossible : ${e.message}`; }).finally(() => { btn.disabled = false; });
+                    return;
+                }
                 if (btn.dataset.cfgAct === 'syncNotes') {
                     if (!window.ogGains?.syncNotes) { msg.textContent = 'Suivi des gains indisponible sur cette page.'; return; }
                     btn.disabled = true;
-                    window.ogGains.syncNotes(t => { msg.textContent = t; }).then(r => { msg.textContent = `Synchronisé : ${r.added} jour(s) reçu(s), ${r.updated} complété(s), ${r.notes} note(s) écrite(s)${r.days < r.total ? ` (les ${r.days} derniers jours, la place manque pour plus)` : ''}. Fais de même sur ton autre appareil.`; })
+                    window.ogGains.syncNotes(t => { msg.textContent = t; }).then(r => { msg.textContent = `${r.settings ? 'Réglages et todolists reçus de ton autre appareil : recharge la page. ' : ''}Synchronisé : ${r.added} jour(s) reçu(s), ${r.updated} complété(s), ${r.notes} note(s) écrite(s)${r.days < r.total ? ` (les ${r.days} derniers jours, la place manque pour plus)` : ''}. Fais de même sur ton autre appareil.`; })
                         .catch(e => { logError('synchro notes', e); msg.textContent = `Synchronisation impossible : ${e.message}`; }).finally(() => { btn.disabled = false; });
                     return;
                 }
@@ -4480,6 +4566,7 @@
                 else if (k === 'roiOrion') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), roiOrion: inp.checked })); if (document.getElementById(NS)) safe('mount', mount); }
                 else if (k === 'expeChain') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeChain: inp.checked }));
                 else if (k === 'msgCards' || k === 'colorblind' || k === 'planetTimers' || k === 'debugMode' || k === 'clientTime' || k === 'palette' || k === 'briefing') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), [k]: inp.checked })); applyBodyFlags(); if (k === 'clientTime') safe('heure du PC', applyClientTime); }
+                else if (k === 'spyMsu') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), spyMsu: inp.value !== 'res' })); try { renderSpyTable(); } catch { /* pas sur la page Messages */ } }
                 else if (k === 'converter' || k === 'sim') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), [k]: inp.value }));
                 else if (k === 'ptreKey') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ptreKey: inp.value.trim() }));
                 else if (k === 'bugWebhook') { const u = inp.value.trim(); if (u && !bugWebhookOk(u)) { overlay.querySelector('[data-cfg-msg]').textContent = 'Adresse refusée : seul un webhook Discord (https://discord.com/api/webhooks/…) est accepté.'; return; } localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), bugWebhook: u })); }
@@ -4496,6 +4583,7 @@
                 else if (k === 'hsCompact') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), hsCompact: inp.checked })); document.querySelector('#ranks')?.classList.toggle(`${NS}-hsCompact`, inp.checked); }
                 else if (k === 'fleetAlert') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), fleetAlert: Math.max(0, parseNumber(inp.value) || 0) }));
                 else if (k === 'briefGap') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), briefGap: Math.max(0.25, Number(inp.value) || 2) }));
+                else if (k === 'spiedMinutes') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), spiedMinutes: Math.max(0, Math.min(1440, Math.round(parseNumber(inp.value) || 0))) })); try { markSpied(); } catch { /* rien */ } }
                 else if (k === 'debrisThreshold') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), debrisThreshold: Math.max(0, parseNumber(inp.value) || 0) }));
                 else if (k === 'ghostValue') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ghostValue: Math.max(0, parseNumber(inp.value) || 0) })); try { renderPlanetMenu(); } catch { /* menu absent */ } }
                 else if (k === 'expeValue') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeValue: inp.value.trim() }));
@@ -4514,7 +4602,7 @@
         
         document.addEventListener('keydown', escClose);
     }
-    window.oglBilan = { version: VERSION, openGains, bilanImage, dayImage, dayLines, shareDayImage, shareBilan, openSettings, openChrono, openLithiumSim, importExportState: (...a) => importExportState(...a), paintImportExport: () => paintImportExport(), refreshImportExport: f => refreshImportExport(f), openPalette: () => openPalette(), openBriefing: () => openBriefing(), openGoals: () => openGoals(), openPlanetTodo: pid => openPlanetTodo(pid), openPlanetRecap: () => openPlanetRecap(), groupSummary: n => groupSummary(n), queueCost: () => queueCost(), openEmpireHistory: () => openEmpireHistory(), recordEmpireSnapshot: f => recordEmpireSnapshot(f), speedForReturn: h => speedForReturn(h), openEmpire: (t, s) => openEmpire(t, s), openPlayer: uid => openPlayerCard(uid), openExpeCalc: () => openExpeCalc(), openTodolist: () => openTodolist(), flyFleets: a => flyFleets(a), anomScanner: () => anomScanner(), anomalyRoi: () => roiState(compute()).anomaly, openAnomSim: e => openAnomSim(e), simWaves: (...a) => simWaves(...a), simMonte: (...a) => simMonte(...a), simZeroLoss: (...a) => simZeroLoss(...a), simMinFleet: (...a) => simMinFleet(...a), simMissionData: m => simMissionData(m), anomRead: c => anomRead(c), anomAmount: t => anomAmount(t), anomRefresh: () => anomRefresh(), openScrap: () => openScrap(), scrapPlan: (u, n, r) => scrapPlan(u, n, r), plannerSummary: () => plannerSummary(), cartAdd: (id, n) => cartAdd(id, n), openRaidList: () => openRaidList(), alerts: () => alertsList(), applyLimiter: () => applyLimiter(), openLimiterSettings: () => openLimiterSettings(), openMarks: t => openMarks(t), openHarvest: () => openHarvest(), nearestBank: () => nearestBank(), selectBank: s => selectBank(s), harvestPick: on => harvestPick(on), harvestKey: () => harvestKey(), setTag: (c, t) => setTag(c, t), readSpyReports: r => readSpyReports(r), renderSpyTable: () => renderSpyTable(), galaxyCheck: d => galaxyCheck(d), siblingBody: d => siblingBody(d), bodyUrl: id => bodyUrl(id), openBugReport: t => openBugReport(t), openBugMenu: () => openBugMenu(), shareBilan: (k, d) => shareBilan(k, d), openTrade: () => openTrade(), tradeText: () => tradeText(tradeState()), openGhost: () => openGhost(), ghostPlan: (d, h, m) => ghostPlan(d, h, m), ghostSystems: () => ghostSystems(fd()), setNote: (k, key, t) => setNote(k, key, t), noteOf: (k, key) => noteOf(k, key), bilanText: (d, k) => bilanText(d || compute(), k), diagnostics };
+    window.oglBilan = { version: VERSION, openSpyRules: i => openSpyRules(i), openGains, bilanImage, dayImage, dayLines, shareDayImage, shareBilan, openSettings, openChrono, openLithiumSim, importExportState: (...a) => importExportState(...a), paintImportExport: () => paintImportExport(), refreshImportExport: f => refreshImportExport(f), openPalette: () => openPalette(), openBriefing: () => openBriefing(), openGoals: () => openGoals(), openPlanetTodo: pid => openPlanetTodo(pid), openPlanetRecap: () => openPlanetRecap(), groupSummary: n => groupSummary(n), queueCost: () => queueCost(), openEmpireHistory: () => openEmpireHistory(), recordEmpireSnapshot: f => recordEmpireSnapshot(f), speedForReturn: h => speedForReturn(h), openEmpire: (t, s) => openEmpire(t, s), openPlayer: uid => openPlayerCard(uid), openExpeCalc: () => openExpeCalc(), openTodolist: () => openTodolist(), flyFleets: a => flyFleets(a), anomScanner: () => anomScanner(), anomalyRoi: () => roiState(compute()).anomaly, openAnomSim: e => openAnomSim(e), simWaves: (...a) => simWaves(...a), simMonte: (...a) => simMonte(...a), simZeroLoss: (...a) => simZeroLoss(...a), simMinFleet: (...a) => simMinFleet(...a), simMissionData: m => simMissionData(m), anomRead: c => anomRead(c), anomAmount: t => anomAmount(t), anomRefresh: () => anomRefresh(), openScrap: () => openScrap(), scrapPlan: (u, n, r) => scrapPlan(u, n, r), plannerSummary: () => plannerSummary(), cartAdd: (id, n) => cartAdd(id, n), openRaidList: () => openRaidList(), alerts: () => alertsList(), applyLimiter: () => applyLimiter(), openLimiterSettings: () => openLimiterSettings(), openMarks: t => openMarks(t), openHarvest: () => openHarvest(), nearestBank: () => nearestBank(), selectBank: s => selectBank(s), harvestPick: on => harvestPick(on), harvestKey: () => harvestKey(), setTag: (c, t) => setTag(c, t), readSpyReports: r => readSpyReports(r), renderSpyTable: () => renderSpyTable(), galaxyCheck: d => galaxyCheck(d), siblingBody: d => siblingBody(d), bodyUrl: id => bodyUrl(id), openBugReport: t => openBugReport(t), openBugMenu: () => openBugMenu(), shareBilan: (k, d) => shareBilan(k, d), openTrade: () => openTrade(), tradeText: () => tradeText(tradeState()), openGhost: () => openGhost(), ghostPlan: (d, h, m) => ghostPlan(d, h, m), ghostSystems: () => ghostSystems(fd()), setNote: (k, key, t) => setNote(k, key, t), noteOf: (k, key) => noteOf(k, key), bilanText: (d, k) => bilanText(d || compute(), k), diagnostics };
     function escClose(e) { if (e.key !== 'Escape') return; if (document.getElementById(MODAL_ID)) closeGains(); else closeLeft(); }
     function closeGains() {
         const m = document.getElementById(MODAL_ID);
@@ -4539,6 +4627,8 @@
         let scrollT = 0; side.addEventListener('scroll', () => { clearTimeout(scrollT); scrollT = setTimeout(() => { const st = uiState(); st[scrollKey] = side.scrollTop; localStorage.setItem(UI_KEY, JSON.stringify(st)); }, 150); }, { passive: true });
         // Tactile (DeftFr, captures du 21/12 : volets fixes de chaque côté = page écrasée au milieu) : un seul volet à la fois, posé dans la page
         // à gauche (position absolue, hauteur du contenu) et la page poussée à droite ; les boutons du jeu restent accessibles.
+        // À partir d'ici, tout écouteur posé sur le volet est noté pour pouvoir être retiré au réaffichage (voir openModal).
+        { const add = side.addEventListener.bind(side); side[`${NS}Ls`] = []; side.addEventListener = (t, fn, o) => { side[`${NS}Ls`].push([t, fn, o]); add(t, fn, o); }; }
         if (TOUCH) { if (left) closeGains(); else closeLeft(); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
@@ -4563,9 +4653,13 @@
         if (m && !m.dataset.ognova) return;
         const right = sel => Math.max(0, ...[...document.querySelectorAll(sel)].filter(e => e.offsetWidth > 0).map(e => e.getBoundingClientRect().right + window.scrollX));
         // Tout ce qui dépasse à droite compte, y compris les flèches de flotte accrochées au menu des planètes (DeftFr : liseré blanc).
-        const need = Math.max(1000, Math.ceil(right(`#pageContent, #myPlanets, #myWorlds, #planetList *, #bannerskyscrapercomponent, #banner_skyscraper, #${NS}-topbar`)) + 8);
+        let need = Math.max(1000, Math.ceil(right(`#pageContent, #myPlanets, #myWorlds, #planetList *, #bannerskyscrapercomponent, #banner_skyscraper, #${NS}-topbar`)) + 8);
         // Le fond du jeu est fixe : il ne couvre pas la bande que la barre d'adresse du téléphone libère en se repliant. La page reçoit
         // le même fond, défilant, pour qu'aucune zone ne reste blanche.
+        // 1.2.29 (DeftFr) : un volet de droite (Épinglé, Réglages, fiche joueur) ne recouvre plus le menu des planètes : la page
+        // s'élargit de la largeur du volet, qui se pose donc à droite du menu.
+        const sidePanel = document.querySelector(`#${MODAL_ID}.${NS}-sideMode`);
+        if (sidePanel) need += Math.ceil(sidePanel.offsetWidth || 385) + 6;
         const root = document.documentElement;
         if (!root.dataset.ognovaBg) { const img = getComputedStyle(document.body).backgroundImage; root.dataset.ognovaBg = '1'; root.style.background = `#000 ${img && img !== 'none' ? img : ''} repeat 50% 0`; }
         if (!m) { m = document.createElement('meta'); m.name = 'viewport'; m.dataset.ognova = '1'; document.head.appendChild(m); }
@@ -5032,6 +5126,8 @@
     }
     function parseEventList(doc) {
         const own = new Set(pmBodies().map(b => b.coords));
+        // 1.2.41 : les corps du menu du jeu comptent aussi (colonie récente pas encore lue dans l'Empire).
+        try { document.querySelectorAll('#planetList .planet-koords').forEach(k => { const m = k.textContent.match(/(\d+)\D+(\d+)\D+(\d+)/); if (m) own.add(`${+m[1]}:${+m[2]}:${+m[3]}`); }); } catch { /* rien */ }
         const list = [];
         doc.querySelectorAll('tr.eventFleet, tr[id^="eventRow-"]').forEach(tr => {
             const id = parseInt((tr.id || '').replace(/\D/g, ''));
@@ -5244,13 +5340,10 @@
             // menthe = le stock sur place couvre déjà tout.
             let tdState = '', tdFly = null;
             if (tdNeed) {
-                const toMoon = String(todoTarget) === String(mid) && mid;
-                const flying = inc.filter(l => (l.mission === 3 || l.mission === 4) && l.from.own && !!l.to.moon === !!toMoon);
-                tdFly = flying.reduce((a, l) => [a[0] + num(l.m), a[1] + num(l.c), a[2] + num(l.d)], [0, 0, 0]);
-                const rest = tdNeed.need.map((v, i) => Math.max(0, v - tdFly[i]));
-                tdState = !tdNeed.need.some(v => v > 0) ? 'Ok' : rest.some(v => v > 0) ? 'Need' : 'Sent';
+                tdFly = tdNeed.fly;
+                tdState = !tdNeed.needRaw.some(v => v > 0) ? 'Ok' : tdNeed.need.some(v => v > 0) ? 'Need' : 'Sent';
             }
-            const tdTip = tdNeed ? `Todolist : ${td} élément(s)\nbesoin ${fu(tdNeed.cost[0])} / ${fu(tdNeed.cost[1])} / ${fu(tdNeed.cost[2])}${tdNeed.subtract ? `\nmanque après stock ${fu(tdNeed.need[0])} / ${fu(tdNeed.need[1])} / ${fu(tdNeed.need[2])}` : ''}${tdFly && (tdFly[0] || tdFly[1] || tdFly[2]) ? `\nen vol vers ce corps ${fu(tdFly[0])} / ${fu(tdFly[1])} / ${fu(tdFly[2])}` : ''}\n${{ Ok: 'stock suffisant : rien à envoyer', Sent: 'déjà envoyé : les transports en vol couvrent le manque', Need: 'à envoyer' }[tdState]}\nclic : page Flotte préremplie depuis le corps courant` : '';
+            const tdTip = tdNeed ? `Todolist : ${td} élément(s)\nbesoin ${fu(tdNeed.cost[0])} / ${fu(tdNeed.cost[1])} / ${fu(tdNeed.cost[2])}${tdNeed.subtract ? `\nmanque après stock ${fu(tdNeed.needRaw[0])} / ${fu(tdNeed.needRaw[1])} / ${fu(tdNeed.needRaw[2])}` : ''}${tdFly && (tdFly[0] || tdFly[1] || tdFly[2]) ? `\nen vol vers ce corps ${fu(tdFly[0])} / ${fu(tdFly[1])} / ${fu(tdFly[2])}` : ''}\n${{ Ok: 'stock suffisant : rien à envoyer', Sent: 'déjà envoyé : les transports en vol couvrent le manque', Need: 'à envoyer' }[tdState]}\nclic : page Flotte préremplie depuis le corps courant` : '';
             fl.innerHTML = (td ? `<b class="${NS}-pmTodo ${NS}-pmTodo${tdState}" title="${esc(tdTip)}" data-todo-go="${todoTarget}"><i class="material-icons">lists</i>${td}</b>` : '') + (inc.length ? `<b class="${NS}-pmIn${hostile.length ? ` ${NS}-pmHostile` : ''}" ${mcol(inc[0])} title="${esc(pmFleetTip(inc))}"><i class="material-icons">send</i>${inc.length}</b>` : '');
             let flB = row.querySelector(`.${NS}-pmFleetsB`);
             if (!flB) { flB = document.createElement('span'); flB.className = `${NS}-pmFleets ${NS}-pmFleetsB`; row.appendChild(flB); }
@@ -5624,15 +5717,23 @@
         const r = pmLoad(PM_RES_KEY, { bodies: {} }).bodies?.[`${b?.type === 'moon' ? 'moon' : 'planet'}${pid}`] || pmLoad(PM_RES_KEY, { bodies: {} }).bodies?.[`planet${pid}`];
         const stock = r ? [num(r.m), num(r.c), num(r.d)] : null;
         const subtract = settings().todoSubtract !== false && !!stock;
-        const need = cost.map((v, i) => Math.max(0, v - (subtract ? stock[i] : 0)));
-        return { cost, stock, need, n, subtract, body: b };
+        const needRaw = cost.map((v, i) => Math.max(0, v - (subtract ? stock[i] : 0)));
+        // 1.2.41 (DeftFr : après l'envoi, le total à envoyer ne revenait pas à zéro) : les transports et stationnements déjà en vol
+        // vers ce corps sont déduits du reste à envoyer (lus dans la liste des événements).
+        const fly = [0, 0, 0];
+        try {
+            const live = bodyCoordsLive(pid); const coords = live?.coords || b?.coords; const toMoon = live ? live.type === 3 : b?.type === 'moon';
+            if (coords) { const now = Date.now(); for (const l of pmLoad(PM_EVENTS_KEY, { list: [] }).list || []) { if (l.isBack || (l.mission !== 3 && l.mission !== 4) || l.to?.coords !== coords || !!l.to?.moon !== !!toMoon || (l.arrival && l.arrival < now - 60000)) continue; fly[0] += num(l.m); fly[1] += num(l.c); fly[2] += num(l.d); } }
+        } catch { /* rien */ }
+        const need = needRaw.map((v, i) => Math.max(0, v - fly[i]));
+        return { cost, stock, need, needRaw, fly, n, subtract, body: b };
     }
     const todoFleetUrl = (pid, items) => `${location.pathname}?page=ingame&component=fleetdispatch&bilan=todo&targetid=${pid}${items?.length ? `&items=${encodeURIComponent(items.join(','))}` : ''}`;
     // Ouvre la page Flotte préremplie vers ce corps (depuis le corps courant) ; sur le corps lui-même, ouvre le planificateur.
     function todoGo(pid, items) {
         if (String(pid) === String(curPlanetId())) { shortcutToast('C’est le corps courant : choisis la planète de départ dans le menu'); openPlanetTodo(pid); return; }
         const nd = todoNeed(pid, items);
-        if (!nd.need.some(v => v > 0)) { shortcutToast(nd.n ? 'Rien à envoyer : le stock de la cible couvre sa todolist' : 'Todolist vide'); return; }
+        if (!nd.need.some(v => v > 0)) { shortcutToast(nd.n ? 'Rien à envoyer : le stock de la cible et les transports déjà en vol couvrent sa todolist' : 'Todolist vide'); return; }
         location.href = todoFleetUrl(pid, items);
     }
     // Duplique la todolist d'un corps vers les autres corps du même type : niveaux au-dessus du niveau actuel de chacun, mêmes coûts.
@@ -5814,7 +5915,8 @@
         const techs = all[pid] || {};
         const emp = pmBodies();
         const b = emp.find(x => String(x.id) === pid);
-        const label = b ? `${b.type === 'moon' ? 'lune' : 'planète'} [${b.coords}]${b.name ? ' · ' + b.name : ''}` : `corps ${pid}`;
+        const lv = b ? null : bodyCoordsLive(pid);
+        const label = b ? `${b.type === 'moon' ? 'lune' : 'planète'} [${b.coords}]${b.name ? ' · ' + b.name : ''}` : lv ? `${lv.type === 3 ? 'lune' : 'planète'} [${lv.coords}]${lv.name ? ' · ' + lv.name : ''}` : `corps ${pid}`;
         const keys = Object.entries(techs).flatMap(([id, block]) => Object.keys(block).map(k => `${id}|${k}`));
         const picked = new Set(convoyOf(pid).filter(k => keys.includes(k)));
         const ratio = msuRatio();
@@ -5843,7 +5945,7 @@
             <div class="${NS}-ptGrid"><div class="${NS}-ptLeft">${blocks || `<div class="${NS}-muted ${NS}-ptEmpty">Todolist vide. Dans la fiche d’un bâtiment, choisis la plage de niveaux avec ‹ › puis clique ☰.</div>`}</div>
             <div class="${NS}-ptRight"><div class="${NS}-ptConvHead">Convoi <i>${picked.size}</i></div>
                 <div class="${NS}-ptPicks">${pickedList || `<div class="${NS}-muted ${NS}-ptEmpty">Choisis des éléments à gauche</div>`}</div>
-                <table class="${NS}-table ${NS}-ptSum"><thead><tr><th></th><th>Convoi</th><th>Total todo</th>${subtract && nd.stock ? '<th>À envoyer</th>' : ''}</tr></thead><tbody>${row('Métal', 'm', 0)}${row('Cristal', 'c', 1)}${row('Deutérium', 'd', 2)}</tbody></table>
+                <table class="${NS}-table ${NS}-ptSum"><thead><tr><th></th><th>Convoi</th><th>Total todo</th>${subtract && nd.stock ? `<th title="${nd.fly.some(v => v > 0) ? 'après déduction du stock sur place et des transports déjà en vol' : 'après déduction du stock sur place'}">À envoyer</th>` : ''}</tr></thead><tbody>${row('Métal', 'm', 0)}${row('Cristal', 'c', 1)}${row('Deutérium', 'd', 2)}</tbody></table>
                 <label class="${NS}-ptOpt"><input type="checkbox" data-pt-subtract${subtract ? ' checked' : ''}> Soustraire les ressources déjà sur la planète${nd.stock ? '' : ' <small>(stock non lu)</small>'}</label>
                 <button type="button" class="${NS}-ptSend" data-pt-send${canSend ? '' : ' disabled'} title="${pid === cur ? 'C’est le corps courant : va sur la planète de départ' : picked.size ? (canSend ? 'Ouvre la page Flotte préremplie depuis le corps courant ; tu valides l’envoi' : 'Le stock sur place couvre déjà le convoi') : 'Convoi vide'}">Envoyer le convoi</button>
                 <div class="${NS}-ptFoot"><button type="button" class="${NS}-pillBtn" data-pt-dup>Dupliquer vers toutes les planètes</button></div></div></div>`;
@@ -6587,12 +6689,12 @@
         const comp = p.get('component') || p.get('page') || '';
         const fd = () => window.fleetDispatcher;
         const list = [
-            { id: 'menuLayout', key: kb('menuLayout', 'v'), icon: '▦', label: 'Affichage du menu des planètes', run: () => { shortcutToast(`Menu : ${cycleMenuLayout()}`); return false; } },
+            { id: 'menuLayout', on: ['overview'], key: kb('menuLayout', 'v'), icon: '▦', label: 'Affichage du menu des planètes', run: () => { shortcutToast(`Menu : ${cycleMenuLayout()}`); return false; } },
             { id: 'prevPlanet', key: kb('prevPlanet', 'i'), icon: '↑', label: 'Planète précédente', run: () => gotoBody(siblingBody(-1)) },
             { id: 'nextPlanet', key: kb('nextPlanet', 'o'), icon: '↓', label: 'Planète suivante', run: () => gotoBody(siblingBody(1)) },
-            { id: 'marks', key: kb('marks', 'm'), icon: '⌖', label: comp === 'galaxy' ? 'Position marquée suivante' : 'Positions marquées', run: () => { if (comp === 'galaxy' && (nextPlayerPosition() || nextMarkedPosition())) return false; openMarks(); return false; } },
-            { id: 'quickRaid', key: kb('quickRaid', 't'), icon: '⚔', color: '#e67e22', label: 'Raid rapide : prochaine cible inactive', run: () => quickRaid() },
-            { id: 'harvest', key: kb('harvest', 'q'), icon: '🚚', label: 'Collecte : rapatrier vers les banques (page Flotte : corps suivant pendant une collecte, sinon vider la planète)', run: () => { harvestKey(); return false; } },
+            { id: 'marks', on: ['overview', 'galaxy'], key: kb('marks', 'm'), icon: '⌖', label: comp === 'galaxy' ? 'Position marquée suivante' : 'Positions marquées', run: () => { if (comp === 'galaxy' && (nextPlayerPosition() || nextMarkedPosition())) return false; openMarks(); return false; } },
+            { id: 'quickRaid', on: ['overview', 'galaxy', 'messages', 'fleetdispatch'], step: 'fleet1', key: kb('quickRaid', 't'), icon: '⚔', color: '#e67e22', label: 'Raid rapide : prochaine cible inactive', run: () => quickRaid() },
+            { id: 'harvest', on: ['overview', 'movement', 'fleetdispatch'], key: kb('harvest', 'q'), icon: '🚚', label: 'Collecte : rapatrier vers les banques (page Flotte : corps suivant pendant une collecte, sinon vider la planète)', run: () => { harvestKey(); return false; } },
         ];
         if (comp === 'orion') {
             list.push({ id: 'anomGt', key: kb('anomGt', 'g'), icon: '✈', color: '#3fd6a7', label: 'Livraison : page Flotte préremplie avec les GT de la vague en cours', run: () => { const tiles = [...document.querySelectorAll('[data-anom-gt]')]; if (!tiles.length) { shortcutToast('Aucune mission de livraison affichée'); return false; } (tiles.find(t => t.closest('.anomalyMission')?.querySelector(`.${NS}-anPanel`)) || tiles[0]).click(); return false; } });
@@ -6603,7 +6705,7 @@
             list.push({ key: kb('galaxyUp', up), icon: '▲', color: '#30ba44', label: 'Galaxie suivante', run: key('ArrowUp') }, { key: kb('galaxyLeft', left), icon: '◀', color: '#30ba44', label: 'Système précédent', run: key('ArrowLeft') },
                 { key: kb('galaxyDown', 's'), icon: '▼', color: '#30ba44', label: 'Galaxie précédente', run: key('ArrowDown') }, { key: kb('galaxyRight', 'd'), icon: '▶', color: '#30ba44', label: 'Système suivant', run: key('ArrowRight') },
                 { key: kb('galaxyReload', 'f'), icon: '↻', label: 'Recharger le système', run: () => { if (typeof window.submitForm === 'function') window.submitForm(); } },
-                { key: kb('galaxySpy', 'r'), icon: '◉', color: '#4d79af', label: 'Espionner tout le système (bouton du jeu)', run: () => { const b = document.querySelector('.spysystemlink'); if (!b) { shortcutToast('Pas de bouton « espionner le système » sur cette page'); return false; } b.click(); } },
+                { show: () => { const b = document.querySelector('.spysystemlink'); return !!b && !b.hasAttribute('disabled') && !b.classList.contains('disabled'); }, key: kb('galaxySpy', 'r'), icon: '◉', color: '#4d79af', label: 'Espionner tout le système (bouton du jeu, réservé aux alliances de classe Guerriers)', run: () => { const b = document.querySelector('.spysystemlink'); if (!b) { shortcutToast('Pas de bouton « espionner le système » sur cette page'); return false; } b.click(); } },
                 { key: kb('galaxyDiscovery', 'u'), icon: '✧', color: '#b06ad8', label: 'Mission de découverte sur le système (bouton du jeu)', run: () => { if (typeof window.sendSystemDiscoveryMission !== 'function') { shortcutToast('Découverte indisponible ici'); return false; } window.sendSystemDiscoveryMission(); } });
         } else if (comp === 'movement') {
             const rev = () => [...document.querySelectorAll('#movementcomponent .reversal a, #movementcomponent .reversal_time a')];
@@ -6613,16 +6715,24 @@
             const ready = () => fd() && !fd().fetchTargetPlayerDataTimeout;
             // Si la série d'expéditions a fini ce corps (nombre atteint), la touche passe au corps suivant au lieu de préremplir ici.
             const expeKey = ship => () => { try { if (typeof exchDoneHere === 'function' && exchDoneHere()) { pmSave(`${STORE_KEY}:lastExpeShip`, ship); exchStep(); return; } } catch (e) { logError('série expé', e); } selectExpedition(ship); };
-            list.push({ key: kb('expeSC', 's'), icon: '✦', color: '#4d79af', label: 'Expédition au petit transporteur', run: expeKey(202) },
-                { key: kb('expeLC', 'l'), icon: '✦', color: '#4d79af', label: 'Expédition au grand transporteur', run: expeKey(203) },
-                { key: kb('expePF', 'f'), icon: '✦', color: '#4d79af', label: 'Expédition à l’éclaireur', run: expeKey(219) });
-            list.push({ key: kb('fleetRepeat', 'p'), icon: '↻', label: 'Répéter la dernière flotte', run: () => repeatFleet() });
+            list.push({ step: 'fleet1', key: kb('expeSC', 's'), icon: '✦', color: '#4d79af', label: 'Expédition au petit transporteur', run: expeKey(202) },
+                { step: 'fleet1', key: kb('expeLC', 'l'), icon: '✦', color: '#4d79af', label: 'Expédition au grand transporteur', run: expeKey(203) },
+                { step: 'fleet1', key: kb('expePF', 'f'), icon: '✦', color: '#4d79af', label: 'Expédition à l’éclaireur', run: expeKey(219) });
+            list.push({ step: 'fleet1', key: kb('fleetRepeat', 'p'), icon: '↻', label: 'Répéter la dernière flotte', run: () => repeatFleet() });
             list.push({ key: kb('fleetAll', 'a'), icon: '»', color: '#ffab43', label: 'Tout sélectionner (vaisseaux, puis ressources)', run: () => {
                 if (!ready()) return false;
-                if (fd().currentPage === 'fleet1') fd().selectAllShips?.(); else if (fd().currentPage === 'fleet2') fd().selectMaxAll?.();
-                fd().refresh?.();
+                const f = fd();
+                if (f.currentPage === 'fleet1') f.selectAllShips?.();
+                else if (f.currentPage === 'fleet2') {
+                    // 1.2.10 (haribo) : sans destination ni mission valides, « tout charger » mettait NaN dans la soute et plus aucune
+                    // ressource ne pouvait être chargée ensuite, même à la main.
+                    let conso = NaN; try { conso = Number(f.getConsumption?.()); } catch { conso = NaN; }
+                    if (!num(f.mission) || !Number.isFinite(conso)) { cargoSanitize(f); shortcutToast('Choisis d’abord une destination et une mission'); return false; }
+                    try { f.selectMaxAll?.(); } catch { /* API du jeu */ } cargoSanitize(f);
+                }
+                f.refresh?.();
             } });
-            list.push({ key: kb('fleetReverse', 'r'), icon: '◐', label: 'Inverser la sélection', run: () => {
+            list.push({ step: 'fleet1', key: kb('fleetReverse', 'r'), icon: '◐', label: 'Inverser la sélection', run: () => {
                 if (!ready() || fd().currentPage !== 'fleet1') return false;
                 fd().shipsOnPlanet.forEach(ship => fd().selectShip(ship.id, ship.number - (fd().findShip?.(ship.id)?.number || 0)));
                 fd().refresh?.();
@@ -6633,6 +6743,8 @@
                 if (!(k >= 2 && k <= 9)) return false;
                 if (fd().currentPage === 'fleet1') { fd().resetShips?.(); fd().shipsOnPlanet.forEach(ship => fd().selectShip(ship.id, Math.ceil(ship.number / k))); }
                 else if (fd().currentPage === 'fleet2') {
+                    let conso = NaN; try { conso = Number(fd().getConsumption?.()); } catch { conso = NaN; }
+                    if (!num(fd().mission) || !Number.isFinite(conso)) { shortcutToast('Choisis d’abord une destination et une mission'); return false; }
                     fd().resetCargo?.();
                     const on = ['metalOnPlanet', 'crystalOnPlanet', 'deuteriumOnPlanet'], cargo = ['cargoMetal', 'cargoCrystal', 'cargoDeuterium'];
                     document.querySelectorAll('#fleet2 #resources .res_wrap').forEach((res, i) => {
@@ -6643,25 +6755,29 @@
                         fd()[cargo[i]] = Math.max(Math.ceil(max), 0);
                         const inp = res.querySelector('input'); if (inp) inp.value = fd()[cargo[i]];
                     });
+                    cargoSanitize(fd());
                 }
                 fd().refresh?.();
             } });
             // « Vider » (ex-touche q) est maintenant la touche Collecte : voir harvestKey() (DeftFr : une seule touche pour la routine).
-            list.push({ key: kb('fleetSave', 'e'), icon: '🏃', label: 'Fleet save de ce corps', run: () => fsRun() });
+            list.push({ step: 'fleet1', key: kb('fleetSave', 'e'), icon: '🏃', label: 'Fleet save de ce corps', run: () => fsRun() });
             list.push({ key: 'enter', icon: '↵', label: 'Continuer (touche Entrée du jeu)', run: () => {
                 if (!ready()) return false;
                 document.querySelector('#fleetdispatchcomponent')?.dispatchEvent(new KeyboardEvent('keypress', { keyCode: 13 }));
             } });
         }
-        return list;
+        // 1.2.11 (DeftFr) : seuls les raccourcis utiles à la page sont présents (barre ET clavier) ; `on` = pages où il sert,
+        // `step` = étape de la page Flotte où il sert (le bouton se masque aux autres étapes).
+        return list.filter(x => !x.on || x.on.includes(comp));
     }
+    const shortcutStepOk = sc => { if (sc.show) { try { if (!sc.show()) return false; } catch { return false; } } if (!sc.step) return true; const cp = window.fleetDispatcher?.currentPage; return !cp || cp === sc.step; };
     let shortcutLocked = false;
     // Téléphone : la page est dessinée en largeur PC puis réduite, la barre des raccourcis devenait minuscule et, dès qu'on zoome, elle
     // restait accrochée au bas de la page, hors de l'écran (DeftFr). Elle suit maintenant la partie VISIBLE de l'écran (visualViewport)
     // et garde une taille de doigt quel que soit le zoom.
     const PIN_RULES = [ // [sélecteur, ancrage : bc bas centre / br bas droite / tr haut droite, pleine largeur]
         [`#${NS}-keys`, 'bc', true], [`#${NS}-keyToast`, 'bc'], [`#${NS}-hvBar`, 'bc'], [`.${NS}-exBarBox`, 'bc'],
-        [`#${NS}-notifBox`, 'br'], ['#ogGains-notif', 'tr'],
+        [`#${NS}-notifBox`, 'br'], ['#ogGains-notif', 'tr'], [`#${NS}-valPop`, 'bc', true],
     ];
     function pinShortcuts() {
         const vv = window.visualViewport; if (!TOUCH || !vv) return;
@@ -6674,7 +6790,7 @@
             // Marge en bas de page de la hauteur de la barre : on peut toujours faire défiler le bas du jeu (vitesse, « Envoyer la flotte ») au-dessus d'elle.
             const pad = keysH ? Math.round((keysH + 44) * f) : 0;
             if (pad > (place.pad || 0) + 8) { /* ne fait que grandir : la hauteur de page ne bouge pas pendant un zoom */ place.pad = pad; document.body.style.setProperty('padding-bottom', `${pad}px`, 'important'); }
-            document.documentElement.style.setProperty('--ob-vvh', `${Math.round(Math.min(vv.height, window.innerHeight || vv.height))}px`);
+            document.documentElement.style.setProperty('--ob-vvh', `${Math.round(Math.min(vv.height * Math.max(1, (window.innerWidth || vv.width) / vv.width), window.innerHeight || 1e9))}px`);
             for (const [sel, anchor, full] of PIN_RULES) for (const el of document.querySelectorAll(sel)) {
                 const set = (k, v) => el.style.setProperty(k, v, 'important');
                 set('left', '0'); set('top', '0'); set('right', 'auto'); set('bottom', 'auto'); set('transform-origin', '0 0');
@@ -6696,7 +6812,76 @@
         new MutationObserver(soon).observe(document.body, { childList: true });
         [400, 1600, 4200].forEach(ms => setTimeout(place, ms));
     }
+    // 1.2.9 (DeftFr) : sur téléphone, toucher une case de valeur d'un volet ou d'une fenêtre du script ouvre une saisie en grand,
+    // collée au bas de l'écran visible (au-dessus du clavier), avec Valider / Annuler ; la valeur est ensuite remise dans la case.
+    // 1.2.13 (haribo, DeftFr : « à corriger sur l'ensemble des fenêtres où l'on doit saisir ») : la feuille du jeu passe les champs
+    // en fond blanc au focus, et notre texte clair devenait illisible. Tous les champs de saisie du script gardent fond sombre et
+    // texte clair, au focus comme au remplissage automatique du navigateur.
+    (function installInputFocusCss() {
+        const f = ':is(input[type="text"],input[type="number"],input[type="password"],input[type="search"],input[type="time"],input[type="date"],input:not([type]),textarea,select)';
+        const st = document.createElement('style');
+        st.textContent = `:is([id^="${NS}-"],[class*="${NS}-"],[id^="ogGains"],[class*="ogGains"]) ${f}:is(:focus,:focus-visible,:-webkit-autofill),${f}:is([class*="${NS}-"],[class*="ogGains"]):is(:focus,:focus-visible,:-webkit-autofill){background-color:var(--ob-bg2,#1b2528)!important;background-image:none!important;color:#fff!important;-webkit-text-fill-color:#fff!important;caret-color:#fff!important;border-color:var(--ob-accent,#3fd6a7)!important;outline:0!important;box-shadow:0 0 0 1px var(--ob-accent-dim,#2a7f68)!important}
+        :is([id^="${NS}-"],[class*="${NS}-"],[id^="ogGains"],[class*="ogGains"]) ${f}::selection{background:var(--ob-accent-dim,#2a7f68);color:#fff}
+        :is([id^="${NS}-"],[class*="${NS}-"]) select option{background:#12181b;color:#e8eef0}`;
+        document.head.appendChild(st);
+    })();
+    function installTouchInput() {
+        if (!TOUCH) return;
+        const css = document.createElement('style');
+        css.textContent = `#${NS}-valPop{position:fixed;left:0;top:0;z-index:1000010;box-sizing:border-box;padding:10px 12px 12px;background:var(--ob-bg0);border-top:2px solid var(--ob-accent);box-shadow:0 -12px 40px #000;font:14px var(--ob-font);color:var(--ob-text)}
+        #${NS}-valPop label{display:block;margin:0 0 8px;font-size:13px;color:var(--ob-text2)}
+        #${NS}-valPop input{display:block;width:100%;box-sizing:border-box;height:44px;padding:0 12px;font:600 18px var(--ob-font);color:#fff;background:var(--ob-bg2);border:1px solid var(--ob-line2);border-radius:var(--ob-rs)}
+        #${NS}-valPop div{display:flex;gap:10px;margin-top:10px}#${NS}-valPop button{flex:1;height:42px;font:600 15px var(--ob-font);border-radius:var(--ob-rs);border:1px solid var(--ob-line2);background:var(--ob-bg2);color:var(--ob-text)}
+        #${NS}-valPop button[data-ok]{background:var(--ob-accent-dim);border-color:var(--ob-accent);color:#fff}`;
+        document.head.appendChild(css);
+        const close = () => document.getElementById(`${NS}-valPop`)?.remove();
+        const open = src => {
+            close();
+            const row = src.closest(`.${NS}-setRow`);
+            const label = (row?.querySelector('label')?.textContent || src.title || src.getAttribute('aria-label') || src.placeholder || 'Valeur').trim().slice(0, 80);
+            const box = document.createElement('div'); box.id = `${NS}-valPop`;
+            box.innerHTML = `<label>${esc(label)}</label><input type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><div><button type="button" data-cancel>Annuler</button><button type="button" data-ok>Valider</button></div>`;
+            const inp = box.querySelector('input');
+            inp.value = src.value; if (src.placeholder) inp.placeholder = src.placeholder;
+            const numeric = src.type === 'number' || /numeric|decimal/.test(src.inputMode || src.getAttribute('inputmode') || '');
+            if (numeric) inp.inputMode = src.type === 'number' && !/numeric/.test(src.getAttribute('inputmode') || '') ? 'decimal' : 'numeric';
+            const ok = () => { src.value = inp.value; close(); src.dispatchEvent(new Event('input', { bubbles: true })); src.dispatchEvent(new Event('change', { bubbles: true })); };
+            box.addEventListener('click', e => { if (e.target.closest('[data-ok]')) ok(); else if (e.target.closest('[data-cancel]')) close(); });
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } else if (e.key === 'Escape') close(); });
+            document.body.appendChild(box);
+            try { pinShortcuts(); } catch { /* rien */ }
+            inp.focus({ preventScroll: true }); try { inp.select(); } catch { /* rien */ }
+        };
+        document.addEventListener('focusin', e => {
+            const i = e.target;
+            if (!(i instanceof HTMLInputElement) || i.closest(`#${NS}-valPop`) || !i.closest(`#${MODAL_ID}, #${LEFT_ID}`)) return;
+            if (!['text', 'number', 'password'].includes(i.type) || i.readOnly || i.disabled || i.dataset.cfgSearch != null) return;
+            i.blur(); open(i);
+        }, true);
+    }
+    safe('saisie tactile', installTouchInput);
+    // 1.2.27 (DeftFr) : la touche Entrée du jeu n'agit que si le curseur est DANS le formulaire de flotte. En arrivant avec des
+    // vaisseaux préremplis (lien ⚔, pastille de butin, Collecte…), rien n'a le focus et Entrée ne faisait rien : on la transmet
+    // alors au formulaire, exactement comme le bouton ↵ de la barre. Toujours une action du joueur, jamais automatique.
+    function installFleetEnter() {
+        if (installFleetEnter.done || !/component=fleetdispatch/.test(location.search)) return;
+        installFleetEnter.done = true;
+        document.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat || e.defaultPrevented) return;
+            const comp = document.querySelector('#fleetdispatchcomponent'); if (!comp) return;
+            const t = e.target;
+            if (t && t !== document.body && t !== document.documentElement) {
+                if (comp.contains(t)) return; // le jeu s'en charge
+                if (t.closest?.('input, textarea, select, button, a, [contenteditable], .ui-dialog, #chatBar')) return;
+            }
+            if (document.querySelector('.ui-dialog:not([style*="display: none"]), #' + NS + '-palette') || (document.getElementById(MODAL_ID) && !sideOpen())) return;
+            if (!window.fleetDispatcher) return;
+            e.preventDefault();
+            comp.dispatchEvent(new KeyboardEvent('keypress', { keyCode: 13, which: 13, key: 'Enter', bubbles: true }));
+        });
+    }
     function installShortcuts() {
+        safe('entrée flotte', installFleetEnter);
         document.getElementById(`${NS}-keys`)?.remove();
         if (!shortcutsEnabled()) { safe('écran', pinShortcuts); return; }
         const list = shortcutList();
@@ -6704,8 +6889,14 @@
         const wrap = document.createElement('div');
         wrap.id = `${NS}-keys`;
         wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + list.map(s => `<button type="button" data-key="${esc(s.key)}" title="${esc(s.label)}">${s.icon ? `<i${s.color ? ` style="color:${s.color}"` : ''}>${s.icon}</i>` : ''}<span>${s.key === 'enter' ? '' : esc(s.key)}</span></button>`).join('');
-        wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); if (b) byKey.get(b.dataset.key)?.run(b.dataset.key === '2-9' ? 2 : undefined); });
+        wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); const sc = b && byKey.get(b.dataset.key); if (sc && shortcutStepOk(sc)) sc.run(b.dataset.key === '2-9' ? 2 : undefined); });
         document.body.appendChild(wrap);
+        // Page Flotte : les boutons d'une autre étape sont masqués (simple lecture de l'étape affichée, aucune requête).
+        if (list.some(x => x.step || x.show)) {
+            let last = null;
+            const paint = () => { if (!wrap.isConnected) return; const cp = list.map(x => shortcutStepOk(x) ? 1 : 0).join(''); if (cp === last) return; last = cp; wrap.querySelectorAll('[data-key]').forEach(b => { const sc = byKey.get(b.dataset.key); b.style.display = sc && !shortcutStepOk(sc) ? 'none' : ''; }); safe('raccourcis : écran', pinShortcuts); };
+            paint(); clearInterval(installShortcuts.stepT); installShortcuts.stepT = setInterval(paint, 500);
+        }
         safe('raccourcis : écran', pinShortcuts);
         if (installShortcuts.bound) return;
         installShortcuts.bound = true;
@@ -6716,13 +6907,15 @@
             if (document.getElementById(MODAL_ID) && !sideOpen()) return;
             const k = String(e.key || '').toLowerCase();
             const cur = shortcutList();
-            const s = (k !== 'enter' && cur.find(x => x.key === k)) || (/^[2-9]$/.test(k) ? cur.find(x => x.key === '2-9') : null);
-            if (!s) return;
+            // En cas de touche en double, le raccourci propre à la page (ajouté en dernier) l'emporte, comme sur la barre.
+            const s = (k !== 'enter' && [...cur].reverse().find(x => x.key === k)) || (/^[2-9]$/.test(k) ? cur.find(x => x.key === '2-9') : null);
+            if (!s || !shortcutStepOk(s)) return;
             shortcutLocked = true;
             try { if (s.run(k, e) !== false) shortcutToast(s.label); } catch (err) { logError('raccourci', err); }
         }, { capture: true });
         document.addEventListener('keyup', () => { shortcutLocked = false; });
     }
+    window.addEventListener('ogGains:settingsReceived', () => { try { shortcutToast('Réglages et todolists reçus de ton autre appareil : recharge la page'); } catch { /* rien */ } });
     function shortcutToast(txt) {
         let t = document.getElementById(`${NS}-keyToast`);
         if (!t) { t = document.createElement('div'); t.id = `${NS}-keyToast`; document.body.appendChild(t); }
@@ -7104,6 +7297,13 @@
     // NaN dans cargoMetal/Crystal/Deuterium (DeftFr, Hubble : « Espace cargo disponible : NaN » après la touche q). Sur fleet1 on
     // attend l'arrivée à l'étape 2, puis on charge ; et on remet à 0 tout cargo devenu NaN.
     function cargoSanitize(f) { for (const k of ['cargoMetal', 'cargoCrystal', 'cargoDeuterium', 'cargoFood']) if (f && k in f && !Number.isFinite(f[k])) f[k] = 0; }
+    // Réparation : une soute restée à NaN (ancienne touche A sans destination, ou toute autre cause) est remise à 0 au premier
+    // geste sur l'étape 2, avant que le jeu ne recalcule.
+    document.addEventListener('pointerdown', e => {
+        if (!e.target.closest?.('#fleet2')) return; const f = fd(); if (!f) return;
+        const bad = ['cargoMetal', 'cargoCrystal', 'cargoDeuterium', 'cargoFood'].some(k => k in f && !Number.isFinite(f[k]));
+        if (bad) { cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ } }
+    }, true);
     function selectMaxAllSafe() {
         const f = fd(); if (!f) return;
         const go = () => { try { f.selectMaxAll?.(); } catch { /* API du jeu */ } cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ } };
@@ -7736,7 +7936,7 @@
         const cur = pinFlagOf(uid);
         const flags = `<div class="${NS}-pFlags">${Object.entries(PIN_FLAGS).map(([k, f]) => `<i class="${NS}-pFlagDot${cur === k ? ` ${NS}-on` : ''}" data-pin-set="${uid}|${k}" style="--c:${f[1]}" title="${esc(f[2])}${cur === k ? ' · clic : retirer' : ''}"><b>${f[0]}</b><span>${esc(f[2].split(' / ')[0])}</span></i>`).join('')}</div>`;
         const chat = document.querySelector('#chatBar') ? `<a href="#" class="js_openChat" data-playerid="${uid}" title="Écrire">✉</a>` : `<a href="/game/index.php?page=ingame&component=chat&playerId=${uid}" title="Écrire">✉</a>`;
-        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">+☺</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">⊘</a>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Fiche complète">▣</a>`}${ptreKey() ? `<a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">◈</a>` : ''}<a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)">∿</a><a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">→</a></div>`;
+        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">+☺</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">⊘</a>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Fiche complète" style="color:#fff">${CARD_ICON}</a>`}${ptreKey() ? `<a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">◈</a>` : ''}<a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)" style="color:#fff">${MMO_ICON}</a><a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">→</a></div>`;
         const any = TIP_SCORES.some(([t]) => scoreOf(t));
         const scores = any
             ? `<div class="${NS}-pSheetScores">${TIP_SCORES.map(([t, ic, col]) => { const sc = scoreOf(t); return sc ? `<div title="${SCORE_TYPES[t]} · rang ${fmtFull(sc.rank)}${t === 3 && sc.ships ? ` · ${fmtFull(sc.ships)} vaisseaux` : ''} · ${esc(sc.src)}" style="--sc:${col}"><i>${ic}</i><b>${fmtFull(sc.score)}</b></div>` : ''; }).join('')}${api?.time ? `<div title="date des données"><i>🕓</i><b class="${NS}-pDate">${new Date(api.serverTime || api.time).toLocaleDateString('fr-FR')}</b></div>` : ''}</div>`
@@ -7796,10 +7996,13 @@
     }, true);
     function installPlayerTips() {
         let box = null, timer = 0, forEl = null;
+        // 1.2.8 (DeftFr, comme OGL) : la petite fiche s'ouvre aussi depuis le pseudo du classement ; survol sur PC, appui sur téléphone.
+        const TIP_SEL = `.${NS}-gRank[data-uid], .${NS}-gName[data-uid], #ranks td.name .playername`;
+        const tipUid = el => { if (el.dataset.uid) return Number(el.dataset.uid); const tr = el.closest('tr'); return num((tr?.id || '').replace(/\D/g, '')) || num(tr?.querySelector('[data-playerid]')?.dataset?.playerid); };
         const hide = () => { clearTimeout(timer); if (box) box.style.display = 'none'; forEl = null; };
         const show = el => {
-            const uid = Number(el.dataset.uid); if (!uid) return;
-            const p = playersDb()[uid]; if (!p) return;
+            const uid = tipUid(el); if (!uid) return;
+            const p = playersDb()[uid] || { planets: {} };
             // Sortie de la bulle : 1 s de grâce, et jamais tant qu'une palette (marque, drapeau) est ouverte depuis la bulle (DeftFr).
             const paletteOpen = () => !!document.querySelector(`.${NS}-tagPick, .${NS}-pinPick`);
             if (!box) { box = document.createElement('div'); box.className = `${NS}-pttBox ${NS}-plTip`; document.body.appendChild(box); box.addEventListener('mouseleave', () => { clearTimeout(timer); timer = setTimeout(() => { if (!box.matches(':hover') && !paletteOpen()) hide(); }, 1000); }); box.addEventListener('mouseenter', () => clearTimeout(timer)); }
@@ -7814,7 +8017,7 @@
             const cd = e.target.closest?.('[data-tip-card]'); if (cd) { e.preventDefault(); hide(); openPlayerCard(Number(cd.dataset.tipCard)); }
         });
         if (TOUCH) document.addEventListener('click', e => {
-            const el = e.target.closest?.(`.${NS}-gRank[data-uid], .${NS}-gName[data-uid]`);
+            const el = e.target.closest?.(TIP_SEL);
             if (!el) return;
             if (el === forEl && box && box.style.display === 'block') { hide(); return; }
             e.preventDefault(); show(el);
@@ -7825,12 +8028,12 @@
             e.preventDefault(); e.stopPropagation(); hide(); openPlayerCard(Number(el.dataset.uid));
         }, true);
         if (!TOUCH) document.addEventListener('mouseover', e => {
-            const el = e.target.closest?.(`.${NS}-gRank[data-uid], .${NS}-gName[data-uid]`);
+            const el = e.target.closest?.(TIP_SEL);
             if (!el || el === forEl) return;
             clearTimeout(timer); timer = setTimeout(() => show(el), 350);
         });
         if (!TOUCH) document.addEventListener('mouseout', e => {
-            const el = e.target.closest?.(`.${NS}-gRank[data-uid], .${NS}-gName[data-uid]`); if (!el) return;
+            const el = e.target.closest?.(TIP_SEL); if (!el) return;
             clearTimeout(timer);
             if (el === forEl) timer = setTimeout(() => { if (box && !box.matches(':hover') && !document.querySelector(`.${NS}-tagPick, .${NS}-pinPick`)) hide(); }, 1000);
         });
@@ -7936,6 +8139,7 @@
             const name = e.target.closest?.('#galaxyContent .cellPlayerName [class*="status_abbr"]');
             if (!name || e.ctrlKey || e.shiftKey) return;
             const rank = name.closest('.cellPlayerName')?.querySelector(`.${NS}-gRank`);
+            if (TOUCH && name.matches(`.${NS}-gName[data-uid]`)) return; // téléphone : l'appui ouvre la petite fiche (installPlayerTips)
             if (rank && rank.dataset.uid) { e.preventDefault(); e.stopPropagation(); openPlayerCard(Number(rank.dataset.uid)); }
         }, true);
     }
@@ -7959,7 +8163,10 @@
     #planetList .smallplanet[data-oglbilan-group]{box-shadow:inset 3px 0 0 var(--grp)}
     #planetList .smallplanet[data-oglbilan-group="1"]{--grp:#3f51b5}#planetList .smallplanet[data-oglbilan-group="2"]{--grp:#2196f3}#planetList .smallplanet[data-oglbilan-group="3"]{--grp:#009688}
     #planetList .smallplanet[data-oglbilan-group="4"]{--grp:#43a047}#planetList .smallplanet[data-oglbilan-group="5"]{--grp:#b06ad8}#planetList .smallplanet[data-oglbilan-group="6"]{--grp:#e67e22}
-    [data-oglbilan-spied="recent"]{outline:2px solid var(--ob-accent);outline-offset:-1px;border-radius:var(--ob-rx);opacity:.55}
+    [data-oglbilan-spied="recent"]{outline:2px solid #f0b44c;outline-offset:-1px;border-radius:var(--ob-rx);opacity:.6}
+    #fleet2 #arrivalTime{color:var(--ob-accent)!important}#fleet2 #returnTime{color:var(--ob-accent2)!important}
+    body.${NS}-noReturn #fleet2 li:has(#returnTime){opacity:.35}body.${NS}-noReturn #fleet2 #returnTime{color:var(--ob-muted)!important;text-decoration:line-through}
+    .${NS}-spiedTag{position:absolute;right:1px;bottom:1px;z-index:3;padding:0 3px;border-radius:7px;background:#f0b44c;color:#14100a;font:700 9px/12px var(--ob-font);white-space:nowrap;box-shadow:0 0 0 1px #0b1012}
     .${NS}-gDebris{text-align:center;color:var(--ob-text2);font:600 10px/30px var(--ob-font);white-space:nowrap}.cellDebris .microdebris{background-image:none!important}.cellDebris .microdebris .${NS}-gDebris:hover{color:var(--ob-accent)}
     .${NS}-gDebris small,.${NS}-gDebris16 small{font-size:8px}
     .${NS}-gImportant{background:#2b2416!important}
@@ -8018,7 +8225,7 @@
     .${NS}-actMin{color:#ffa000;font-weight:600;vertical-align:middle}
     .${NS}-actNone{color:var(--ob-dim)}
     .${NS}-pLoad,.${NS}-pAge{display:block;color:var(--ob-dim);font-size:10px;margin-top:6px}
-    .${NS}-spyTable tr.${NS}-sHi td{background:#1d2a1f;box-shadow:inset 3px 0 0 var(--ob-accent)}
+    .${NS}-spyTable tr.${NS}-sHi td{background:rgba(63,214,167,.09)!important;box-shadow:none}.${NS}-spyTable tr.${NS}-sHi td:first-child{box-shadow:inset 3px 0 0 var(--ob-accent)}.${NS}-spyTable tr.${NS}-sHi td:first-child:after{content:" ★";color:var(--ob-accent);font-size:10px}
     .${NS}-spyTable tr.${NS}-sIgnored td{opacity:.45}
     .${NS}-ruleAdd{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
     .${NS}-ruleAdd select,.${NS}-ruleAdd input{background:var(--ob-bg0);border:1px solid var(--ob-line2);color:var(--ob-text);border-radius:var(--ob-rx);padding:3px 5px;font-size:11px}
@@ -8086,7 +8293,10 @@
     safe('galaxy', installGalaxy);
     // --- « espionné récemment » (OGL checkSendShips) : chaque bouton sonde du jeu porte ses coordonnées ; après un clic,
     // ou une sonde système réussie, le bouton reste marqué 30 min (bordure menthe).
-    const SPIED_KEY = `${STORE_KEY}:spied`, SPIED_DELAY = 30 * 60e3;
+    // 1.2.36 (haribo) : durée du rappel réglable (Réglages › Galaxie, en minutes, 0 = désactivé) et rappel bien visible dans la
+    // ligne de la Galaxie : pastille jaune « 12m » sur l'image de la planète ou de la lune.
+    const SPIED_KEY = `${STORE_KEY}:spied`;
+    const spiedDelay = () => { const m = Number(settings().spiedMinutes); return (Number.isFinite(m) && m >= 0 ? Math.min(1440, m) : 30) * 60e3; };
     const spiedDb = () => pmLoad(SPIED_KEY, {});
     function recordSpied(g, s, p, t) {
         if (!(num(g) && num(s) && num(p))) return;
@@ -8096,12 +8306,25 @@
         pmSave(SPIED_KEY, db); markSpied();
     }
     function markSpied() {
-        const db = spiedDb(); const now = Date.now();
+        const db = spiedDb(); const now = Date.now(), delay = spiedDelay();
         document.querySelectorAll('[onclick*="sendShips"]').forEach(e => {
             let c = e.dataset.oglbilanCoords;
             if (!c) { const m = (e.getAttribute('onclick') || '').match(/\d+/g) || []; if (m.length < 5) return; c = `${m[1]}:${m[2]}:${m[3]}:${m[4]}`; e.dataset.oglbilanCoords = c; }
-            const recent = now - (db[c] || 0) < SPIED_DELAY;
+            const recent = now - (db[c] || 0) < delay;
             if (recent) e.setAttribute('data-oglbilan-spied', 'recent'); else e.removeAttribute('data-oglbilan-spied');
+            const row = e.closest('.galaxyRow'); if (!row) return;
+            const moon = c.endsWith(':3');
+            const min = recent ? Math.max(0, Math.floor((now - db[c]) / 60e3)) : 0;
+            const tip = `${moon ? 'Lune' : 'Planète'} espionnée il y a ${min < 1 ? 'moins d’une minute' : `${min} min`} (rappel affiché ${Math.round(delay / 60e3)} min, réglable dans Réglages › Galaxie)`;
+            // Pastille posée sur l'image de la planète ou de la lune (en bas à droite) : la case du nom est trop étroite (94 px, vérifié sur Hubble).
+            const host = row.querySelector(moon ? '.cellMoon' : '.cellPlanet');
+            const cls = `${NS}-spiedTag${moon ? 'M' : 'P'}`;
+            let tag = row.querySelector(`.${cls}`);
+            if (!recent || !host) { tag?.remove(); return; }
+            const txt = min < 1 ? '◉' : `${min}m`;
+            if (!tag) { tag = document.createElement('span'); tag.className = `${NS}-spiedTag ${cls}`; if (getComputedStyle(host).position === 'static') host.style.position = 'relative'; host.appendChild(tag); }
+            if (tag.textContent !== txt) tag.textContent = txt;
+            tag.title = tip;
         });
     }
     function installSpiedMarks() {
@@ -8114,6 +8337,7 @@
         const hook = () => { try { window.$(document).on('ajaxSuccess', (ev, xhr, st) => { const txt = String(xhr?.responseText || ''); if (!/spaceObjects|"planets"/.test(txt)) return; try { let j = JSON.parse(txt); if (typeof j === 'string') j = JSON.parse(j); const g = document.querySelector('#galaxy_input')?.value, sy = document.querySelector('#system_input')?.value; (j?.spaceObjects || []).forEach(q => recordSpied(q.galaxy || g, q.system || sy, q.position, q.type)); (j?.planets || []).forEach(q => recordSpied(q.galaxy || g, q.system || sy, q.position, q.type)); } catch { /* pas du JSON */ } }); return true; } catch { return false; } };
         if (!hook()) { let n = 0; const t = setInterval(() => { if (hook() || ++n > 20) clearInterval(t); }, 500); }
         markSpied(); setTimeout(markSpied, 2000);
+        if (/component=galaxy/.test(location.search)) setInterval(() => { try { markSpied(); } catch { /* rien */ } }, 30000); // affichage seulement, aucune requête
     }
     safe('spied', installSpiedMarks);
 
@@ -8155,6 +8379,9 @@
     // Fiche joueur MMORPG-stat (même adresse que celle qu'ouvre OGLight) : pays = code du serveur, univers = son numéro.
     // « pays » est le RANG de la communauté dans la liste du site (fr = 0, de = 1, en = 2…), pas son code.
     function mmoLangs() { return ['fr', 'de', 'en', 'es', 'pl', 'it', 'ru', 'ar', 'mx', 'tr', 'fi', 'tw', 'gr', 'br', 'nl', 'hr', 'sk', 'cz', 'ro', 'us', 'pt', 'dk', 'no', 'se', 'si', 'hu', 'jp', 'ba']; } // fonction : le pied de page s'en sert avant cette ligne
+    // 1.2.22 (DeftFr) : icône « courbe de stats qui monte » (la fiche d'identité ressemblait trop au bouton ▣ « Fiche complète »).
+    const CARD_ICON = '<svg viewBox="0 0 20 14" width="17" height="12" style="vertical-align:-2px" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x=".9" y=".9" width="18.2" height="12.2" rx="2"/><circle cx="6" cy="5.4" r="1.7" fill="currentColor" stroke="none"/><path d="M3.2 10.6c.4-1.7 1.5-2.4 2.8-2.4s2.4.7 2.8 2.4z" fill="currentColor" stroke="none"/><path d="M11.4 4.6h5M11.4 7.2h5M11.4 9.8h3.2" stroke-linecap="round"/></svg>';
+    const MMO_ICON = '<svg viewBox="0 0 18 14" width="16" height="12" style="vertical-align:-2px" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1v12h16" opacity=".55"/><path d="M3.6 10.2l3.6-3.6 2.6 2.2 5.4-5.6"/><path d="M11.8 3h3.6v3.6"/></svg>';
     function mmoPlayerUrl(uid) { const srv = ptreServer(); const i = mmoLangs().indexOf(srv.lang); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${i >= 0 ? i : srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
     function ptreProfileUrl(uid) { const srv = ptreServer(); return `https://ptre.chez.gg/?country=${srv.lang}&univers=${srv.id}&player_id=${uid}`; }
     // Galaxie : positions (changements de propriétaire / lune) et activités des joueurs épinglés, construites AVANT la mise à jour
@@ -8200,8 +8427,8 @@
         ptrePostActivities({ [id]: { player_id: uid, teamkey: key, galaxy: g, system: s, position: p, spy_message_ts: num(d.rawTimestamp || d.rawDatetime) || Math.floor(Date.now() / 1000), moon: { activity: '*' }, activity: '*' } });
     }
     // La clé s'affiche en clair tant que le champ a le focus (DeftFr : « afficher la clé quand je clique sur la case »).
-    document.addEventListener('focusin', e => { const i = e.target; if (i instanceof HTMLInputElement && i.dataset.cfg === 'ptreKey' && i.type === 'password') i.type = 'text'; }, true);
-    document.addEventListener('focusout', e => { const i = e.target; if (i instanceof HTMLInputElement && i.dataset.cfg === 'ptreKey' && i.type === 'text') i.type = 'password'; }, true);
+    document.addEventListener('focusin', e => { const i = e.target; if (i instanceof HTMLInputElement && i.dataset.cfg === 'ptreKey') { try { i.select(); } catch { /* rien */ } } }, true);
+    (() => { const st = document.createElement('style'); st.textContent = `input[data-cfg="ptreKey"]:not(:focus):not(:placeholder-shown){-webkit-text-security:disc}`; document.head.appendChild(st); })();
     Object.assign(window.oglBilan ||= {}, { ptreRequest, ptrePostSpyReport, ptreGalaxy: (...a) => ptreGalaxy(...a) });
     (function installPtreCss() { const st = document.createElement('style'); st.textContent = `.${NS}-ptreDot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ob-line2);margin-left:6px;vertical-align:middle}.${NS}-ptreOk{background:var(--ob-accent)}.${NS}-ptreKo{background:#e67e22}.${NS}-sActions a.${NS}-sPtre,.${NS}-mActs a.${NS}-mPtre{font-size:9px;font-weight:700;letter-spacing:.04em}`; document.head.appendChild(st); })();
     const SPY_KEY = `${STORE_KEY}:spy`;
@@ -8318,22 +8545,35 @@
     const ruleMatch = (r, rule) => { const v = spyFieldValue(r, rule.field); return rule.op === '<' ? v < num(rule.value) : v > num(rule.value); };
     function spyRuleState(r) { let hi = false; for (const rule of spyRules()) { if (!ruleMatch(r, rule)) continue; if (rule.type === 'ignore') return 'ignore'; hi = true; } return hi ? 'highlight' : ''; }
     const ruleText = rule => `${rule.type === 'ignore' ? 'Ignorer' : 'Mettre en valeur'} si ${esc(SPY_FIELDS[rule.field] || rule.field)} ${esc(rule.op)} ${rule.field === 'distance' ? fmtFull(rule.value) : fmtUnit(num(rule.value))}`;
-    function openSpyRules() {
+    function openSpyRules(editIdx) {
         const rules = spyRules();
-        const html = `<div class="${NS}-ruleAdd"><select data-rule="type"><option value="ignore">Ignorer</option><option value="highlight">Mettre en valeur</option></select><select data-rule="field">${Object.entries(SPY_FIELDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><select data-rule="op"><option value="<">&lt;</option><option value=">">&gt;</option></select><input data-rule="value" type="text" placeholder="ex. 5M, 300k, 20" size="10"><button type="button" class="${NS}-pillBtn" data-rule-add>Ajouter</button></div>
-            ${rules.length ? `<table class="${NS}-table ${NS}-ruleTable"><tbody>${rules.map((r, i) => `<tr><td>${r.type === 'ignore' ? '⊘' : '★'}</td><td>${ruleText(r)}</td><td><a href="#" data-rule-del="${i}" title="Supprimer">✕</a></td></tr>`).join('')}</tbody></table>` : `<div class="${NS}-empty">Aucune règle.</div>`}`;
+        // 1.2.16 (DeftFr) : un clic sur une règle la recharge dans le formulaire pour la modifier.
+        const edit = Number.isInteger(editIdx) && rules[editIdx] ? editIdx : -1;
+        const html = `<div class="${NS}-ruleAdd"><select data-rule="type"><option value="ignore">Ignorer</option><option value="highlight">Mettre en valeur</option></select><select data-rule="field">${Object.entries(SPY_FIELDS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select><select data-rule="op"><option value="<">&lt;</option><option value=">">&gt;</option></select><input data-rule="value" type="text" placeholder="ex. 5M, 300k, 20" size="10"><button type="button" class="${NS}-pillBtn" data-rule-add>${edit >= 0 ? 'Enregistrer' : 'Ajouter'}</button>${edit >= 0 ? `<button type="button" class="${NS}-pillBtn" data-rule-cancel>Annuler</button>` : ''}</div>
+            ${rules.length ? `<table class="${NS}-table ${NS}-ruleTable"><tbody>${rules.map((r, i) => `<tr data-rule-edit="${i}" title="${esc(`Cliquer pour modifier · valeur exacte : ${sepThousands(r.value)}`)}" style="cursor:pointer${i === edit ? ';outline:1px solid var(--ob-accent)' : ''}"><td>${r.type === 'ignore' ? '⊘' : '★'}</td><td>${ruleText(r)}</td><td><a href="#" data-rule-del="${i}" title="Supprimer">✕</a></td></tr>`).join('')}</tbody></table>` : `<div class="${NS}-empty">Aucune règle.</div>`}`;
         openModal('Règles du tableau d’espionnage', html, true);
         const box = document.getElementById(MODAL_ID);
         box?.querySelector(`.${NS}-modalBox`)?.classList.add(`${NS}-pBox`);
-        box?.addEventListener('click', e => {
+        // 1.2.14 (haribo) : le volet est réutilisé à chaque réaffichage ; l'ancien écouteur est retiré, sinon chaque clic sur ✕
+        // supprimait autant de règles que de réaffichages (« supprimer la 3e supprime toutes celles du dessous »).
+        if (!box) return;
+        if (edit >= 0) { const r = rules[edit]; const set = (k, v) => { const el = box.querySelector(`[data-rule="${k}"]`); if (el) el.value = v; }; set('type', r.type); set('field', r.field); set('op', r.op); set('value', sepThousands(String(r.value))); }
+        // 1.2.18 (DeftFr) : séparateur de milliers pendant la saisie (« 1 000 000 ») ; les abréviations 5M, 300k restent acceptées.
+        const valInp = box.querySelector('[data-rule="value"]');
+        if (valInp) valInp.oninput = () => { const raw = valInp.value.replace(/[\s\u00a0\u202f]/g, ''); if (!/^\d+$/.test(raw)) return; const atEnd = valInp.selectionStart === valInp.value.length; const digitsBefore = valInp.value.slice(0, valInp.selectionStart).replace(/\D/g, '').length; valInp.value = sepThousands(raw); if (!atEnd) { let pos = 0, seen = 0; while (pos < valInp.value.length && seen < digitsBefore) { if (/\d/.test(valInp.value[pos])) seen++; pos++; } try { valInp.setSelectionRange(pos, pos); } catch { /* rien */ } } };
+        if (openSpyRules.h) box.removeEventListener('click', openSpyRules.h);
+        box.addEventListener('click', openSpyRules.h = e => {
             const add = e.target.closest('[data-rule-add]');
-            if (add) { const g = k => box.querySelector(`[data-rule="${k}"]`)?.value; const value = parseUnitInput(g('value')); if (!(value >= 0) || g('value') === '') { box.querySelector('[data-rule="value"]')?.focus(); return; } saveSpyRules([...spyRules(), { type: g('type'), field: g('field'), op: g('op'), value }]); openSpyRules(); try { renderSpyTable(); } catch { /* pas sur la page messages */ } return; }
+            if (add) { const g = k => box.querySelector(`[data-rule="${k}"]`)?.value; const value = parseUnitInput(g('value')); if (!(value >= 0) || g('value') === '') { box.querySelector('[data-rule="value"]')?.focus(); return; } const nr = { type: g('type'), field: g('field'), op: g('op'), value }; const cur = spyRules(); if (edit >= 0 && cur[edit]) cur[edit] = nr; else cur.push(nr); saveSpyRules(cur); openSpyRules(); try { renderSpyTable(); } catch { /* pas sur la page messages */ } return; }
+            if (e.target.closest('[data-rule-cancel]')) { openSpyRules(); return; }
             const del = e.target.closest('[data-rule-del]');
+            const ed = !del && e.target.closest('[data-rule-edit]'); if (ed) { openSpyRules(Number(ed.dataset.ruleEdit)); return; }
             if (del) { e.preventDefault(); const rs = spyRules(); rs.splice(Number(del.dataset.ruleDel), 1); saveSpyRules(rs); openSpyRules(); try { renderSpyTable(); } catch { /* idem */ } }
         });
     }
     // « 5M », « 300k », « 2,5 G », « 20 » → nombre.
-    function parseUnitInput(txt) { const m = String(txt || '').trim().replace(',', '.').match(/^([\d.]+)\s*([kmgt])?$/i); if (!m) return NaN; const mult = { k: 1e3, m: 1e6, g: 1e9, t: 1e12 }[(m[2] || '').toLowerCase()] || 1; return Math.round(parseFloat(m[1]) * mult); }
+    const sepThousands = v => String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    function parseUnitInput(txt) { const m = String(txt || '').replace(/[\s\u00a0\u202f]/g, '').replace(',', '.').match(/^([\d.]+)\s*([kmgt])?$/i); if (!m) return NaN; const mult = { k: 1e3, m: 1e6, g: 1e9, t: 1e12 }[(m[2] || '').toLowerCase()] || 1; return Math.round(parseFloat(m[1]) * mult); }
     function spyTableHtml() {
         const all = Object.values(spyDb());
         if (!all.length) return '';
@@ -8369,8 +8609,8 @@
                 <td>${i + 1}</td>
                 <td title="${esc(new Date(r.time).toLocaleString('fr-FR'))}">${spyAge(r.time)}</td>
                 <td class="${actCls}" title="Activité : ${r.activity < 15 ? 'moins de 15 min' : r.activity >= 60 ? 'aucune' : r.activity + ' min'}">${act}</td>
-                <td title="${r.type === 3 ? 'Lune' : 'Planète'}">${r.type === 3 ? '☾' : '●'}</td>
-                <td><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">${esc(r.coords)}</a>${tagButton(r.coords)}</td>
+                <td title="${r.type === 3 ? 'Lune' : 'Planète'}"><i class="${NS}-sType ${NS}-sType${r.type === 3 ? 'M' : 'P'}"></i></td>
+                <td class="${NS}-sCoordCell"><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">${esc(r.coords)}</a>${tagButton(r.coords)}</td>
                 <td class="${NS}-sName"><a href="#" data-spy-player="${r.uid}" class="status_abbr_${esc(r.status || 'active')}">${esc(r.name)}</a>${r.uid ? pinFlagButton(r.uid) : ''}</td>
                 <td class="${NS}-sLoot" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${spyAttackHref(r, ships)}" title="Page Flotte préremplie : ${ships ? fmtFull(ships) + ' ' + (SHIP_NAMES[num(settings().defaultShip) || 203] || '') : 'cible et mission Attaquer'}">${fmtUnit(val(r))}</a></td>
                 <td class="${r.fleet > 0 ? NS + '-sWarn' : ''}">${hidden(r.fleet)}</td>
@@ -8378,7 +8618,7 @@
                 <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, ships)}" title="Attaquer (page Flotte préremplie, départ manuel)">⚔</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}<a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}" title="Ouvrir le rapport (« Plus de détails »)">▤</a>${r.api ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">PTRE</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
             </tr>${wavesHtml}`;
         }).join('');
-        return `<div class="${NS}-spy"><table class="${NS}-table ${NS}-spyTable"><thead><tr>${th('n', '#', 'ordre')}${th('time', 'âge')}${th('activity', '*', 'activité')}<th>type</th>${th('coords', 'coord.')}${th('name', 'joueur')}${th('loot', useMsu ? 'MSU' : 'butin', 'butin de la première vague (clic sur le total : MSU / ressources)')}${th('fleet', 'flotte')}${th('def', 'déf.')}<th></th></tr></thead>
+        return `<div class="${NS}-spy"><table class="${NS}-table ${NS}-spyTable"><thead><tr>${th('n', '#', 'ordre')}${th('time', 'âge')}${th('activity', '*', 'activité')}<th>type</th>${th('coords', 'coord.')}${th('name', 'joueur')}${th('loot', useMsu ? 'MSU' : 'ress.', 'butin de la première vague (clic sur le total : MSU / ressources)')}${th('fleet', 'flotte')}${th('def', 'déf.')}<th></th></tr></thead>
             <tbody>${rows}</tbody><tfoot><tr><td colspan="6">${sum.n} rapport${sum.n > 1 ? 's' : ''} · ${resIcon('m')} ${fmtUnit(sum.m)} ${resIcon('c')} ${fmtUnit(sum.c)} ${resIcon('d')} ${fmtUnit(sum.d)} · <a href="#" data-spy-del-all title="Supprimer tous les rapports listés (deux clics)">tout supprimer</a>${` · <a href="#" data-spy-ptre-all title="Envoyer tous les rapports listés à PTRE">tout → PTRE</a>`} · <a href="#" data-spy-rules title="Ignorer ou mettre en valeur des rapports selon un seuil">règles${spyRules().length ? ` (${spyRules().length})` : ''}</a>${ignored ? ` · <a href="#" data-spy-ignored>${showIgnored ? 'masquer' : 'afficher'} ${ignored} ignoré${ignored > 1 ? 's' : ''}</a>` : ''}</td><td class="${NS}-sLoot"><b data-spy-msu title="${useMsu ? 'Afficher les ressources' : 'Afficher les MSU'}">${fmtUnit(sum.loot)}</b></td><td colspan="3"></td></tr></tfoot></table></div>`;
     }
     // Capacité du vaisseau de fret par défaut : relevée sur la page Flotte (fleetDispatcher), sinon valeurs de base.
@@ -8527,7 +8767,7 @@
         const title = `<a href="#" class="${NS}-gName" data-uid="${r.uid}" data-tip-card="${r.uid}">${esc(r.name || '?')}</a>${r.ally ? `<span class="${NS}-mAlly">[${esc(r.ally)}]</span>` : ''}${f ? `<span class="${NS}-mFlag" style="color:${f[1]};border-color:${f[1]}">${f[0]} ${esc(f[2])}</span>` : ''}${st ? `<span class="${NS}-mFlag" style="color:${st[1]};border-color:${st[1]}">${esc(st[0])}</span>` : ''}<small>· ${r.type === 3 ? 'lune' : 'planète'} ${esc(r.coords)} · activité ${r.activity >= 60 ? '> 60 min' : `${r.activity} min`}${r.attacking ? ' · <b>attaque en cours</b>' : ''}</small>${tokens}`;
         const kv = `<div class="${NS}-mKv"><span>Butin ${Math.round(r.loot * 100)} % <b>${fmt(wave)}</b></span><span title="${esc(ships || 'aucun vaisseau vu')}">Flotte <b${r.fleet > 0 ? ` class="${NS}-mO"` : ''}>${fleetTxt}</b></span><span title="${esc(defs || 'aucune défense vue')}">Défense <b${r.def > 0 ? ` class="${NS}-mO"` : ''}>${defTxt}</b></span>${tech ? `<span>Technos <b>${tech}</b></span>` : ''}<span title="${esc(`${fmtFull(nOther)} ${shipAbbr(otherId)} · vaisseau choisi dans les réglages`)}">Vaisseaux <b>${fmtFull(nShip)} ${shipAbbr(shipId)}</b></span></div>`;
         const meter = `<div class="${NS}-mMeter"><i style="width:${r.res[0] / tot * 100}%;background:var(--ob-metal)"></i><i style="width:${r.res[1] / tot * 100}%;background:var(--ob-crystal)"></i><i style="width:${r.res[2] / tot * 100}%;background:var(--ob-deut)"></i></div>`;
-        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">∿ MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
+        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
         return sumCard({ kind: 'spy', title, res: resList({ m: r.res[0], c: r.res[1], d: r.res[2] }), total: tot, rows: [kv, meter], actions: acts }, '🔭', `${NS}-mOk`);
     }
     function counterSpyCardHtml(d, text, msgId) {
@@ -8697,7 +8937,10 @@
     const SPY_CSS = `
     .${NS}-spy{margin:0 0 10px;padding:4px;box-sizing:border-box;width:100%;max-width:100%;overflow-x:auto;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:10.5px var(--ob-font)}.${NS}-spy .${NS}-spyTable{box-sizing:border-box;padding:3px 4px;width:100%;border-collapse:collapse}.${NS}-spyTable td,.${NS}-spyTable th{white-space:nowrap}.${NS}-spyTable .${NS}-sName{max-width:90px;overflow:hidden;text-overflow:ellipsis}.${NS}-sActions a{margin:0 1px}
     .${NS}-spyTable th{cursor:pointer;text-align:center;user-select:none}
+    .${NS}-spyTable td.${NS}-sCoordCell>a:first-child{display:inline-block;min-width:8ch;font-variant-numeric:tabular-nums;vertical-align:middle}.${NS}-spyTable td.${NS}-sCoordCell>:not(a:first-child){vertical-align:middle}
+    .${NS}-sType{display:inline-block;width:11px;height:11px;border-radius:50%;vertical-align:middle;box-sizing:border-box}.${NS}-sTypeP{background:radial-gradient(circle at 35% 30%,#bfe6fb,#4f9fd0 70%)}.${NS}-sTypeM{background:transparent;box-shadow:inset -4px -1px 0 0 var(--ob-accent2)}
     .${NS}-spyTable th.${NS}-on{color:var(--ob-text)}
+    .${NS}-spyTable thead th:nth-child(-n+6),.${NS}-spyTable thead th:last-child{width:1%}.${NS}-spyTable thead th:nth-child(n+7):nth-child(-n+9){width:14%}.${NS}-spyTable td.${NS}-sCoordCell{padding-right:6px}.${NS}-spyTable td.${NS}-sName{padding-right:8px}
     .${NS}-spyTable td,.${NS}-spyTable th{text-align:center;padding:3px 2px}
     .${NS}-spyTable td:nth-child(5),.${NS}-spyTable th:nth-child(5),.${NS}-spyTable .${NS}-sName,.${NS}-spyTable th:nth-child(6){text-align:left}
     .${NS}-sName a{text-decoration:none}
@@ -8710,12 +8953,12 @@
     .${NS}-sActions a,.${NS}-sActions i{display:inline-block;margin:0 3px;color:var(--ob-muted);text-decoration:none;font-style:normal;font-size:13px}
     .${NS}-sActions a:hover{color:#fff}.${NS}-sActions a.${NS}-on{color:var(--ob-accent)}
     .${NS}-sWaves>td{padding:0 4px 6px!important;text-align:left!important}.${NS}-sWaves>td>div{border:1px solid var(--ob-line);border-radius:var(--ob-rs);background:var(--ob-bg0);padding:3px 6px}
-    .${NS}-sWave{display:grid;grid-template-columns:64px repeat(5,1fr);gap:4px;align-items:center;padding:2px 0;border-bottom:1px solid var(--ob-line)}.${NS}-sWave:last-child{border-bottom:0}.${NS}-sWave>b{color:#f0b44c;font-variant-numeric:tabular-nums}
+    .${NS}-sWave{display:grid;grid-template-columns:56px repeat(5,minmax(0,1fr));gap:4px;align-items:center;padding:2px 0;border-bottom:1px solid var(--ob-line)}.${NS}-sWave:last-child{border-bottom:0}.${NS}-sWave>b{color:#f0b44c;font-variant-numeric:tabular-nums}
     .${NS}-sWave a{display:inline-flex;align-items:center;gap:5px;text-decoration:none;color:var(--ob-text2);font-variant-numeric:tabular-nums}.${NS}-sWave a:hover{color:#fff}.${NS}-sWave a .${NS}-shipIcon{width:26px;height:16px;border-radius:3px;background-size:cover;background-position:center;flex:none}
     .${NS}-spyTable tfoot td{border-top:1px solid var(--ob-line2);color:var(--ob-muted);text-align:left}
     .${NS}-spyTable tfoot .${NS}-resIcon{width:14px;height:14px;vertical-align:middle}
     .${NS}-spyTable tfoot b{color:#f0b44c;cursor:pointer}
-    .${NS}-spyTable td,.${NS}-spyTable tfoot td{white-space:nowrap}.${NS}-spyTable td small{display:inline;font-size:9px;margin-left:1px}
+    .${NS}-spyTable td{white-space:nowrap}.${NS}-spyTable tfoot td:first-child{white-space:normal;line-height:1.7}.${NS}-spyTable td.${NS}-sActions{position:sticky;right:0;background:var(--ob-bg1);box-shadow:-6px 0 6px -4px rgba(0,0,0,.6)}.${NS}-spyTable tr.${NS}-sHi td.${NS}-sActions{background:#16231f!important}.${NS}-sWaves>td{white-space:normal!important}.${NS}-sWaves>td>div{max-width:calc(100cqw - 20px);overflow-x:auto}.${NS}-spy{container-type:inline-size}.${NS}-spyTable td small{display:inline;font-size:9px;margin-left:1px}
     `;
     (function installSpyCss() { const s = document.createElement('style'); s.textContent = SPY_CSS; document.head.appendChild(s); })();
     safe('espionnage', installSpyTable);
@@ -8739,6 +8982,8 @@
         const cell = el.closest('.galaxyCell'); if (!cell) return;
         cell.classList.toggle(`${NS}-tagCell`, !!tag);
         if (tag) { cell.style.setProperty('--tag', TAG_COLORS[tag]); cell.dataset.tag = tag; } else { cell.style.removeProperty('--tag'); delete cell.dataset.tag; }
+        // 1.2.38 (haribo, DeftFr : « comme OGL ») : toute la ligne de la Galaxie prend la couleur de la marque.
+        const row = cell.closest('.galaxyRow'); if (row) { row.classList.toggle(`${NS}-gTagged`, !!tag); if (tag) row.style.setProperty('--tagRow', TAG_COLORS[tag]); else row.style.removeProperty('--tagRow'); }
     }
     function tagButton(coords) {
         coords = normCoords(coords);
@@ -8940,7 +9185,10 @@
             const pid = new URLSearchParams((r.querySelector('.planetlink')?.getAttribute('href') || '').split('#')[0].split('?')[1] || '').get('cp');
             const ml = r.querySelector('.moonlink');
             const mid = ml ? new URLSearchParams((ml.getAttribute('href') || '').split('#')[0].split('?')[1] || '').get('cp') : null;
-            return { coords, name, pid, mid, pimg: r.querySelector('.planetPic')?.getAttribute('src') || '', mimg: r.querySelector('.icon-moon')?.getAttribute('src') || '' };
+            // 1.2.40 (haribo) : nom propre de la lune (info-bulle ou image du jeu), à défaut « nom de la planète ☾ ».
+            let mname = '';
+            if (ml) { const tip = ml.getAttribute('data-tooltip-title') || ml.getAttribute('title') || ''; const mt = tip.replace(/<[^>]+>/g, ' ').match(/^\s*([^\[\n]+?)\s*\[/); mname = (mt?.[1] || ml.querySelector('img')?.getAttribute('alt') || '').trim(); if (!mname || /^\d/.test(mname)) mname = `${name} ☾`; else mname = `${mname} ☾`; }
+            return { coords, name, mname, pid, mid, pimg: r.querySelector('.planetPic')?.getAttribute('src') || '', mimg: r.querySelector('.icon-moon')?.getAttribute('src') || '' };
         }).filter(r => r.coords && r.pid);
     }
     // Distance OGame (sans galaxies circulaires) et banque la plus proche d'une position.
@@ -8968,7 +9216,7 @@
     function harvestSavedTargets() {
         const last = settings().harvest || {};
         const banks = (Array.isArray(last.banks) ? last.banks : last.to ? [last.to] : []).map(Number);
-        return harvestRows().flatMap(r => [...(banks.includes(Number(r.pid)) ? [hvTarget(r.pid, 1, r.coords, r.name)] : []), ...(r.mid && banks.includes(Number(r.mid)) ? [hvTarget(r.mid, 3, r.coords, `${r.name} ☾`)] : [])]);
+        return harvestRows().flatMap(r => [...(banks.includes(Number(r.pid)) ? [hvTarget(r.pid, 1, r.coords, r.name)] : []), ...(r.mid && banks.includes(Number(r.mid)) ? [hvTarget(r.mid, 3, r.coords, (r.mname || `${r.name} ☾`))] : [])]);
     }
     // Banque la plus proche du corps courant (null si le corps courant est lui-même une banque ou sans banque).
     function nearestBank() {
@@ -9089,7 +9337,7 @@
         const minMsu = last.min ?? 5e6;
         const banks = Array.isArray(last.banks) ? last.banks.map(Number) : last.to ? [Number(last.to)] : [];
         const tile = (id, type, coords, name, img) => `<label class="${NS}-hvTile${type === 3 ? ` ${NS}-hvMoon` : ''}" data-hv-tile="${id}" data-hv-coords="${coords}" title="Clique : banque (destination) ou non"><input type="checkbox" data-hv="bank" value="${id}|${type}|${coords}|${esc(name)}"${banks.includes(Number(id)) ? ' checked' : ''}>${img ? `<img src="${img}" alt="">` : `<i>☾</i>`}<span><b>${esc(name)}</b><small>${coords}</small><em data-hv-to></em></span></label>`;
-        const grid = rows.map(r => `<div class="${NS}-hvPair">${tile(r.pid, 1, r.coords, r.name, r.pimg)}${r.mid ? tile(r.mid, 3, r.coords, `${r.name} ☾`, r.mimg) : `<span class="${NS}-hvTile ${NS}-hvEmpty"></span>`}</div>`).join('');
+        const grid = rows.map(r => `<div class="${NS}-hvPair">${tile(r.pid, 1, r.coords, r.name, r.pimg)}${r.mid ? tile(r.mid, 3, r.coords, (r.mname || `${r.name} ☾`), r.mimg) : `<span class="${NS}-hvTile ${NS}-hvEmpty"></span>`}</div>`).join('');
         openModal('Collecte des ressources', `<div class="${NS}-hvHead"><span>Clique les planètes ou lunes qui servent de <b>banques</b> : chaque autre corps enverra ses ressources vers la banque la plus proche.</span><kbd>${esc(kb('harvest', 'q'))}</kbd></div><div class="${NS}-hvGrid">${grid}</div>
             <div class="${NS}-hvOpts"><label><input type="checkbox" data-hv="moons"${last.moons ? ' checked' : ''}> vider aussi les lunes</label><label>seuil <input type="number" class="${NS}-num" data-hv="min" value="${Math.round(minMsu / 1e6)}" min="0" step="1"> M MSU</label><span data-hv-sum class="${NS}-muted"></span><button type="button" class="${NS}-pillBtn ${NS}-on" data-hv="start" title="Lance la collecte (touche ${esc(kb('harvest', 'q'))} : même chose sans ouvrir cette fenêtre)">🚚 Commencer</button></div>`);
         const box0 = document.getElementById(MODAL_ID);
@@ -9133,7 +9381,10 @@
         if (n > 0 && shipsOnPlanet(h.ship) > 0) f.selectShip(h.ship, Math.min(n, shipsOnPlanet(h.ship)));
         const to = h.tos?.[h.idx] || h.to;
         setTarget({ galaxy: to.g, system: to.s, position: to.p, type: to.type, name: to.name });
-        f.selectMission?.(3);
+        // 1.2.39 (haribo) : la Collecte prend la mission par défaut des Réglages si c'est Transporter ou Stationner, sinon Transporter.
+        const hvMission = num(settings().defaultMission) === 4 ? 4 : 3;
+        f.selectMission?.(hvMission);
+        try { todoForceMission = hvMission; } catch { /* rien */ }
         selectMaxAllSafe(); f.refresh?.(); f.focusSubmitFleet1?.();
         const bar = document.createElement('div');
         bar.className = `${NS}-fRow ${NS}-hvBar`;
@@ -9164,7 +9415,7 @@
     .${NS}-hvTile.${NS}-hvBank{box-shadow:inset 0 0 0 1px #5cb85c,0 0 10px rgba(92,184,92,.45);background:color-mix(in srgb,#5cb85c 12%,var(--ob-bg1))}.${NS}-hvTile em{display:block;font-style:normal;font-size:9.5px;color:var(--ob-accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.${NS}-hvTile.${NS}-hvBank em{color:#5cb85c;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
     .${NS}-hvHead{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:11px;color:var(--ob-text2)}.${NS}-hvHead b{color:#5cb85c}.${NS}-hvHead kbd{margin-left:auto;font:bold 11px var(--ob-font);background:var(--ob-bg2);border:1px solid var(--ob-line2);border-radius:var(--ob-rx);padding:1px 7px;color:var(--ob-accent)}
     .${NS}-hvOpts{display:flex;align-items:center;gap:18px;margin-top:10px;padding-top:8px;border-top:1px solid var(--ob-bg2);font-size:11px;color:var(--ob-text2)}.${NS}-hvOpts label{display:flex;align-items:center;gap:5px}.${NS}-hvOpts button{margin-left:auto}
-    .${NS}-tag{display:inline-block;width:9px;height:9px;border-radius:50%;margin-left:4px;vertical-align:middle;border:1px solid #5a6b80;background:var(--tag,transparent);cursor:pointer}
+    .${NS}-tag{display:inline-block;width:9px;height:9px;border-radius:50%;margin-left:4px;vertical-align:middle;border:1px solid #5a6b80;background:var(--tag,transparent);cursor:pointer;flex:0 0 auto;box-sizing:content-box;min-width:9px;min-height:9px;aspect-ratio:1/1}.galaxyTable .${NS}-tag{flex:0 0 9px;align-self:center}
     .${NS}-tag:hover{border-color:#fff}
     .${NS}-tagOn{border-color:transparent;box-shadow:0 0 4px var(--tag)}
     .${NS}-gNote{display:inline-block;margin-left:3px;font-style:normal;font-size:11px;line-height:1;color:var(--ob-dim);opacity:.45;cursor:pointer;vertical-align:middle}
@@ -9186,7 +9437,8 @@
     .${NS}-gPinned .cellPlayerName{box-shadow:inset 3px 0 0 var(--pin)}
     #galaxyContent .galaxyRow.${NS}-gAlly .galaxyCell{background-color:color-mix(in srgb,var(--ob-accent2) 14%,transparent)!important}
     #galaxyContent .galaxyRow.${NS}-gBuddy .galaxyCell{background-color:color-mix(in srgb,#5cb85c 16%,transparent)!important}
-    #galaxyContent .galaxyRow.${NS}-gPinned .galaxyCell{background-color:color-mix(in srgb,var(--pin) 18%,transparent)!important}
+    #galaxyContent .galaxyRow.${NS}-gPinned .galaxyCell{background-color:color-mix(in srgb,var(--pin) 26%,transparent)!important}
+    #galaxyContent .galaxyRow.${NS}-gTagged .galaxyCell{box-shadow:inset 0 0 100px color-mix(in srgb,var(--tagRow) 30%,transparent)}
     #galaxyContent .galaxyRow.${NS}-gAlly .cellPlayerName{box-shadow:inset 3px 0 0 var(--ob-accent2)}#galaxyContent .galaxyRow.${NS}-gBuddy .cellPlayerName{box-shadow:inset 3px 0 0 #5cb85c}
     .${NS}-pinTabs{display:flex;gap:4px;margin:4px 0 8px;flex-wrap:wrap}
     .${NS}-pinTabs b{padding:2px 8px;border-radius:var(--ob-r);border:1px solid var(--ob-line2);background:var(--ob-bg1);cursor:pointer;font-size:12px;color:var(--ob-muted)}
@@ -9210,6 +9462,26 @@
     const saveLimiter = st => pmSave(LIMIT_KEY, st);
     let limInitial = null;
     function limiterKey() { return document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon' ? 'moon' : 'planet'; }
+    // 1.2.30 (haribo) : le limiteur ne doit jamais empêcher de décoller. Le deutérium gardé sur place sert de réserve de carburant :
+    // si ce qui dépasse la limite ne couvre pas la consommation du vol, on rend disponible juste de quoi décoller (jamais plus que
+    // le stock réel). Le fret en deutérium reste limité à ce qui dépasse la limite.
+    function limDeutWithFuel(f, free) {
+        let conso = 0; try { conso = Math.ceil(Number(f.getConsumption?.())); } catch { conso = 0; }
+        if (!Number.isFinite(conso) || conso <= 0) return free;
+        return Math.max(free, Math.min(num(limInitial?.res?.deuterium), conso));
+    }
+    function limFuelTick() {
+        const f = fd(); if (!f || !limInitial) return;
+        const st = limiterState(); if (!st.resourceActive) return;
+        const keep = num((st[limiterKey()] || {}).deuterium); if (!keep) return;
+        const want = limDeutWithFuel(f, Math.max(0, limInitial.res.deuterium - keep));
+        if (num(f.deuteriumOnPlanet) === want) return;
+        f.deuteriumOnPlanet = want;
+        let conso = 0; try { conso = Math.ceil(Number(f.getConsumption?.())) || 0; } catch { conso = 0; }
+        const maxCargo = Math.max(0, want - conso);
+        if (num(f.cargoDeuterium) > maxCargo) f.cargoDeuterium = maxCargo;
+        f.refresh?.();
+    }
     function applyLimiter() {
         const f = fd(); if (!f?.shipsOnPlanet) return;
         if (!limInitial) limInitial = { ships: Object.fromEntries(f.shipsOnPlanet.map(s => [s.id, num(s.number)])), res: { metal: num(f.metalOnPlanet), crystal: num(f.crystalOnPlanet), deuterium: num(f.deuteriumOnPlanet), food: num(f.foodOnPlanet) } };
@@ -9230,6 +9502,7 @@
         for (const [r, prop] of Object.entries(map)) {
             let v = Math.max(0, limInitial.res[r] - (st.resourceActive ? num(keep[r]) : 0));
             if (r === 'food' && st.ignoreFood) v = 0;
+            if (r === 'deuterium') v = limDeutWithFuel(f, v);
             f[prop] = v;
             const cargo = { metal: 'cargoMetal', crystal: 'cargoCrystal', deuterium: 'cargoDeuterium', food: 'cargoFood' }[r];
             if (num(f[cargo]) > v) f[cargo] = v;
@@ -9281,7 +9554,7 @@
     function installLimiter() {
         if ((new URLSearchParams(location.search)).get('component') !== 'fleetdispatch') return;
         let tries = 0;
-        const t = setInterval(() => { if (!fd()?.shipsOnPlanet || !document.getElementById(`${NS}-fleet`)) { if (++tries > 80) clearInterval(t); return; } clearInterval(t); applyLimiter(); }, 300);
+        const t = setInterval(() => { if (!fd()?.shipsOnPlanet || !document.getElementById(`${NS}-fleet`)) { if (++tries > 80) clearInterval(t); return; } clearInterval(t); applyLimiter(); setInterval(() => { safe('limiteur carburant', limFuelTick); document.body.classList.toggle(`${NS}-noReturn`, num(fd()?.mission) === 4); }, 500); }, 300);
     }
     const LIMIT_CSS = `
     .${NS}-lim{position:absolute;right:2px;bottom:2px;padding:0 4px;border-radius:var(--ob-rx);background:#2b2416;color:#f0b44c;font:10px/14px var(--ob-font);pointer-events:none}
@@ -9307,6 +9580,73 @@
     (function installMvBackCss() { const s = document.createElement('style'); s.textContent = `.${NS}-mvBack{margin-left:auto;color:var(--ob-muted);font-size:10px;white-space:nowrap}.${NS}-phx{color:var(--ob-muted);font-weight:normal;font-size:11px}`; document.head.appendChild(s); })();
     (function installLimitCss() { const s = document.createElement('style'); s.textContent = LIMIT_CSS; document.head.appendChild(s); })();
     safe('limiteur', installLimiter);
+
+    // ---------------------------------------------------------------- annonce de mise à jour (1.2.31, DeftFr)
+    // Tampermonkey ne vérifie les mises à jour qu'environ une fois par jour et on ne peut pas le forcer à distance. Le script lit donc
+    // lui-même un petit fichier public (version.json du dépôt de distribution : { version, notes[], message }) au plus toutes les
+    // 3 h, à l'ouverture d'une page. Requête vers GitHub, jamais vers le serveur du jeu. Si la version publiée est plus récente,
+    // un message s'affiche en tête de la page Messages (comme un message du jeu) et une pastille discrète sur les autres pages.
+    const UPD_INFO_URL = 'https://raw.githubusercontent.com/DeftFr/OGNova/main/version.json';
+    const UPD_INSTALL_URL = 'https://github.com/DeftFr/OGNova/raw/main/OGNova.user.js';
+    const UPD_KEY = 'oglBilan:update';
+    const verCmp = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d > 0 ? 1 : -1; } return 0; };
+    function updState() { try { return JSON.parse(localStorage.getItem(UPD_KEY) || '{}') || {}; } catch { return {}; } }
+    function updInfo() {
+        const st = updState();
+        const newer = !!st.version && /^\d+\.\d+\.\d+$/.test(st.version) && verCmp(st.version, VERSION) > 0;
+        // Nombre de versions publiées de retard : liste `versions` du fichier d'annonce si elle existe, sinon écart du dernier chiffre.
+        let behind = 0;
+        if (newer) {
+            const list = Array.isArray(st.versions) ? st.versions.filter(v => /^\d+\.\d+\.\d+$/.test(v) && verCmp(v, VERSION) > 0) : [];
+            const a = st.version.split('.').map(Number), b = VERSION.split('.').map(Number);
+            behind = list.length || (a[0] === b[0] && a[1] === b[1] ? a[2] - b[2] : 1);
+        }
+        return { st, newer, behind: Math.max(newer ? 1 : 0, behind), msg: typeof st.message === 'string' ? st.message.trim().slice(0, 400) : '', notes: Array.isArray(st.notes) ? st.notes.filter(n => typeof n === 'string').slice(0, 8) : [] };
+    }
+    // Encadré affiché en tête de l'onglet OGNova de la page Messages.
+    function updCardHtml() {
+        const { st, newer, behind, msg, notes } = updInfo();
+        if (!newer && !msg) return '';
+        const title = newer ? `OGNova bêta ${esc(st.version)} est disponible` : 'Message de l’équipe OGNova';
+        const btn = newer ? `<a href="${UPD_INSTALL_URL}" target="_blank" rel="noopener" style="background:var(--ob-accent);color:#04120d;font-weight:700;text-decoration:none;padding:5px 14px;border-radius:999px">Mettre à jour</a>` : '';
+        return `<div id="${NS}-upd" style="margin:0 0 14px;padding:10px 12px;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-accent);color:var(--ob-text);text-align:left"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="color:var(--ob-accent);font-size:13px;display:inline">${title}</b>${newer ? `<span style="color:var(--ob-muted)">tu as la ${esc(VERSION)} · ${behind} version${behind > 1 ? 's' : ''} de retard</span>` : ''}<span style="margin-left:auto">${btn}</span></div>${msg ? `<div style="margin-top:6px">${esc(msg)}</div>` : ''}${newer && notes.length ? `<ul style="margin:6px 0 0 16px;padding:0;color:var(--ob-text2);list-style:disc">${notes.map(n => `<li>${esc(n.slice(0, 200))}</li>`).join('')}</ul>` : ''}${newer ? `<div style="margin-top:6px;color:var(--ob-muted);font-size:11px">Clique sur « Mettre à jour », accepte dans Tampermonkey, puis recharge la page du jeu.</div>` : ''}</div>`;
+    }
+    // Pastilles (DeftFr) : une sur l'enveloppe du jeu, comme son compteur de messages, et une sur l'onglet OGNova de la page
+    // Messages, avec le nombre de versions de retard. Le compteur du jeu lui-même n'est jamais modifié.
+    function updRender() {
+        const { st, newer, behind, msg } = updInfo();
+        document.querySelectorAll(`.${NS}-updBadge`).forEach(e => e.remove()); document.getElementById(`${NS}-updPill`)?.remove();
+        if (!newer && !msg) return;
+        const n = newer ? String(Math.min(99, behind)) : '!';
+        const tip = newer ? `OGNova bêta ${st.version} est disponible (${behind} version${behind > 1 ? 's' : ''} de retard) : ouvre Messages, onglet OGNova` : 'Message de l’équipe OGNova : ouvre Messages, onglet OGNova';
+        const badge = extra => `<span class="${NS}-updBadge" title="${esc(tip)}" style="position:absolute;z-index:5;min-width:17px;height:17px;line-height:17px;padding:0 3px;box-sizing:border-box;border-radius:9px;background:var(--ob-accent);color:#04120d;font:700 11px/17px var(--ob-font);text-align:center;box-shadow:0 0 0 2px #0b1012,0 0 8px rgba(63,214,167,.7);pointer-events:none;${extra}">${n}</span>`;
+        const env = document.querySelector('#newmessagesindicatorcomponent .messagesIndicator, .messagesIndicator');
+        if (env) env.insertAdjacentHTML('beforeend', badge('right:2px;bottom:4px'));
+        else if (newer && sessionStorage.getItem('oglBilan:updHide') !== st.version) {
+            const pill = document.createElement('div'); pill.id = `${NS}-updPill`;
+            pill.style.cssText = 'position:fixed;top:36px;left:50%;transform:translateX(-50%);z-index:100000;display:flex;align-items:center;gap:8px;padding:5px 8px 5px 12px;border-radius:999px;background:var(--ob-bg1);border:1px solid var(--ob-accent);color:var(--ob-text);font:12px var(--ob-font);box-shadow:0 4px 14px rgba(0,0,0,.5)';
+            pill.innerHTML = `<span>OGNova bêta ${esc(st.version)} est disponible</span><a href="${UPD_INSTALL_URL}" target="_blank" rel="noopener" style="color:var(--ob-accent);font-weight:700">Mettre à jour</a><a href="#" data-upd-hide style="color:var(--ob-muted);text-decoration:none;padding:0 4px">✕</a>`;
+            pill.querySelector('[data-upd-hide]').addEventListener('click', e => { e.preventDefault(); sessionStorage.setItem('oglBilan:updHide', st.version); pill.remove(); });
+            document.body.appendChild(pill);
+        }
+        document.querySelectorAll(`.${NS}-msgTab`).forEach(t => { t.querySelector(`.${NS}-newsDot`)?.remove(); if (getComputedStyle(t).position === 'static') t.style.position = 'relative'; t.insertAdjacentHTML('beforeend', badge('right:8px;top:2px')); });
+    }
+    function installUpdateNotice() {
+        updRender();
+        [800, 2500].forEach(ms => setTimeout(() => safe('annonce', updRender), ms));
+        const st = updState();
+        if (Date.now() - num(st.t) < 3 * 3600e3) return;
+        localStorage.setItem(UPD_KEY, JSON.stringify({ ...st, t: Date.now() })); // une seule tentative par période, même en cas d'échec
+        setTimeout(() => {
+            fetch(UPD_INFO_URL, { cache: 'no-store', credentials: 'omit' }).then(r => r.ok ? r.json() : null).then(j => {
+                if (!j || typeof j !== 'object') return;
+                localStorage.setItem(UPD_KEY, JSON.stringify({ t: Date.now(), version: String(j.version || ''), notes: Array.isArray(j.notes) ? j.notes : [], message: typeof j.message === 'string' ? j.message : '' }));
+                safe('annonce', updRender);
+            }).catch(() => { /* hors ligne ou fichier absent : on réessaiera plus tard */ });
+        }, 4000);
+    }
+    safe('annonce', installUpdateNotice);
+    Object.assign(window.oglBilan ||= {}, { updRender, updInfo });
 
     // ---------------------------------------------------------------- page Mouvements : résumé par flotte + total en vol (OGLight MovementManager)
     function installMovementPage() {
@@ -9410,6 +9750,13 @@
             let changedPlayers = false, changedHist = false;
             // 1.2.4 (DeftFr) : avec une clé PTRE, la référence du classement général est le dernier relevé PTRE de l'univers (comme OGL).
             const ptreRk = type === 0 && ptreKey() ? pmLoad(HS_HIST_KEY + ':ptre', null) : null;
+            // 1.2.7 (DeftFr : « un écart par rapport à 00h chaque jour ») : la référence est, pour chaque joueur, le relevé le plus proche
+            // de minuit parmi : ton dernier relevé d'avant aujourd'hui, le relevé PTRE demandé pour minuit, et les relevés horaires
+            // de l'API publique du jeu (dernier d'hier, premier d'aujourd'hui).
+            const midnight = new Date(hsD.getFullYear(), hsD.getMonth(), hsD.getDate()).getTime();
+            const apiSn = pmLoad(HS_HIST_KEY + ':api', {})[type] || {};
+            const snaps = [apiSn.b, apiSn.a].filter(x => x && x.s).map(x => ({ ts: x.ts, s: x.s, src: 'API du jeu' }));
+            if (ptreRk?.scores) snaps.push({ ts: ptreRk.ts, s: ptreRk.scores, src: 'PTRE' });
             // Présentation du jeu (DeftFr 20 déc., comme OGL) : lignes d'origine, variation sous le score ; sinon les cartes OGNova.
             const gameLook = settings().hsGameLook !== false;
             document.querySelector('#ranks')?.classList.toggle(`${NS}-hsGame`, gameLook);
@@ -9445,9 +9792,9 @@
                 // Points gagnés DANS LA JOURNÉE (DeftFr) : la référence est le dernier relevé d'avant aujourd'hui, figée jusqu'à minuit ;
                 // elle ne bouge plus à chaque passage sur le classement.
                 const ref = old ? (old.day === hsToday ? old.ref : old.score) : null, refTime = old ? (old.day === hsToday ? old.refTime : old.time) : null;
-                const pRef = ptreRk?.scores?.[uid];
-                const useP = pRef != null, dRef = useP ? pRef : ref, dTime = useP ? ptreRk.ts : refTime;
-                const dTip = useP ? `depuis le relevé PTRE ${ago(dTime)}` : `aujourd’hui · référence : relevé ${ago(dTime)}`;
+                let dRef = ref, dTime = refTime, dSrc = 'ton relevé';
+                for (const sn of snaps) { const v = sn.s[uid]; if (v != null && (dRef == null || Math.abs(sn.ts - midnight) < Math.abs(num(dTime) - midnight))) { dRef = Number(v); dTime = sn.ts; dSrc = sn.src; } }
+                const dTip = `depuis minuit · référence : ${dSrc} du ${new Date(num(dTime)).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`;
                 const delta = dRef != null ? score - dRef : null;
                 const tag = document.createElement('span');
                 tag.className = `${NS}-hs`;
@@ -9475,26 +9822,59 @@
         };
         setTimeout(run, 400);
         refreshApiStatus(false).then(changed => { if (changed) { document.querySelectorAll(`#ranks .${NS}-hs, #ranks .${NS}-hsStatus`).forEach(e => e.remove()); run(); } }).catch(e => logError('classement:api', e));
-        // Relevé PTRE : au plus une demande toutes les 6 h, à l'ouverture du classement (aucune demande en arrière-plan).
-        if (ptreKey() && Date.now() - num(pmLoad(HS_HIST_KEY + ':ptre', null)?.time) > 6 * 3600e3) {
-            ptreRequest('api_get_ranks.php', { timestamp: -1 }).then(d => {
+        // Relevés de référence, demandés seulement à l'ouverture du classement (aucune demande en arrière-plan).
+        const rerun = () => { document.querySelectorAll(`#ranks .${NS}-hs`).forEach(e => e.remove()); run(); };
+        const dayStart = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+        // PTRE : le relevé le plus proche de minuit (paramètre timestamp), une fois par jour ; redemandé après 6 h s'il était loin de minuit.
+        (() => {
+            if (!ptreKey()) return;
+            const c = pmLoad(HS_HIST_KEY + ':ptre', null), mid = dayStart();
+            if (c && c.day === mid && (Math.abs(num(c.ts) - mid) < 2 * 3600e3 || Date.now() - num(c.time) < 6 * 3600e3)) return;
+            ptreRequest('api_get_ranks.php', { timestamp: Math.round(mid / 1000) }).then(d => {
                 if (d?.code != 1 || !Array.isArray(d.ranks_array) || !d.ranks_array.length) return;
                 const scores = {}; d.ranks_array.forEach(r => { const sc = Number(r.total_score); if (r.player_id && isFinite(sc)) scores[r.player_id] = sc; });
-                pmSave(HS_HIST_KEY + ':ptre', { time: Date.now(), ts: num(d.ranks_array[0].timestamp) * 1000, scores });
-                document.querySelectorAll(`#ranks .${NS}-hs`).forEach(e => e.remove()); run();
+                pmSave(HS_HIST_KEY + ':ptre', { time: Date.now(), day: mid, ts: num(d.ranks_array[0].timestamp) * 1000, scores });
+                rerun();
             }).catch(e => logError('classement:ptre', e));
-        }
-        new MutationObserver(() => { clearTimeout(run.t); run.t = setTimeout(run, 300); }).observe(document.querySelector('#stat_list_content, #highscoreContent, #content') || document.body, { childList: true, subtree: true });
+        })();
+        // API publique du jeu (/api/highscore.xml, mise à jour toutes les heures) : au plus une lecture par demi-heure et par type.
+        // On garde le dernier relevé d'hier (b) et le premier d'aujourd'hui (a) ; z = le plus récent, qui deviendra b demain.
+        const hsApi = () => {
+            const type = Number(window.currentType ?? p.get('type') ?? 0), category = Number(window.currentCategory ?? p.get('category') ?? 1);
+            if (category !== 1 || ![0, 1, 2, 3, 8].includes(type)) return;
+            const all = pmLoad(HS_HIST_KEY + ':api', {}), c = all[type] || {}, mid = dayStart();
+            if (Date.now() - num(c.time) < 30 * 60e3) return;
+            c.time = Date.now(); all[type] = c; pmSave(HS_HIST_KEY + ':api', all);
+            fetch(`/api/highscore.xml?category=1&type=${type}`, { credentials: 'same-origin' }).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); }).then(txt => {
+                const ts = num(/timestamp="(\d+)"/.exec(txt)?.[1]) * 1000; if (!ts) return;
+                const sc = {}; const re = /<player\b[^>]*>/g; let m, n = 0;
+                while ((m = re.exec(txt))) { const id = /\sid="(\d+)"/.exec(m[0])?.[1], v = /\sscore="(-?\d+)"/.exec(m[0])?.[1]; if (id && v != null) { sc[id] = Number(v); n++; } }
+                if (!n) return;
+                const cur = pmLoad(HS_HIST_KEY + ':api', {}), k = cur[type] || {};
+                const snap = { ts, s: sc };
+                // z ne garde ses scores que s'il diffère de a (sinon seulement son heure) : pas de doublon en mémoire.
+                const zFull = k.z?.s ? k.z : (k.z && k.a && k.a.ts === k.z.ts ? k.a : null);
+                if (zFull && zFull.ts < mid) k.b = zFull;            // le dernier relevé connu date d'hier : il devient la référence « avant minuit »
+                if (k.b && k.b.ts >= mid) delete k.b;
+                if (k.a && k.a.ts < mid) delete k.a;                 // premier relevé d'un jour passé : périmé
+                if (ts < mid) k.b = snap; else if (!k.a) k.a = snap;
+                k.z = k.a && k.a.ts === ts ? { ts } : (k.b && k.b.ts === ts ? { ts } : snap);
+                if (!k.z.s && k.b && k.b.ts === ts) k.z = snap;      // relevé d'hier encore le plus récent : gardé entier pour demain
+                k.time = Date.now(); cur[type] = k; pmSave(HS_HIST_KEY + ':api', cur);
+                rerun();
+            }).catch(e => logError('classement:api-points', e));
+        };
+        hsApi();
+        new MutationObserver(() => { clearTimeout(run.t); run.t = setTimeout(() => { run(); hsApi(); }, 300); }).observe(document.querySelector('#stat_list_content, #highscoreContent, #content') || document.body, { childList: true, subtree: true });
         document.addEventListener('click', e => { const a = e.target.closest?.('[data-hs-player]'); if (!a) return; e.preventDefault(); openPlayerCard(Number(a.dataset.hsPlayer)); });
         // 1.0.107 (DeftFr) : clic sur le pseudo → fiche sur le côté (sauf sa propre ligne) ; ⌖ → galaxie sur la planète mère
         // (première planète du fichier API du joueur, cache 1 h ; repli : première position vue en galaxie).
         document.addEventListener('click', e => {
-            const nm = e.target.closest?.('#ranks td.name .playername'); if (!nm || e.shiftKey || e.ctrlKey || e.metaKey) return;
+            const nm = e.target.closest?.('#ranks td.name .playername'); if (!nm || TOUCH || e.shiftKey || e.ctrlKey || e.metaKey) return; // téléphone : petite fiche à l'appui
             const tr = nm.closest('tr'); const uid = num((tr?.id || '').replace(/\D/g, '')) || num(tr?.querySelector('[data-playerid]')?.dataset?.playerid);
             if (!uid || uid === Number(playerId)) return;
-            e.preventDefault(); e.stopPropagation(); openPlayerCard(uid); goHome(uid);
+            e.preventDefault(); e.stopPropagation(); openPlayerCard(uid); // comme OGL : volet épinglé, sans changer de page (⌖ emmène à la planète mère)
         }, true);
-        // 1.2.4 (DeftFr) : le clic sur le pseudo ouvre la fiche ET emmène en galaxie sur la planète mère (la fiche reste ouverte d'une page à l'autre).
         const goHome = uid => {
             const go = c => { const [g, sy, po] = String(c || '').split(':'); if (!g || !sy) { shortcutToast('Planète mère inconnue'); return; } location.href = `/game/index.php?page=ingame&component=galaxy&galaxy=${num(g)}&system=${num(sy)}&position=${num(po) || ''}`; };
             fetchPlayerApi(uid).then(p => go(p.api?.planets?.[0]?.coords || Object.keys(p.planets || {}).sort()[0])).catch(() => go(Object.keys(playersDb()[uid]?.planets || {}).sort()[0]));
@@ -9708,7 +10088,12 @@
                 if (!best || loot > best.loot) best = { loot, coords };
                 chip.innerHTML = fmtUnit(loot);
                 chip.title = `${p.name} · ${STATUS_LABEL[p.status]}\nRapport ${spyAge(r.time)} : ${fmtUnit(r.wave1).replace(/<[^>]+>/g, '')} de butin (1re vague), flotte ${r.fleet < 0 ? '?' : fmtUnit(r.fleet).replace(/<[^>]+>/g, '')}, défense ${r.def < 0 ? '?' : fmtUnit(r.def).replace(/<[^>]+>/g, '')}\nButin projeté maintenant : ${fmtUnit(loot).replace(/<[^>]+>/g, '')} MSU${r.attacking ? '\nUne flotte est déjà en route' : ''}`;
-                chip.href = spyAttackHref(r, 0);
+                // 1.2.26 (DeftFr) : le clic préremplit le vaisseau par défaut, en nombre suffisant pour le butin projeté (départ manuel).
+                const rrShip = num(settings().defaultShip) || 203;
+                const rrCap = num(pmLoad(CARGO_KEY, { cap: {} }).cap?.[rrShip]) || CARGO_BASE[rrShip] || 0;
+                const rrN = rrCap ? Math.ceil(rrLoot(r) / rrCap) : 0;
+                chip.href = spyAttackHref(r, rrN, rrShip);
+                if (rrN) chip.title += `\nClic : page Flotte avec ${fmtFull(rrN)} ${SHIP_NAMES[rrShip] || 'vaisseaux'} (départ manuel)`;
                 if (loot < debrisThreshold()) chip.classList.add(`${NS}-rrLow`);
                 if (r.fleet > 0 || r.def > 0) chip.classList.add(`${NS}-rrArmed`);
             } else {
@@ -10286,7 +10671,7 @@
         const st = exchState(); const rows = harvestRows(); const sel = st.planets.map(String);
         const counts = { ...(st.counts || {}) };
         const tile = (id, name, coords, img, moon) => `<label class="${NS}-hvTile${moon ? ` ${NS}-hvMoon` : ''}${sel.includes(String(id)) ? ` ${NS}-hvBank` : ''}" data-exch-tile="${id}"><input type="checkbox" value="${id}"${sel.includes(String(id)) ? ' checked' : ''}>${img ? `<img src="${img}" alt="">` : ''}<span><b>${esc(name)}</b><small>${coords}</small><em data-exch-n>${sel.includes(String(id)) ? `${sel.indexOf(String(id)) + 1}` : ''}</em></span><input type="text" inputmode="numeric" class="${NS}-exchCnt" data-exch-cnt="${id}" value="${num(counts[String(id)]) || ''}" placeholder="∞" title="Nombre d’expéditions depuis ce corps (vide = jusqu’à épuisement des vaisseaux)"></label>`;
-        const tiles = rows.map(r => `<div class="${NS}-hvPair">${tile(r.pid, r.name, r.coords, r.pimg, false)}${r.mid ? tile(r.mid, `${r.name} ☾`, r.coords, r.mimg, true) : `<span class="${NS}-hvTile ${NS}-hvEmpty"></span>`}</div>`).join('');
+        const tiles = rows.map(r => `<div class="${NS}-hvPair">${tile(r.pid, r.name, r.coords, r.pimg, false)}${r.mid ? tile(r.mid, (r.mname || `${r.name} ☾`), r.coords, r.mimg, true) : `<span class="${NS}-hvTile ${NS}-hvEmpty"></span>`}</div>`).join('');
         openModal('Série d’expéditions : planètes sources', `<div class="${NS}-hvHead"><span>Clique les planètes dans l’<b>ordre</b> : quand une planète n’a plus assez de vaisseaux, la série bascule sur la suivante.</span></div><div class="${NS}-hvGrid ${NS}-exchGrid">${tiles}</div>
             <div class="${NS}-hvOpts"><span data-exch-sum class="${NS}-muted"></span><button type="button" class="${NS}-pillBtn" data-exch-clear>tout retirer</button><button type="button" class="${NS}-pillBtn ${NS}-on" data-exch-save>Enregistrer</button></div>`);
         const box = document.getElementById(MODAL_ID); let order = [...sel];
@@ -11322,6 +11707,22 @@
             const apply = () => { const g = fd(); if (!g) return; g.speedPercent = v; g.realSpeedPercent = v; try { g.setFleetPercent?.(v); } catch { /* rien */ } try { Object.values(bar)[0]?.percentageBarInstance?.setValue(v); } catch { /* rien */ } try { g.refresh?.(); } catch { /* rien */ } };
             apply(); setTimeout(apply, 60);
         });
+        // 1.2.15 : cause trouvée dans le code du jeu (vérifié sur Hubble) : au toucher, la barre lit `pageX` de l'événement tactile,
+        // qui n'existe pas, et retombe sur la valeur la plus basse. À la fin du toucher, on reprend donc le palier réellement sous
+        // le doigt (ou le plus proche sur la barre) et on l'applique après le traitement du jeu.
+        // 1.2.34 (DeftFr : latence au doigt, la barre défilait avant d'arriver au bon palier) : le palier sous le doigt est appliqué
+        // dès l'appui et pendant le glissement, sans animation, puis confirmé au relâchement après le traitement du jeu.
+        if (!document.getElementById(`${NS}-speedCss`)) { const stl = document.createElement('style'); stl.id = `${NS}-speedCss`; stl.textContent = '@media (hover: none){#speedPercentage,#speedPercentage *{transition:none!important;animation-duration:0s!important}}'; document.head.appendChild(stl); }
+        const touchStep = e => {
+            const t = e.changedTouches?.[0] || e.touches?.[0]; if (!t) return 0;
+            let stepEl = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('[data-step]');
+            if (!stepEl || !bar.contains(stepEl)) { let best = Infinity; bar.querySelectorAll('[data-step]').forEach(el => { const r = el.getBoundingClientRect(), d = Math.abs(t.clientX - (r.left + r.width / 2)); if (r.width && d < best) { best = d; stepEl = el; } }); }
+            const v = parseFloat(stepEl?.getAttribute('data-step')); return v > 0 ? v : 0;
+        };
+        const touchApply = v => { const g = fd(); if (!g || !v) return; g.speedPercent = v; g.realSpeedPercent = v; try { g.setFleetPercent?.(v); } catch { /* rien */ } try { Object.values(bar)[0]?.percentageBarInstance?.setValue(v); } catch { /* rien */ } try { g.refresh?.(); } catch { /* rien */ } };
+        let lastTouchV = 0;
+        const onTouch = e => { const v = touchStep(e); if (!v) return; const end = e.type === 'touchend'; if (!end && v === lastTouchV) return; lastTouchV = end ? 0 : v; touchApply(v); setTimeout(() => touchApply(v), 0); if (end) setTimeout(() => touchApply(v), 80); };
+        ['touchstart', 'touchmove', 'touchend'].forEach(tp => bar.addEventListener(tp, onTouch, { passive: true }));
         // DeftFr (19 déc. : « j'ai deux barres de vitesse ») : plus de rangée de boutons sous la barre du jeu, qui suffit ;
         // seule l'initialisation de realSpeedPercent ci-dessus est conservée.
     }
@@ -11587,6 +11988,18 @@
     // C5. Fret pour la todolist de la cible (FleetManager.prefillTodolistCargo) : ressources manquantes de la todolist du corps visé
     //     (coût − stock lu), vaisseaux de fret par défaut, bornés par ce qui est au sol.
     let todoForceMission = 0; // mission Transporter réappliquée après la vérification de cible du jeu (qui remet la mission à zéro)
+    function bodyCoordsLive(pid) {
+        try {
+            for (const row of document.querySelectorAll('#planetList .smallplanet')) {
+                const isPlanet = row.id === `planet-${pid}`;
+                const moon = row.querySelector('a.moonlink'); const moonId = moon ? new URL(moon.href, location.href).searchParams.get('cp') : '';
+                if (!isPlanet && String(moonId) !== String(pid)) continue;
+                const m = (row.querySelector('.planet-koords')?.textContent || '').match(/(\d+)\D+(\d+)\D+(\d+)/); if (!m) return null;
+                return { coords: `${+m[1]}:${+m[2]}:${+m[3]}`, type: isPlanet ? 1 : 3, name: (isPlanet ? row.querySelector('.planet-name')?.textContent : moon.querySelector('img')?.alt || 'Lune')?.trim() };
+            }
+        } catch { /* rien */ }
+        return null;
+    }
     function todoCargo(targetId, items) {
         const f = fd(); if (!fdReady()) return false;
         let id = targetId;
@@ -11600,7 +12013,18 @@
         const nd = todoNeed(id, items);
         const need = nd.need.slice();
         fleetReq = need.some(v => v > 0) ? { total: need[0] + need[1] + need[2], label: `Todolist de ${nd.body?.name || id} : ${fmtUnit(need[0]).replace(/<[^>]+>/g, '')} / ${fmtUnit(need[1]).replace(/<[^>]+>/g, '')} / ${fmtUnit(need[2]).replace(/<[^>]+>/g, '')}` } : null;
-        if (targetId && nd.body?.coords) { const [g, sy, po] = nd.body.coords.split(':').map(Number); setTarget({ galaxy: g, system: sy, position: po, type: nd.body.type === 'moon' ? 3 : 1, name: nd.body.name }); }
+        // 1.2.39 (DeftFr : envoi vers la todolist de 4:27:8, la cible restait le corps courant) : les coordonnées de la cible sont
+        // lues d'abord dans le menu des planètes du jeu (toujours à jour, y compris après un déménagement ou une nouvelle colonie),
+        // puis à défaut dans la dernière lecture de l'Empire. Sans coordonnées, on ne charge rien et on le dit.
+        if (targetId) {
+            const live = bodyCoordsLive(targetId);
+            const c = live || (nd.body?.coords ? { coords: nd.body.coords, type: nd.body.type === 'moon' ? 3 : 1, name: nd.body.name } : null);
+            if (!c) { shortcutToast('Todolist : coordonnées de la cible introuvables, ouvre la vue Empire puis réessaie'); return false; }
+            const [g, sy, po] = c.coords.split(':').map(Number);
+            const cur = document.querySelector('meta[name="ogame-planet-coordinates"]')?.content, curMoon = document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon';
+            if (cur === c.coords && curMoon === (c.type === 3)) { shortcutToast('Todolist : la cible est le corps courant, choisis un autre corps de départ'); return false; }
+            setTarget({ galaxy: g, system: sy, position: po, type: c.type, name: c.name || nd.body?.name });
+        }
         const have = [num(f.metalOnPlanet), num(f.crystalOnPlanet), num(f.deuteriumOnPlanet)];
         const cargo = need.map((v, i) => Math.min(v, have[i]));
         const total = cargo[0] + cargo[1] + cargo[2];
@@ -11928,7 +12352,13 @@
     }
     function importData(text, mode) {
         const json = JSON.parse(text);
-        if (!json?.keys || typeof json.keys !== 'object') throw new Error('fichier inattendu (pas un export du bilan)');
+        // 1.2.9 (demande de testeurs) : un export de données d'un autre script de suivi (objet avec `stats` par jour) est accepté :
+        // seuls les jours d'avant le début du suivi sont repris, les jours déjà relevés ici ne sont jamais écrasés.
+        if (!json?.keys && json?.stats && typeof json.stats === 'object' && Object.keys(json.stats).some(k => /^\d{4}-\d{1,2}-\d{1,2}$/.test(k))) {
+            if (!window.ogGains?.importHistory) throw new Error('suivi des gains indisponible sur cette page');
+            return window.ogGains.importHistory(json);
+        }
+        if (!json?.keys || typeof json.keys !== 'object') throw new Error('fichier inattendu (ni un export d’OGNova, ni un historique de gains)');
         let n = 0;
         for (const [k, v] of Object.entries(json.keys)) {
             if (!/^(oglBilan|ogGains)[:]/.test(k) || typeof v !== 'string') continue;
@@ -11939,7 +12369,7 @@
     }
     // D3. Touches modifiables (KeyboardActions) : chaque raccourci a un identifiant ; settings().keys[id] remplace la touche par défaut.
     const KEY_DEFS = [
-        ['fleetSave', 'Flotte : fleet save', 'e'], ['galaxySpy', 'Galaxie : espionner le système', 'r'], ['galaxyDiscovery', 'Galaxie : mission de découverte', 'u'], ['backFirst', 'Mouvements : rappeler la première flotte', 'f'], ['backLast', 'Mouvements : rappeler la dernière flotte', 'l'],
+        ['fleetSave', 'Flotte : fleet save', 'e'], ['galaxySpy', 'Galaxie : espionner le système (alliance Guerriers)', 'r'], ['galaxyDiscovery', 'Galaxie : mission de découverte', 'u'], ['backFirst', 'Mouvements : rappeler la première flotte', 'f'], ['backLast', 'Mouvements : rappeler la dernière flotte', 'l'],
         ['harvest', 'Collecte : rapatrier vers les banques / vider la planète (page Flotte)', 'q'], ['anomGt', 'Anomalies : préparer l’envoi des GT de la vague (livraison)', 'g'],
         ['prevPlanet', 'Planète précédente', 'i'], ['nextPlanet', 'Planète suivante', 'o'], ['menuLayout', 'Affichage du menu des planètes', 'v'], ['marks', 'Positions épinglées / marquées', 'm'],
         ['galaxyUp', 'Galaxie suivante', SHORTCUT_FR ? 'z' : 'w'], ['galaxyLeft', 'Système précédent', SHORTCUT_FR ? 'q' : 'a'], ['galaxyDown', 'Galaxie précédente', 's'], ['galaxyRight', 'Système suivant', 'd'], ['galaxyReload', 'Recharger le système', 'f'],
@@ -12003,6 +12433,7 @@
     const OGL3_CSS = `
     .${NS}-keysTable input{width:40px;text-align:center;background:var(--ob-bg0);border:1px solid var(--ob-line);color:var(--ob-text);border-radius:var(--ob-rx);padding:3px;text-transform:uppercase}
     .${NS}-keysTable input.${NS}-keyDup{border-color:#e67e22;color:#e67e22}
+    .${NS}-keysTable{table-layout:fixed;width:100%!important;max-width:100%}.${NS}-keysTable th:nth-child(2),.${NS}-keysTable td:nth-child(2){width:58px;text-align:center}.${NS}-keysTable th:nth-child(3),.${NS}-keysTable td:nth-child(3){width:46px;text-align:center}.${NS}-keysTable td:first-child,.${NS}-keysTable th:first-child{white-space:normal!important;overflow-wrap:anywhere;line-height:1.3}
     .${NS}-keysTable td:first-child{text-align:left}.${NS}-keysBar{margin-top:8px;text-align:right}
     .${NS}-jg{display:flex;gap:6px;align-items:center;margin:4px 0 8px;font:11px var(--ob-font);color:var(--ob-dim)}
     .${NS}-jg button{background:var(--bi-panel2,var(--ob-bg1));border:1px solid var(--bi-border,var(--ob-bg2));border-radius:var(--ob-rs);color:var(--ob-text);padding:0 10px;line-height:22px;cursor:pointer;font:11px var(--ob-font)}
@@ -12164,6 +12595,24 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.41', '22/12/2026', [
+            ['new', 'Synchronisation PC ⇄ téléphone par les notes du jeu : gains de la semaine, réglages, todolists, groupes, limiteurs et save flotte. Elle part après chaque modification et chaque appareil vérifie à l’ouverture d’une page si l’autre a envoyé du nouveau.'],
+            ['new', 'Annonce de mise à jour : une pastille sur l’enveloppe des messages et sur l’onglet OGNova indique le nombre de versions de retard ; les nouveautés et le bouton « Mettre à jour » sont dans l’onglet OGNova.'],
+            ['new', 'Galaxie : rappel « déjà espionné » (pastille jaune avec les minutes écoulées sur la planète ou la lune), pendant une durée réglable dans Réglages › Galaxie.'],
+            ['new', 'Tableau d’espionnage : butin affiché au choix en MSU ou en ressources additionnées (Réglages › Messages) ; un clic sur une règle permet de la modifier, valeurs avec séparateur de milliers.'],
+            ['new', 'Sauvegarde › Importer accepte aussi le fichier d’export d’un autre script de suivi : les gains des jours d’avant ton installation sont repris.'],
+            ['new', 'Téléphone : toucher une case de valeur ouvre une saisie en grand au bas de l’écran, avec Valider et Annuler.'],
+            ['imp', 'Classement : les points gagnés ou perdus sont comptés depuis minuit. La petite fiche du joueur s’ouvre au survol ou à l’appui sur son pseudo, en galaxie comme au classement.'],
+            ['imp', 'Raccourcis : seuls ceux utiles à la page sont présents ; R (espionnage du système) n’apparaît que si le jeu propose ce bouton (alliance de classe Guerriers).'],
+            ['imp', 'Collecte : mission par défaut respectée si c’est Transporter ou Stationner, sinon Transporter ; les lunes sont désignées par leur propre nom.'],
+            ['imp', 'Page Flotte : heures d’arrivée et de retour dans deux couleurs ; en Stationner, la ligne Retour est grisée. Sur téléphone, la vitesse touchée au doigt s’applique tout de suite et sur le bon palier.'],
+            ['imp', 'Galaxie : une position marquée colore toute sa ligne ; le clic sur le butin d’un inactif ouvre la page Flotte avec le vaisseau par défaut déjà sélectionné.'],
+            ['imp', 'Affichage : tableau d’espionnage (largeur, boutons toujours visibles, icônes planète et lune, mise en valeur), icônes de la fiche joueur et de MMORPG-stat, pastilles de marquage, fenêtre des touches, champs de saisie lisibles, volets du téléphone qui ne recouvrent plus les planètes, gains ouverts sur le jour en cours, clé PTRE plus simple à coller.'],
+            ['fix', 'Todolist : l’envoi vise bien le corps de la todolist, même sur une nouvelle colonie ; les transports déjà en vol sont déduits du reste à envoyer et la couleur passe à « envoyé ».'],
+            ['fix', 'Limiteur de ressources : il n’empêche plus de décoller, la réserve fournit juste le carburant du vol.'],
+            ['fix', 'Page Flotte : la touche Entrée fonctionne quand les vaisseaux ont été préremplis ; la touche A et les fractions 2 à 9 sans destination ne bloquent plus la soute.'],
+            ['fix', 'Règles du tableau d’espionnage : supprimer une règle ne supprime plus celles du dessous.'],
+        ]],
         ['Bêta 1.2.4', '22/12/2026', [['imp', 'Classement : avec une clé PTRE, les points gagnés ou perdus du classement général sont comptés depuis le dernier relevé PTRE de l’univers ; sans clé, depuis ton dernier relevé d’avant aujourd’hui.'], ['imp', 'Classement : un clic sur le pseudo ouvre la fiche du joueur et emmène en galaxie sur sa planète mère.'], ['fix', 'Téléphone : la barre de raccourcis reste devant les volets Chronologie, Épinglé et la fiche joueur.'], ['fix', 'Téléphone : en zoomant, les boutons de raccourcis gardent leur taille à l’écran au lieu de grossir et de masquer le jeu.'], ['fix', 'Téléphone : une marge en bas de page permet de faire défiler la vitesse et « Envoyer la flotte » au-dessus de la barre de raccourcis.'], ['fix', 'Flotte, téléphone : le pourcentage de vitesse touché est bien retenu, la barre ne revient plus à une autre valeur.']]],
         ['Bêta 1.2.3', '21/12/2026', [
             ['fix', 'Flotte : une collecte laissée en cours ne remplit plus le formulaire quand on arrive avec une cible (bouton Attaquer d’un rapport, lien de galaxie). Une collecte non terminée s’arrête dès que l’on repasse par la vue d’ensemble ou que l’on rafraîchit la page, et d’elle-même au bout d’une heure.'],
@@ -12189,7 +12638,7 @@
         return `<div id="${NS}-msgNews">
             <div class="${NS}-newsHead"><img src="${NEWS_LOGO}" alt=""><div><b>OGNova bêta ${esc(VERSION)}</b><span>Journal des versions · le script affiche, calcule et prépare ; vous cliquez.</span></div>
                 <span class="${NS}-newsBtns"><a href="#" data-news-settings>Réglages</a><a href="#" data-news-bug>Signaler</a></span></div>
-            ${blocks}</div>`;
+            ${updCardHtml()}${blocks}</div>`;
     }
     function newsShow() {
         const mc = document.querySelector('.messageContent'); if (!mc) return;
@@ -12215,6 +12664,7 @@
             const tab = document.createElement('div'); tab.className = `singleTab ${NS}-msgTab`; tab.title = 'OGNova : journal des versions';
             tab.innerHTML = `<div class="tabImage ${NS}-msgTabImg"><img src="${NEWS_LOGO}" alt=""></div><div class="tabLabel">OGNova</div>${newsUnseen() ? `<div class="${NS}-newsDot"></div>` : ''}`;
             bar.appendChild(tab);
+            safe('annonce', updRender);
         };
         paint();
         onDomChange('onglet OGNova', () => paint());

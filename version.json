@@ -1,0 +1,20 @@
+{
+  "version": "1.2.41",
+  "versions": [
+    "1.2.0",
+    "1.2.1",
+    "1.2.2",
+    "1.2.3",
+    "1.2.4",
+    "1.2.41"
+  ],
+  "notes": [
+    "Synchronisation PC ⇄ téléphone automatique, à chaque modification",
+    "Annonce des mises à jour dans les messages du jeu",
+    "Galaxie : rappel « déjà espionné » avec durée réglable",
+    "Tableau d’espionnage : butin en MSU ou en ressources, règles modifiables",
+    "Classement : points gagnés ou perdus depuis minuit",
+    "Todolist, limiteur, touche Entrée : correctifs",
+    "Nombreuses améliorations d’affichage, PC et téléphone"
+  ]
+}
