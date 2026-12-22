@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.3
+// @version      1.2.4
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1717,7 +1717,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.3';
+    const VERSION = '1.2.4';
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -4119,6 +4119,8 @@
     .${NS}-empty{padding:12px;color:var(--ob-muted);background:var(--ob-bg1);border:1px dashed var(--ob-line2);border-radius:var(--ob-rs);font-size:11px;line-height:1.5}
     /* Tactile : cibles plus grandes, pas de zoom automatique sur les champs (iOS zoome sous 16 px). */
     @media (hover: none){
+    /* 1.2.5 (DeftFr) : sur téléphone, la barre de raccourcis passe devant les volets latéraux (Chronologie, Épinglé, fiche joueur). */
+    body:has(.${NS}-sideMode) #${NS}-keys,body:has(.${NS}-sideMode) #${NS}-keyToast{z-index:100002}
       .${NS}-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(5,9,14,.45)}
       /* Téléphone : la page du jeu n'a pas de balise viewport, le navigateur la dessine donc sur 980 px puis dézoome pour montrer ce qui
          déborde (menu, offre) : les éléments fixes et le fond ne suivent pas (volets loin de la page, bandes noires). fitViewport() pose une
@@ -6665,8 +6667,13 @@
         const vv = window.visualViewport; if (!TOUCH || !vv) return;
         const place = () => {
             const onScreen = (window.screen?.width || vv.width) / vv.width; // taille à l'écran d'un pixel de la page
-            const f = Math.max(1, 1.1 / onScreen);
+            // 1.2.6 (retour Ponycorn) : plus de plancher à 1 ; en zoomant la page, les boutons gardent la même taille à l'écran
+            // au lieu de grossir avec elle et de masquer le jeu.
+            const f = Math.max(0.15, 1.1 / onScreen);
             const keysH = document.getElementById(`${NS}-keys`)?.offsetHeight || 0;
+            // Marge en bas de page de la hauteur de la barre : on peut toujours faire défiler le bas du jeu (vitesse, « Envoyer la flotte ») au-dessus d'elle.
+            const pad = keysH ? Math.round((keysH + 44) * f) : 0;
+            if (pad > (place.pad || 0) + 8) { /* ne fait que grandir : la hauteur de page ne bouge pas pendant un zoom */ place.pad = pad; document.body.style.setProperty('padding-bottom', `${pad}px`, 'important'); }
             document.documentElement.style.setProperty('--ob-vvh', `${Math.round(Math.min(vv.height, window.innerHeight || vv.height))}px`);
             for (const [sel, anchor, full] of PIN_RULES) for (const el of document.querySelectorAll(sel)) {
                 const set = (k, v) => el.style.setProperty(k, v, 'important');
@@ -9401,6 +9408,8 @@
             hist[type] ||= {};
             const hsD = new Date(now), hsToday = `${hsD.getFullYear()}-${hsD.getMonth() + 1}-${hsD.getDate()}`;
             let changedPlayers = false, changedHist = false;
+            // 1.2.4 (DeftFr) : avec une clé PTRE, la référence du classement général est le dernier relevé PTRE de l'univers (comme OGL).
+            const ptreRk = type === 0 && ptreKey() ? pmLoad(HS_HIST_KEY + ':ptre', null) : null;
             // Présentation du jeu (DeftFr 20 déc., comme OGL) : lignes d'origine, variation sous le score ; sinon les cartes OGNova.
             const gameLook = settings().hsGameLook !== false;
             document.querySelector('#ranks')?.classList.toggle(`${NS}-hsGame`, gameLook);
@@ -9436,12 +9445,15 @@
                 // Points gagnés DANS LA JOURNÉE (DeftFr) : la référence est le dernier relevé d'avant aujourd'hui, figée jusqu'à minuit ;
                 // elle ne bouge plus à chaque passage sur le classement.
                 const ref = old ? (old.day === hsToday ? old.ref : old.score) : null, refTime = old ? (old.day === hsToday ? old.refTime : old.time) : null;
-                const delta = ref != null ? score - ref : null;
+                const pRef = ptreRk?.scores?.[uid];
+                const useP = pRef != null, dRef = useP ? pRef : ref, dTime = useP ? ptreRk.ts : refTime;
+                const dTip = useP ? `depuis le relevé PTRE ${ago(dTime)}` : `aujourd’hui · référence : relevé ${ago(dTime)}`;
+                const delta = dRef != null ? score - dRef : null;
                 const tag = document.createElement('span');
                 tag.className = `${NS}-hs`;
                 const sepDots = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-                if (delta != null && delta !== 0) { tag.innerHTML = `<em class="${delta > 0 ? NS + '-hsUp' : NS + '-hsDown'}" title="aujourd’hui · référence : relevé ${ago(refTime)}">${delta > 0 ? '+' : '−'}${gameLook ? sepDots(Math.abs(delta)) : fmtUnit(Math.abs(delta))}</em>`; }
-                else if (gameLook && delta === 0) tag.innerHTML = `<em class="${NS}-hsZero" title="aujourd’hui · référence : relevé ${ago(refTime)}">0</em>`;
+                if (delta != null && delta !== 0) { tag.innerHTML = `<em class="${delta > 0 ? NS + '-hsUp' : NS + '-hsDown'}" title="${dTip}">${delta > 0 ? '+' : '−'}${gameLook ? sepDots(Math.abs(delta)) : fmtUnit(Math.abs(delta))}</em>`; }
+                else if (gameLook && delta === 0) tag.innerHTML = `<em class="${NS}-hsZero" title="${dTip}">0</em>`;
                 tag.insertAdjacentHTML('beforeend', `<a href="#" data-hs-player="${uid}" title="Fiche joueur">▤</a><a href="#" data-hs-home="${uid}" title="Planète mère en galaxie">⌖</a>${uid !== Number(playerId) ? pinFlagButton(uid) : ''}`);
                 scoreEl.appendChild(tag);
                 if (!old || old.score !== score || old.rank !== rank || old.day !== hsToday) { hist[type][uid] = { score, rank, time: now, day: hsToday, ...(ref != null ? { ref, refTime } : {}) }; changedHist = true; }
@@ -9463,6 +9475,15 @@
         };
         setTimeout(run, 400);
         refreshApiStatus(false).then(changed => { if (changed) { document.querySelectorAll(`#ranks .${NS}-hs, #ranks .${NS}-hsStatus`).forEach(e => e.remove()); run(); } }).catch(e => logError('classement:api', e));
+        // Relevé PTRE : au plus une demande toutes les 6 h, à l'ouverture du classement (aucune demande en arrière-plan).
+        if (ptreKey() && Date.now() - num(pmLoad(HS_HIST_KEY + ':ptre', null)?.time) > 6 * 3600e3) {
+            ptreRequest('api_get_ranks.php', { timestamp: -1 }).then(d => {
+                if (d?.code != 1 || !Array.isArray(d.ranks_array) || !d.ranks_array.length) return;
+                const scores = {}; d.ranks_array.forEach(r => { const sc = Number(r.total_score); if (r.player_id && isFinite(sc)) scores[r.player_id] = sc; });
+                pmSave(HS_HIST_KEY + ':ptre', { time: Date.now(), ts: num(d.ranks_array[0].timestamp) * 1000, scores });
+                document.querySelectorAll(`#ranks .${NS}-hs`).forEach(e => e.remove()); run();
+            }).catch(e => logError('classement:ptre', e));
+        }
         new MutationObserver(() => { clearTimeout(run.t); run.t = setTimeout(run, 300); }).observe(document.querySelector('#stat_list_content, #highscoreContent, #content') || document.body, { childList: true, subtree: true });
         document.addEventListener('click', e => { const a = e.target.closest?.('[data-hs-player]'); if (!a) return; e.preventDefault(); openPlayerCard(Number(a.dataset.hsPlayer)); });
         // 1.0.107 (DeftFr) : clic sur le pseudo → fiche sur le côté (sauf sa propre ligne) ; ⌖ → galaxie sur la planète mère
@@ -9471,14 +9492,14 @@
             const nm = e.target.closest?.('#ranks td.name .playername'); if (!nm || e.shiftKey || e.ctrlKey || e.metaKey) return;
             const tr = nm.closest('tr'); const uid = num((tr?.id || '').replace(/\D/g, '')) || num(tr?.querySelector('[data-playerid]')?.dataset?.playerid);
             if (!uid || uid === Number(playerId)) return;
-            e.preventDefault(); e.stopPropagation(); openPlayerCard(uid);
+            e.preventDefault(); e.stopPropagation(); openPlayerCard(uid); goHome(uid);
         }, true);
-        document.addEventListener('click', e => {
-            const a = e.target.closest?.('[data-hs-home]'); if (!a) return;
-            e.preventDefault(); const uid = Number(a.dataset.hsHome);
+        // 1.2.4 (DeftFr) : le clic sur le pseudo ouvre la fiche ET emmène en galaxie sur la planète mère (la fiche reste ouverte d'une page à l'autre).
+        const goHome = uid => {
             const go = c => { const [g, sy, po] = String(c || '').split(':'); if (!g || !sy) { shortcutToast('Planète mère inconnue'); return; } location.href = `/game/index.php?page=ingame&component=galaxy&galaxy=${num(g)}&system=${num(sy)}&position=${num(po) || ''}`; };
             fetchPlayerApi(uid).then(p => go(p.api?.planets?.[0]?.coords || Object.keys(p.planets || {}).sort()[0])).catch(() => go(Object.keys(playersDb()[uid]?.planets || {}).sort()[0]));
-        });
+        };
+        document.addEventListener('click', e => { const a = e.target.closest?.('[data-hs-home]'); if (!a) return; e.preventDefault(); goHome(Number(a.dataset.hsHome)); });
     }
     const PAGES_CSS = `
     .${NS}-mv{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:5px 10px 5px 12px;margin:-2px 0 8px;border:1px solid var(--ob-line);border-top:0;border-radius:0 0 var(--ob-rs) var(--ob-rs);background:var(--ob-bg0);box-shadow:inset 3px 0 0 var(--mc,var(--ob-accent));font:12px var(--ob-font);color:var(--ob-text2);clear:both}
@@ -11294,6 +11315,13 @@
         const speedNum = v => { const n = parseFloat(v); return n > 0 ? n : 10; };
         f.speedPercent = speedNum(f.speedPercent);
         f.realSpeedPercent = speedNum(f.realSpeedPercent ?? f.speedPercent);
+        // 1.2.7 (Ponycorn, DeftFr : au toucher, choisir un pourcentage ramenait la vitesse ailleurs) : comme OGL, le palier touché ou
+        // cliqué (data-step) est enregistré dans speedPercent ET realSpeedPercent, puis réaffiché, après le traitement du jeu.
+        bar.addEventListener('click', e => {
+            const v = parseFloat(e.target.closest?.('[data-step]')?.getAttribute('data-step')); if (!(v > 0)) return;
+            const apply = () => { const g = fd(); if (!g) return; g.speedPercent = v; g.realSpeedPercent = v; try { g.setFleetPercent?.(v); } catch { /* rien */ } try { Object.values(bar)[0]?.percentageBarInstance?.setValue(v); } catch { /* rien */ } try { g.refresh?.(); } catch { /* rien */ } };
+            apply(); setTimeout(apply, 60);
+        });
         // DeftFr (19 déc. : « j'ai deux barres de vitesse ») : plus de rangée de boutons sous la barre du jeu, qui suffit ;
         // seule l'initialisation de realSpeedPercent ci-dessus est conservée.
     }
@@ -12136,6 +12164,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.4', '22/12/2026', [['imp', 'Classement : avec une clé PTRE, les points gagnés ou perdus du classement général sont comptés depuis le dernier relevé PTRE de l’univers ; sans clé, depuis ton dernier relevé d’avant aujourd’hui.'], ['imp', 'Classement : un clic sur le pseudo ouvre la fiche du joueur et emmène en galaxie sur sa planète mère.'], ['fix', 'Téléphone : la barre de raccourcis reste devant les volets Chronologie, Épinglé et la fiche joueur.'], ['fix', 'Téléphone : en zoomant, les boutons de raccourcis gardent leur taille à l’écran au lieu de grossir et de masquer le jeu.'], ['fix', 'Téléphone : une marge en bas de page permet de faire défiler la vitesse et « Envoyer la flotte » au-dessus de la barre de raccourcis.'], ['fix', 'Flotte, téléphone : le pourcentage de vitesse touché est bien retenu, la barre ne revient plus à une autre valeur.']]],
         ['Bêta 1.2.3', '21/12/2026', [
             ['fix', 'Flotte : une collecte laissée en cours ne remplit plus le formulaire quand on arrive avec une cible (bouton Attaquer d’un rapport, lien de galaxie). Une collecte non terminée s’arrête dès que l’on repasse par la vue d’ensemble ou que l’on rafraîchit la page, et d’elle-même au bout d’une heure.'],
         ]],
