@@ -1,17 +1,22 @@
 {
-  "version": "1.2.43",
-  "versions": [
-    "1.2.0",
-    "1.2.1",
-    "1.2.2",
-    "1.2.3",
-    "1.2.4",
-    "1.2.41",
-    "1.2.43"
-  ],
-  "notes": [
-    "Correctif : avec une Collecte en cours, une expédition garde bien sa mission",
-    "Collecte : bouton pause, reprise avec « Reprendre » ou la touche Q",
-    "Page Flotte : sans destination, la lune ou la planète de la même position est proposée"
-  ]
+ "version": "1.2.80",
+ "versions": [
+  "1.2.0",
+  "1.2.1",
+  "1.2.2",
+  "1.2.3",
+  "1.2.4",
+  "1.2.41",
+  "1.2.43",
+  "1.2.80"
+ ],
+ "notes": [
+  "Ghost à l'heure sur la page d'envoi, avec trois choix proches de l'heure demandée",
+  "Collecte : pause automatique et reprise avec Q pendant une heure",
+  "Heure de fin de toute la file de construction ou de recherche",
+  "Prochaine évolution : écarter une évolution avec ✕",
+  "Todolist : niveaux inférieurs cochés d'office, quantités au-dessus du maximum",
+  "Bouton Discord dans le menu de gauche",
+  "Nombreux correctifs d'affichage et de téléphone"
+ ]
 }
