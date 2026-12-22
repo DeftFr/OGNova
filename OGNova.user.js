@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.80
+// @version      1.2.82
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -1788,7 +1788,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.80';
+    const VERSION = '1.2.82';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     // Deux copies installées (ancien script « OGLight - Bilan » et script fusionné) : la plus récente seule tourne.
@@ -6852,7 +6852,7 @@
             list.push({ step: 'fleet1', key: kb('expeSC', 's'), icon: '✦', color: '#4d79af', label: 'Expédition au petit transporteur', run: expeKey(202) },
                 { step: 'fleet1', key: kb('expeLC', 'l'), icon: '✦', color: '#4d79af', label: 'Expédition au grand transporteur', run: expeKey(203) },
                 { step: 'fleet1', key: kb('expePF', 'f'), icon: '✦', color: '#4d79af', label: 'Expédition à l’éclaireur', run: expeKey(219) });
-            list.push({ step: 'fleet1', key: kb('fleetRepeat', 'p'), icon: '↻', label: 'Répéter la dernière flotte', run: () => repeatFleet() });
+            list.push({ key: kb('fleetRepeat', 'p'), icon: '↻', label: 'Répéter la dernière flotte (étape d’envoi : destination, mission, vitesse et ressources)', run: () => { const f = fd(); if (!pmLoad(LAST_FLEET_KEY, null)?.ships?.length) { shortcutToast('Aucune flotte mémorisée : envoie d’abord une flotte'); return false; } return f?.currentPage === 'fleet2' ? repeatFleetStep2() : repeatFleet(); } });
             list.push({ key: kb('fleetAll', 'a'), icon: '»', color: '#ffab43', label: 'Tout sélectionner (vaisseaux, puis ressources)', run: () => {
                 if (!ready()) return false;
                 const f = fd();
@@ -7385,7 +7385,8 @@
         const next = { time: Date.now(), topScore: Math.round(Number(get('topScore'))) || 0, // notation scientifique possible (1.4E+16) : jamais parseInt
              probeCargo: parseInt(get('probeCargo')) || 0, speed: parseInt(get('speed')) || 0, galaxies: parseInt(get('galaxies')) || 0, systems: parseInt(get('systems')) || 0,
              debrisFactor: Number(get('debrisFactor')) || 0.3, debrisFactorDef: Number(get('debrisFactorDef')) || 0, deuteriumInDebris: get('deuteriumInDebris') === '1',
-             ignoreEmpty: get('fleetIgnoreEmptySystems') === '1', ignoreInactive: get('fleetIgnoreInactiveSystems') === '1' };
+             ignoreEmpty: get('fleetIgnoreEmptySystems') === '1', ignoreInactive: get('fleetIgnoreInactiveSystems') === '1',
+             donutG: get('donutGalaxy') !== '0', donutS: get('donutSystem') !== '0' };
         pmSave(SERVER_KEY, next);
         return next;
     }
@@ -7440,12 +7441,65 @@
         const bad = ['cargoMetal', 'cargoCrystal', 'cargoDeuterium', 'cargoFood'].some(k => k in f && !Number.isFinite(f[k]));
         if (bad) { cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ } }
     }, true);
+    // 1.2.82 (DeftFr : 3 ou 4 flottes de Collecte parties à vide) : l'ancienne version chargeait une seule fois, parfois avant la réponse
+    // du jeu sur la cible (mission et carburant inconnus → soute à 0), et rien n'empêchait d'envoyer entre-temps. Maintenant on attend
+    // cette réponse, on vérifie que la soute est remplie, et Entrée / « Envoyer » sont retenus pendant ce court instant (6 s au plus).
+    const cargoSum = f => ['cargoMetal', 'cargoCrystal', 'cargoDeuterium', 'cargoFood'].reduce((t, k) => t + (Number.isFinite(f[k]) ? num(f[k]) : 0), 0);
+    let loadJob = null, targetAsks = 0, targetAnswers = 0;
+    // 0 : pas encore possible ; 1 : fait mais soute vide (rien à prendre, ou trop tôt) ; 2 : soute remplie ou rien à charger.
+    function loadAllNow(f) {
+        let conso = NaN; try { conso = Number(f.getConsumption?.()); } catch { conso = NaN; }
+        if (f.currentPage !== 'fleet2' || f.fetchTargetPlayerDataTimeout || targetAsks > 0 || !num(f.mission) || !Number.isFinite(conso)) return 0;
+        // Arrivé de l'étape 1 : la réponse du jeu sur la cible n'est pas encore là (1 s au plus).
+        if (loadJob?.from1 && targetAnswers === loadJob.answers && Date.now() - (loadJob.seen || Date.now()) < 1000) return 0;
+        try { f.selectMaxAll?.(); } catch { /* API du jeu */ } cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ }
+        return cargoSum(f) > 0 || resourcesOnPlanet() <= 0 || num(f.getFreeCargoSpace?.()) <= 0 ? 2 : 1;
+    }
+    // Vrai quand le chargement en attente est terminé ; une soute restée vide pendant 0,5 s est acceptée (il n'y a que le carburant).
+    function loadStep(f, job) {
+        const k = loadAllNow(f); if (k === 1) job.empty ||= Date.now();
+        if (!(k === 2 || (k === 1 && Date.now() - job.empty > 500))) return false;
+        clearInterval(job.t); if (loadJob === job) loadJob = null; return true;
+    }
     function selectMaxAllSafe() {
-        const f = fd(); if (!f) return;
-        const go = () => { try { f.selectMaxAll?.(); } catch { /* API du jeu */ } cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ } };
-        if (f.currentPage === 'fleet2') { go(); return; }
-        clearInterval(selectMaxAllSafe.t); let n = 0;
-        selectMaxAllSafe.t = setInterval(() => { const g = fd(); if (!g || ++n > 400) { clearInterval(selectMaxAllSafe.t); return; } if (g.currentPage === 'fleet2' && !g.fetchTargetPlayerDataTimeout) { clearInterval(selectMaxAllSafe.t); go(); } }, 250);
+        if (!fd()) return;
+        installLoadGuard();
+        if (loadJob) clearInterval(loadJob.t);
+        const job = loadJob = { start: Date.now(), seen: 0, empty: 0, held: false, t: 0, answers: targetAnswers, from1: fd().currentPage !== 'fleet2' };
+        const tick = () => {
+            const f = fd(); if (loadJob !== job || !f || Date.now() - job.start > 100e3) { clearInterval(job.t); if (loadJob === job) loadJob = null; return; }
+            if (f.currentPage !== 'fleet2') { job.seen = 0; job.answers = targetAnswers; return; }
+            job.seen ||= Date.now();
+            if (loadStep(f, job) && job.held) shortcutToast('Ressources chargées : tu peux envoyer');
+        };
+        job.t = setInterval(tick, 60); tick();
+    }
+    // Rend vrai s'il faut retenir l'envoi demandé par le joueur. N'envoie jamais rien.
+    function loadHolds() {
+        const f = fd(); if (!f || f.currentPage !== 'fleet2') return false;
+        if (loadJob) {
+            if (loadStep(f, loadJob)) return false;
+            if (Date.now() - (loadJob.seen || Date.now()) > 6000) { clearInterval(loadJob.t); loadJob = null; shortcutToast('Ressources non chargées : vérifie la soute avant d’envoyer'); return true; }
+            loadJob.held = true; shortcutToast('Chargement des ressources…'); return true;
+        }
+        // Collecte : une soute vidée après coup (réponse tardive du jeu) est rechargée au lieu de partir à vide.
+        const h = harvestState();
+        if (h && !h.paused && todoForceKey && todoForceKey === tgtKey() && cargoSum(f) <= 0 && resourcesOnPlanet() > 0) { if (loadAllNow(f) && cargoSum(f) > 0) { shortcutToast('Soute vide : ressources rechargées, envoie à nouveau'); return true; } }
+        return false;
+    }
+    function installLoadGuard() {
+        if (installLoadGuard.done) return; installLoadGuard.done = true;
+        const isAsk = o => /checkTarget/i.test(String(o?.url || ''));
+        try { window.$?.(document).on('ajaxSend', (e, x, o) => { if (isAsk(o)) targetAsks++; }).on('ajaxComplete', (e, x, o) => { if (isAsk(o)) setTimeout(() => { targetAsks = Math.max(0, targetAsks - 1); targetAnswers++; }, 80); }); } catch { /* sans jQuery */ } // 80 ms : la mission est remise 50 ms après la réponse
+        const stop = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+        for (const type of ['keydown', 'keypress']) window.addEventListener(type, e => {
+            if ((e.key !== 'Enter' && e.keyCode !== 13) || e.target?.closest?.('[data-ghost-box], .ui-dialog') || !document.querySelector('#fleetdispatchcomponent')) return;
+            if (type === 'keydown' && !e.target?.closest?.('#fleetdispatchcomponent') && e.target !== document.body) return;
+            if (loadHolds()) stop(e);
+        }, true);
+        window.addEventListener('click', e => { if (e.target?.closest?.('#sendFleet') && loadHolds()) stop(e); }, true);
+        // Le joueur règle la soute lui-même : on ne la remplit plus à sa place.
+        window.addEventListener('input', e => { if (e.isTrusted && loadJob && e.target?.closest?.('#fleet2 #resources')) { clearInterval(loadJob.t); loadJob = null; } }, true);
     }
     const FRET_SHIPS = () => serverData().probeCargo ? [202, 203, 209, 210, 219] : [202, 203, 209, 219];
     const EXPE_BIG = [218, 213, 211, 215, 207, 206, 205, 204];
@@ -9349,8 +9403,18 @@
             return { coords, name, mname, pid, mid, pimg: r.querySelector('.planetPic')?.getAttribute('src') || '', mimg: r.querySelector('.icon-moon')?.getAttribute('src') || '' };
         }).filter(r => r.coords && r.pid);
     }
-    // Distance OGame (sans galaxies circulaires) et banque la plus proche d'une position.
-    const hvDist = (a, b) => a.g !== b.g ? 20000 * Math.abs(a.g - b.g) : a.s !== b.s ? 2700 + 95 * Math.abs(a.s - b.s) : a.p !== b.p ? 1000 + 5 * Math.abs(a.p - b.p) : 5;
+    // Distance réelle du jeu : galaxies et systèmes en anneau, systèmes vides ou inactifs non comptés (carte publique, voir refreshSkipMap).
+    // DeftFr 22 déc. : sans cela 2:417 partait vers 1:458 (21 min 49) au lieu de la banque 2:151 de sa propre galaxie.
+    function hvDist(a, b) {
+        const sv = serverData();
+        if (a.g !== b.g) { const d = Math.abs(a.g - b.g), G = sv.galaxies || 9; return 20000 * (sv.donutG === false ? d : Math.min(d, G - d)); }
+        if (a.s === b.s) return a.p !== b.p ? 1000 + 5 * Math.abs(a.p - b.p) : 5;
+        const S = sv.systems || 499, map = pmLoad(SKIP_KEY, {}), row = map.g?.[a.g] || '';
+        const raw = Math.abs(a.s - b.s), round = sv.donutS !== false && S - raw < raw; const d = round ? S - raw : raw;
+        const from = round ? Math.max(a.s, b.s) : Math.min(a.s, b.s); let skip = 0;
+        for (let k = 1; k < d; k++) { const c = row[(from - 1 + k) % S]; if ((c === 'e' && map.e) || (c === 'i' && map.i)) skip++; }
+        return 2700 + 95 * (d - skip);
+    }
     const hvNearest = (coords, targets) => { const [g, s, p] = coords.split(':').map(Number); return targets.slice().sort((x, y) => hvDist({ g, s, p }, x) - hvDist({ g, s, p }, y))[0]; };
     const hvTarget = (id, type, coords, name) => { const [g, s, p] = coords.split(':').map(Number); return { id: Number(id), type: Number(type), g, s, p, name }; };
     // Lance la collecte : chaque corps (hors banques, au-dessus du seuil) → sa banque la plus proche, page Flotte préremplie corps après corps.
@@ -9568,13 +9632,16 @@
             return;
         }
         if (!fdReady()) { whenFdReady(() => harvestPrefill(panel)); return; }
+        // Carte des systèmes ignorés jamais lue : on l'attend 2,5 s au plus, une seule fois, pour choisir la bonne banque.
+        if (!pmLoad(SKIP_KEY, {}).g && !harvestPrefill.asked) { harvestPrefill.asked = true; Promise.race([refreshSkipMap(), new Promise(r => setTimeout(r, 2500))]).catch(e => logError('collecte : systèmes ignorés', e)).then(() => harvestPrefill(panel)); return; }
         const f = fd();
         f.resetShips?.();
         const n = shipsForResources(h.ship);
         // Rien à emporter ou aucun vaisseau : on passe au corps suivant sans s'arrêter (la page suivante s'ouvre).
         if ((n <= 0 || shipsOnPlanet(h.ship) <= 0) && h.idx < h.queue.length - 1) { shortcutToast(`Collecte : ${n <= 0 ? 'rien à emporter' : 'aucun ' + (SHIP_NAMES[h.ship] || 'vaisseau')} ici, corps suivant`); setTimeout(() => harvestNext(true), 600); return; }
         if (n > 0 && shipsOnPlanet(h.ship) > 0) f.selectShip(h.ship, Math.min(n, shipsOnPlanet(h.ship)));
-        const to = h.tos?.[h.idx] || h.to;
+        const here = f.currentPlanet?.galaxy ? `${f.currentPlanet.galaxy}:${f.currentPlanet.system}:${f.currentPlanet.position}` : '';
+        const to = (here && h.targets?.length ? hvNearest(here, h.targets) : null) || h.tos?.[h.idx] || h.to;
         setTarget({ galaxy: to.g, system: to.s, position: to.p, type: to.type, name: to.name });
         // 1.2.39 (haribo) : la Collecte prend la mission par défaut des Réglages si c'est Transporter ou Stationner, sinon Transporter.
         const hvMission = num(settings().defaultMission) === 4 ? 4 : 3;
@@ -11950,6 +12017,44 @@
         f.refresh?.(); f.focusSubmitFleet1?.();
         return true;
     }
+    // DeftFr (22 déc.) : la touche P sert aussi à l'étape d'envoi. Les vaisseaux choisis restent ; destination, mission, vitesse et
+    // ressources de la dernière flotte sont reprises une fois que le jeu a relu la cible (sa réponse remet la mission à zéro).
+    function repeatFleetStep2() {
+        const f = fd(); const last = pmLoad(LAST_FLEET_KEY, null);
+        if (!fdReady() || !last?.target) return false;
+        const t = { galaxy: num(last.target.galaxy), system: num(last.target.system), position: num(last.target.position), type: num(last.target.type) || 1 };
+        if (!t.galaxy || !t.system || !t.position) return false;
+        const same = () => { const g = f.targetPlanet || {}; return f.currentPage === 'fleet2' && num(g.galaxy) === t.galaxy && num(g.system) === t.system && num(g.position) === t.position && (num(g.type) || 1) === t.type; };
+        const $ = window.jQuery; const ev = `ajaxComplete.${NS}Repeat`; let done = false;
+        const apply = () => {
+            if (done) return; done = true; try { $?.(document).off(ev); } catch { /* rien */ }
+            if (!same()) return; // le joueur a changé de cible entre-temps
+            const av = (() => { try { return (f.getAvailableMissions?.() || []).map(Number); } catch { return []; } })();
+            const okMission = last.mission && (!av.length || av.includes(num(last.mission)));
+            if (okMission) f.selectMission?.(last.mission);
+            if (okMission && last.mission === 15 && last.expeTime) { const inp = document.querySelector('#fleet2 #expeditiontime'); if (inp) inp.value = last.expeTime; f.expeditionTime = last.expeTime; f.updateExpeditionTime?.(); }
+            applySpeed(parseFloat(last.speed) > 0 ? parseFloat(last.speed) : 10);
+            if (loadJob) { clearInterval(loadJob.t); loadJob = null; }
+            // Ressources : jamais plus que le stock présent (carburant déduit) ni que la place en soute.
+            f.resetCargo?.();
+            let conso = NaN; try { conso = Number(f.getConsumption?.()); } catch { conso = NaN; }
+            if (Number.isFinite(conso)) {
+                const inputs = document.querySelectorAll('#fleet2 #resources .res_wrap input');
+                [['cargoMetal', 'metalOnPlanet'], ['cargoCrystal', 'crystalOnPlanet'], ['cargoDeuterium', 'deuteriumOnPlanet'], ['cargoFood', 'foodOnPlanet']].forEach(([cargo, on], i) => {
+                    const free = Math.max(0, num(f.getFreeCargoSpace?.()));
+                    f[cargo] = Math.max(0, Math.floor(Math.min(num(last.cargo?.[i]), num(f[on]) - (i === 2 ? conso : 0), free)));
+                    if (inputs[i]) inputs[i].value = f[cargo];
+                });
+            }
+            cargoSanitize(f); try { f.refresh?.(); } catch { /* API du jeu */ }
+            shortcutToast(okMission || !last.mission ? `Dernière flotte reprise : ${t.galaxy}:${t.system}:${t.position}, vérifie puis envoie` : 'Destination reprise, mais le jeu refuse la même mission : choisis-en une autre');
+        };
+        setTarget({ ...t, name: last.target.name });
+        try { $?.(document).off(ev).on(ev, (e, x, o) => { if (/checkTarget/i.test(String(o?.url || ''))) setTimeout(() => { if (fdReady()) apply(); }, 150); }); } catch { /* sans jQuery */ }
+        try { f.fetchTargetPlayerData?.(); } catch { /* API du jeu */ }
+        setTimeout(apply, 4000); // pas de réponse vue : on applique quand même
+        return true;
+    }
     // C3. Mission par défaut (option defaultMission) : appliquée quand le jeu a lu la cible et qu'aucune mission n'est choisie.
     const DEFAULT_MISSIONS = [[0, 'aucune'], [3, 'Transporter'], [4, 'Stationner'], [8, 'Recycler'], [1, 'Attaquer'], [6, 'Espionner'], [15, 'Expédition']];
     function applyDefaultMission() {
@@ -12889,6 +12994,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.82', '22/12/2026', [['imp', 'Page Flotte : le raccourci P (répéter la dernière flotte) est aussi disponible à l’étape d’envoi. Il reprend la destination, la mission, la vitesse et les ressources.'], ['fix', 'Collecte : une flotte ne peut plus partir à vide quand on appuie vite sur Entrée. L’envoi est retenu le temps que les ressources soient chargées.'], ['fix', 'Collecte et banques : la banque choisie est vraiment la plus proche. Le calcul tient compte des galaxies et systèmes en anneau et des systèmes vides ou inactifs.']]],
         ['Bêta 1.2.80', '22/12/2026', [['new', 'Ghost à l’heure : le bloc est sur la page d’envoi de la flotte, sous le Briefing. Il compte à l’avance les systèmes vides et inactifs, propose aussi les autres galaxies et se limite à trois choix proches de l’heure demandée.'], ['new', 'Files de construction et de recherche : heure de fin estimée de toute la file, sous l’heure de fin de l’élément en cours.'], ['new', 'Prochaine évolution : un ✕ écarte une évolution du tableau et des propositions de la Chronologie ; la ligne « Écartées » la remet d’un clic.'], ['new', 'Rendement : les bâtiments qui augmentent le bonus des recherches de formes de vie sont proposés (Metropolis, Transformateur hyperpuissant, Production de masse de puces), et le coût des bâtiments Rock’tal tient compte du Mégalithe.'], ['new', 'Menu de gauche : l’icône à côté d’OGNova est le logo Discord et ouvre l’invitation au serveur OGNova. Les réglages restent dans la barre du haut.'], ['imp', 'Collecte : l’interrompre (autre page, rafraîchissement, autre flotte) la met en pause ; Q dans l’heure reprend à l’astre où elle s’était arrêtée. Quand rien ne part, le message dit pourquoi.'], ['imp', 'Todolist : cocher un niveau prend aussi les niveaux inférieurs ; une quantité de vaisseaux tapée au-dessus du maximum constructible est gardée ; la pastille du menu passe en lavande avec un camion quand les transports en vol couvrent le besoin.'], ['imp', 'Fleet save : « Enchaîner » passe au prochain corps qui a un fleet save réglé.'], ['imp', 'Anomalies : le récapitulatif indique le lithium récupéré par le message « Du lithium ! » et le nombre de fois.'], ['imp', 'Affichage : activité en couleur et lignes mises en valeur sans étoile dans le tableau d’espionnage, sondes proposées seulement si leur fret est actif, fiche joueur fermée au changement de système, récapitulatif des messages plus petit sur téléphone, chantier spatial des Mécas, fiches de technologie qui ne se superposent plus, menu des planètes rhabillé tout de suite.'], ['fix', 'Collecte : après une pause puis « Reprendre », l’envoi suivant ne saute plus un corps.'], ['fix', 'Ghost à l’heure : les systèmes vides ou inactifs sont entièrement compensés, la flotte ne rentre plus trop tôt.'], ['fix', 'Menu planètes : les ressources ramenées ou livrées par une flotte s’ajoutent au corps dès l’heure d’arrivée.'], ['fix', 'Todolist : les niveaux du Centre de contrôle déjà construits ou lancés sont retirés de la liste.'], ['fix', 'Page Flotte : la destination vers la lune ou la planète de la même position est aussi proposée quand la page est lente à charger (téléphone).'], ['fix', 'Chronologie : la proposition « Scanner d’anomalies » ouvre Installations au lieu de Ressources.'], ['fix', 'Rendement : le Laboratoire d’électrolyse du lithium n’est plus surévalué.']]],
         ['Bêta 1.2.43', '22/12/2026', [['fix', 'Collecte en cours : lancer une expédition (ou toute autre flotte) garde bien sa mission ; la Collecte n’impose plus Transporter ou Stationner à une autre destination.'], ['new', 'Collecte : bouton ⏸ pour la mettre en pause et la reprendre où elle en était (bouton Reprendre ou touche Q). Envoyer une autre flotte la met en pause d’elle-même.'], ['imp', 'Page Flotte : sans destination choisie, la cible proposée est la lune ou la planète de la même position, avec la mission par défaut (Transporter ou Stationner).']]],
         ['Bêta 1.2.41', '22/12/2026', [

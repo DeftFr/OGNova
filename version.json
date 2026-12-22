@@ -1,5 +1,5 @@
 {
- "version": "1.2.80",
+ "version": "1.2.82",
  "versions": [
   "1.2.0",
   "1.2.1",
@@ -8,15 +8,12 @@
   "1.2.4",
   "1.2.41",
   "1.2.43",
-  "1.2.80"
+  "1.2.80",
+  "1.2.82"
  ],
  "notes": [
-  "Ghost à l'heure sur la page d'envoi, avec trois choix proches de l'heure demandée",
-  "Collecte : pause automatique et reprise avec Q pendant une heure",
-  "Heure de fin de toute la file de construction ou de recherche",
-  "Prochaine évolution : écarter une évolution avec ✕",
-  "Todolist : niveaux inférieurs cochés d'office, quantités au-dessus du maximum",
-  "Bouton Discord dans le menu de gauche",
-  "Nombreux correctifs d'affichage et de téléphone"
+  "Collecte : une flotte ne peut plus partir à vide",
+  "Collecte et banques : la banque choisie est vraiment la plus proche",
+  "Raccourci P (répéter la dernière flotte) aussi à l'étape d'envoi"
  ]
 }
