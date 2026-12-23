@@ -1,24 +1,25 @@
 {
- "version": "1.2.121",
- "versions": [
-  "1.2.0",
-  "1.2.1",
-  "1.2.2",
-  "1.2.3",
-  "1.2.4",
-  "1.2.41",
-  "1.2.43",
-  "1.2.80",
-  "1.2.82",
-  "1.2.121"
- ],
- "notes": [
-  "PC ⇄ téléphone : réglages et todolists synchronisés d'eux-mêmes",
-  "Bouton « C » du convertisseur sur les rapports de combat",
-  "Phalange : bouton « Simuler » sur chaque flotte",
-  "Expéditions : durée, système et vitesse repris ; série en pause puis reprise",
-  "Le script n'agit plus sans appui sur une touche",
-  "Simulateur d'anomalie : bonus forme de vie et affichage refait",
-  "Correctifs : alerte ghost, Ghost à l'heure, fleet save, bilan des gains"
- ]
+  "version": "1.2.167",
+  "versions": [
+    "1.2.0",
+    "1.2.1",
+    "1.2.2",
+    "1.2.3",
+    "1.2.4",
+    "1.2.41",
+    "1.2.43",
+    "1.2.80",
+    "1.2.82",
+    "1.2.121",
+    "1.2.167"
+  ],
+  "notes": [
+    "Simulateur d’anomalies : bouton « Composition auto » et défenses ennemies comptées",
+    "Anomalies : gains à collecter, gain net prévu, type gardé entre PC et téléphone",
+    "Fiche joueur : planètes connues sur planètes possibles",
+    "Collecte et séries : plus de pause, la touche relance depuis le corps courant",
+    "Bouton « C » Ogotcha réparé",
+    "Expéditions : sonde ajoutée partout, enchaînement fiabilisé",
+    "Nombreux correctifs d’affichage, surtout sur téléphone"
+  ]
 }
