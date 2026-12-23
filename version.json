@@ -1,5 +1,5 @@
 {
- "version": "1.2.82",
+ "version": "1.2.121",
  "versions": [
   "1.2.0",
   "1.2.1",
@@ -9,16 +9,16 @@
   "1.2.41",
   "1.2.43",
   "1.2.80",
-  "1.2.82"
+  "1.2.82",
+  "1.2.121"
  ],
  "notes": [
-  "Collecte : une flotte ne peut plus partir à vide, et la banque choisie est vraiment la plus proche",
-  "Collecte : pause automatique et reprise avec Q pendant une heure",
-  "Ghost à l'heure sur la page d'envoi, avec trois choix proches de l'heure demandée",
-  "Raccourci P (répéter la dernière flotte) aussi à l'étape d'envoi",
-  "Heure de fin de toute la file de construction ou de recherche",
-  "Prochaine évolution : écarter une évolution avec ✕",
-  "Todolist : niveaux inférieurs cochés d'office, quantités au-dessus du maximum",
-  "Nombreux correctifs d'affichage et de téléphone"
+  "PC ⇄ téléphone : réglages et todolists synchronisés d'eux-mêmes",
+  "Bouton « C » du convertisseur sur les rapports de combat",
+  "Phalange : bouton « Simuler » sur chaque flotte",
+  "Expéditions : durée, système et vitesse repris ; série en pause puis reprise",
+  "Le script n'agit plus sans appui sur une touche",
+  "Simulateur d'anomalie : bonus forme de vie et affichage refait",
+  "Correctifs : alerte ghost, Ghost à l'heure, fleet save, bilan des gains"
  ]
 }
