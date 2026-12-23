@@ -1,5 +1,5 @@
 {
-  "version": "1.2.176",
+  "version": "1.2.180",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -12,12 +12,13 @@
     "1.2.82",
     "1.2.121",
     "1.2.167",
-    "1.2.176"
+    "1.2.176",
+    "1.2.180"
   ],
   "notes": [
-    "Correctif urgent : prix faux pour cinq technologies des formes de vie dans la todolist (recalcul automatique)",
-    "Todolist : « Envoyer le convoi » plus fiable, message si le convoi est incomplet",
-    "Menu des planètes : icône 🔧 du dock spatial à récupérer",
-    "Limiteurs : saisie plus simple"
+    "Ghost à l’heure : plus de recalculs en boucle, champ heure utilisable sur iPhone",
+    "Rentabilité : Centre de collecte intergalactique proposé",
+    "Gains d’anomalies : MSU séparés en ressources et vaisseaux gagnés",
+    "Empire : graphique « Total » réparé, fret total du compte"
   ]
 }

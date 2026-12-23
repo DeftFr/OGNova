@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.176
+// @version      1.2.180
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -2000,7 +2000,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.176';
+    const VERSION = '1.2.180';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -2884,6 +2884,8 @@
         if (a >= 1e3) return f(a / 1e3, 'k');
         return `${neg}${Math.round(a).toLocaleString('fr-FR')}`;
     }
+    /* 1.2.180 : même montant sans balise, pour les infobulles (fmtUnit rend du HTML, qui cassait l'attribut title). */
+    const fmtUnitTxt = v => fmtUnit(v).replace(/<[^>]+>/g, '');
     const pct = (v, t) => t ? `${(v / t * 100).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %` : '–';
     function ago(time) {
         if (!time) return 'jamais';
@@ -3047,7 +3049,7 @@
     function dayIncome(day) {
         const ratio = expeShipRatio() / 100;
         const ignoreLoss = expeIgnoreLoss();
-        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], anomalyLost: [0, 0, 0], lithium: 0, lithiumOut: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, expeCount: num(day.expe?.count), anomalyCount: 0, conso: num(day.conso), keys: [], fields: [], ships: {}, occ: { ...(day.expe?.occurence || {}) },
+        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], anomalyLost: [0, 0, 0], anomalyShips: [0, 0, 0], lithium: 0, lithiumOut: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, expeCount: num(day.expe?.count), anomalyCount: 0, conso: num(day.conso), keys: [], fields: [], ships: {}, occ: { ...(day.expe?.occurence || {}) },
             disco: day.discovery?.count ? { n: num(day.discovery.count), occ: day.discovery.occurence || {}, art: num(day.discovery.artefacts), xp: day.discovery.xp || {} } : null,
             anomEvents: Array.isArray(day.anomaly?.events) ? day.anomaly.events : [] };
         for (const k of Object.keys(day)) if (/lith|^li($|[^a-z])/i.test(k)) out.lithium += num(day[k]);
@@ -3083,6 +3085,7 @@
                     target[0] += c[0] * f; target[1] += c[1] * f; target[2] += c[2] * f;
                     // Pertes des combats d'anomalie (vagues PvP) : comptées à part pour la table « par type ».
                     if (isAnomaly && sign < 0) { out.anomalyLost[0] += c[0] * num(value); out.anomalyLost[1] += c[1] * num(value); out.anomalyLost[2] += c[2] * num(value); }
+                    if (isAnomaly && sign > 0) { out.anomalyShips[0] += c[0] * num(value); out.anomalyShips[1] += c[1] * num(value); out.anomalyShips[2] += c[2] * num(value); }
                 }
             }
         }
@@ -3140,15 +3143,15 @@
         let rows = statRange(new Date(now.getFullYear(), now.getMonth(), now.getDate() - maxDays), yesterday).reverse().filter(r => !since || r.dt >= since);
         let partial = false;
         if (!rows.length) { rows = statDays(1); partial = rows.length > 0; }
-        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], lithiumSpent: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, anomalyCount: 0, anomalyKeys: [], anomalyFields: [], days: rows.length, count: 0, conso: 0, partial };
+        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], anomalyShips: [0, 0, 0], anomalyLost: [0, 0, 0], lithiumSpent: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, anomalyCount: 0, anomalyKeys: [], anomalyFields: [], days: rows.length, count: 0, conso: 0, partial };
         for (const r of rows) {
-            [0, 1, 2].forEach(i => { out.expe[i] += r.expe[i]; out.raid[i] += r.raid[i]; out.anomaly[i] += r.anomaly[i]; });
+            [0, 1, 2].forEach(i => { out.expe[i] += r.expe[i]; out.raid[i] += r.raid[i]; out.anomaly[i] += r.anomaly[i]; out.anomalyShips[i] += num(r.anomalyShips?.[i]); out.anomalyLost[i] += num(r.anomalyLost?.[i]); });
             out.lithiumSpent += r.lithiumSpent; out.lithiumGained += num(r.lithiumGained); out.lithiumFound += num(r.lithiumFound); out.scanLi += num(r.scanLi); out.anomalyCount += r.anomalyCount; out.count += r.expeCount; out.conso += r.conso;
             for (const k of r.keys) if (!out.anomalyKeys.includes(k)) out.anomalyKeys.push(k);
             for (const k of r.fields) if (!out.anomalyFields.includes(k)) out.anomalyFields.push(k);
         }
         const n = out.days || 1;
-        out.expe = out.expe.map(v => v / n); out.raid = out.raid.map(v => v / n); out.anomaly = out.anomaly.map(v => v / n);
+        out.expe = out.expe.map(v => v / n); out.raid = out.raid.map(v => v / n); out.anomaly = out.anomaly.map(v => v / n); out.anomalyShips = out.anomalyShips.map(v => v / n); out.anomalyLost = out.anomalyLost.map(v => v / n);
         out.lithiumSpent /= n; out.lithiumGained /= n; out.lithiumFound /= n; out.scanLi /= n; out.anomalyCount /= n; out.count /= n; out.conso /= n;
         return out;
     }
@@ -3326,6 +3329,8 @@
         const typeTable = typeRows.length ? `<table class="${NS}-table ${NS}-histTable"><thead><tr><th>Type</th><th>Nb</th><th>MSU</th><th>MSU / anomalie</th><th>Lithium</th><th>MSU / Li</th></tr></thead><tbody>
             ${typeRows.map(([k, t]) => `<tr><td>${esc(k)}</td><td>${fmt(t.n)}</td><td><b>${fmt(t.msu)}</b></td><td>${fmt(t.msu / t.n)}</td><td>${t.cost ? '−' + fmt(t.cost) : '–'}${t.li ? ` <small>+${fmt(t.li)}</small>` : ''}</td><td>${t.cost ? fmt1(t.msu / t.cost) + '×' : '–'}</td></tr>`).join('')}
             ${combatRow}
+            ${(() => { const sh = rows.reduce((a, x) => a + msu(x.anomalyShips || [0, 0, 0]), 0), res = tot.msu - sh + combatLost; const line = (label, v, tip) => `<tr><td class="${NS}-muted" title="${esc(tip)}">${label}</td><td>–</td><td>${v < 0 ? '−' : '+'}${fmt(Math.abs(v))}</td><td>–</td><td>–</td><td>${tot.msu ? Math.round(v / tot.msu * 100) + ' %' : '–'}</td></tr>`;
+                return typeRows.length && (sh || res) ? line('dont ressources', res, 'Métal, cristal et deutérium gagnés dans les anomalies, en MSU. Sert au calcul de rentabilité des bâtiments métal, cristal et deutérium du Centre de contrôle.') + line('dont vaisseaux gagnés', sh, 'Vaisseaux gagnés dans les anomalies, à leur valeur de construction en MSU. Sert au calcul de rentabilité du Centre de collecte intergalactique.') : ''; })()}
             ${(() => { const f = rows.reduce((a, x) => a + num(x.lithiumFound), 0); const fn = rows.reduce((a, x) => a + num(x.lithiumFoundN), 0); const pc = v => (v * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
                 // 1.2.64 (DeftFr) : quantité, nombre de fois et part du lithium des missions, pour caler la formule du Laboratoire d'électrolyse.
                 return f ? `<tr><td class="${NS}-muted" title="Message « Du lithium ! » du jeu : surplus récupéré dans les débris d’une anomalie. Compté quand le message s’affiche avec OGNova actif.">Lithium récupéré <small>« Du lithium ! » · ${fn} fois${tot.n ? ` sur ${tot.n} anomalies (${pc(fn / tot.n)} %)` : ''}${tot.li ? ` · ${pc(f / (tot.li + f))} % du lithium des missions` : ''}${fn ? ` · ${fmt(f / fn)} par fois` : ''}</small></td><td>–</td><td>–</td><td>–</td><td class="${NS}-gain">+${fmt(f)}</td><td>–</td></tr>` : ''; })()}
@@ -3434,7 +3439,7 @@
         12211: 'Technologie d’extraction sismique', 12212: 'Pompes au magma', 13110: 'Synthétiseur à haut rendement',
         13201: 'Technique de catalyse', 13206: 'Chaîne de production automatisée', 13213: 'Intelligence artificielle collective',
         14202: 'Traitement au sulfure', 14212: 'Harmonisateur psychique',
-        45: 'Scanner d’anomalies', 4002: 'Laboratoire d’électrolyse du lithium', 4003: 'Unité de recyclage du métal', 4004: 'Station de finition du cristal', 4006: 'Réservoirs de deutérium haute pression', 4007: 'Catalyseur de conversion',
+        45: 'Scanner d’anomalies', 4001: 'Centre de collecte intergalactique', 4002: 'Laboratoire d’électrolyse du lithium', 4003: 'Unité de recyclage du métal', 4004: 'Station de finition du cristal', 4006: 'Réservoirs de deutérium haute pression', 4007: 'Catalyseur de conversion',
     };
     // Centre de contrôle : bonus par niveau sur un type de récompense d'anomalie (0,2 % mesuré en bêta, modifiable).
     const CC_BONUS = { 4003: 0, 4004: 1, 4006: 2 };
@@ -3598,7 +3603,7 @@
             const mult = b.base.map((v, i) => known && v > 0 ? Math.min(10, Math.max(0.5, (prod[i] - basic[i]) / v)) : 1);
             const active = num(p.lifeform);
             const lv = {};
-            for (const id of [1, 2, 3, 12111, 11103, 12103, 13103, 14103, 45, 4002, 4003, 4004, 4006, 13218, ...Object.keys(LF_RESEARCH_BONUS), ...Object.keys(LF_BUILDING_BONUS), ...Object.keys(LF_TECH_BUILDING), 12108]) lv[id] = num(p[id]);
+            for (const id of [1, 2, 3, 12111, 11103, 12103, 13103, 14103, 45, 4001, 4002, 4003, 4004, 4006, 13218, ...Object.keys(LF_RESEARCH_BONUS), ...Object.keys(LF_BUILDING_BONUS), ...Object.keys(LF_TECH_BUILDING), 12108]) lv[id] = num(p[id]);
             return { id: p.id, coords: r.coords, k: b.k, mult, known, prod, active, lv, status: status[p.id] || {}, lfLevel: num(lfLevels[active]?.level), lfMult: lfTechMult(active, lv, lfLevels[active]?.level) };
         });
         const r = msuRatio();
@@ -3652,9 +3657,12 @@
         const msuDay = measured ? anomalyMsu : liDay * leverage;
         const daily = measured ? incAno.anomaly : [msuDay / 3, msuDay / 3 * r[1] / r[0], msuDay / 3 * r[2] / r[0]];
         const share = measured && toMsu(incAno.anomaly, r) > 0 ? [0, 1, 2].map(i => toMsu(incAno.anomaly.map((v, j) => j === i ? v : 0), r) / toMsu(incAno.anomaly, r)) : [1 / 3, 1 / 3, 1 / 3];
-        const ccLevels = { 4002: sumLv(4002), 4003: sumLv(4003), 4004: sumLv(4004), 4006: sumLv(4006) };
+        /* 1.2.177 (DeftFr) : vaisseaux gagnés par jour (valeur de construction) pour le Centre de collecte ; les ressources seules pour 4003/4004/4006. */
+        const shipsDaily = measured ? (incAno.anomalyShips || [0, 0, 0]) : [0, 0, 0];
+        const resDaily = measured ? incAno.anomaly.map((v, i) => Math.max(0, v - num(incAno.anomalyShips?.[i]) + num(incAno.anomalyLost?.[i]))) : daily;
+        const ccLevels = { 4001: sumLv(4001), 4002: sumLv(4002), 4003: sumLv(4003), 4004: sumLv(4004), 4006: sumLv(4006) };
         return { planets, newPlanet: newPlanetModel(d, planets), plasma: num(d.researchLevels?.[122]), astro: num(d.researchLevels?.[124]), inc,
-            anomaly: { daily, msu: msuDay, leverage, src, levNotes, anoDays, liCost, levCap, theoLeverage, theoParts: { t18, ccTheo, envTheo, scanShare }, liDay, liGainDay: num(incAno.lithiumGained), ccLevels, isGeneral, liPerHour: li?.perHour || 0, share, scanned: scannedOk ? scanned : null },
+            anomaly: { daily, shipsDaily, resDaily, msu: msuDay, leverage, src, levNotes, anoDays, liCost, levCap, theoLeverage, theoParts: { t18, ccTheo, envTheo, scanShare }, liDay, liGainDay: num(incAno.lithiumGained), ccLevels, isGeneral, liPerHour: li?.perHour || 0, share, scanned: scannedOk ? scanned : null },
             ccBonus: CC_BONUS_PER_LEVEL,
             isExplorer: !!document.querySelector('#characterclass .explorer') };
     }
@@ -3747,8 +3755,9 @@
             const ccFrom = out.length;
             for (const id in CC_BONUS) {
                 const i = CC_BONUS[id];
-                groups(id, null, () => { const g = [0, 0, 0]; g[i] = marg(id) * a.daily[i]; return g; }, true);
+                groups(id, null, () => { const g = [0, 0, 0]; g[i] = marg(id) * (a.resDaily || a.daily)[i]; return g; }, true);
             }
+            if ((a.shipsDaily || []).some(v => v > 0)) groups(4001, null, () => a.shipsDaily.map(v => marg(4001) * v), true);
             // Le lithium rendu ne porte que sur les missions, pas sur les scans.
             // 1.2.54 (DeftFr : « le lithium, on n'en récupère pas à chaque fois ») : le gain ne porte plus sur tout le lithium dépensé mais
             // sur le lithium réellement reçu en récompense, mesuré par jour dans le suivi. Sans mesure, le bâtiment n'est pas proposé.
@@ -3815,7 +3824,7 @@
             if (c.target) st.astro = c.target;
             const np = c.np;
             const lv = {};
-            for (const id of [1, 2, 3, 12111, 11103, 12103, 13103, 14103, 45, 4002, 4003, 4004, 4006, 13218, ...Object.keys(LF_RESEARCH_BONUS), ...Object.keys(LF_BUILDING_BONUS), ...Object.keys(LF_TECH_BUILDING), 12108]) lv[id] = num(np.lv[id]);
+            for (const id of [1, 2, 3, 12111, 11103, 12103, 13103, 14103, 45, 4001, 4002, 4003, 4004, 4006, 13218, ...Object.keys(LF_RESEARCH_BONUS), ...Object.keys(LF_BUILDING_BONUS), ...Object.keys(LF_TECH_BUILDING), 12108]) lv[id] = num(np.lv[id]);
             st.planets.push({ id: `new${st.planets.length}`, coords: 'nouvelle', k: np.k, mult: np.mult, known: true, prod: np.prodDay.map(v => v / 24), active: np.species, lv, status: {}, lfMult: np.lfMult });
         }
         else if (c.id === 122) st.plasma++;
@@ -6805,12 +6814,21 @@
         const pts = t => scores[t]?.value ? `${fmtUnit(scores[t].value)} pts` : '–';
         const total = scores[0]?.value || d?.total || 0;
         const bars = d ? CATEGORIES.map(c => ({ c, v: d.values[c.key] || 0 })).filter(x => x.v > 0) : [];
-        const graph = bars.length ? `<div class="${NS}-eGraph">${bars.map(x => `<div title="${esc(x.c.label)} : ${fmtUnit(x.v)} (${pct(x.v, total)})"><i style="height:${Math.max(3, Math.round(x.v / Math.max(1, ...bars.map(b => b.v)) * 56))}px;background:${x.c.color}"></i></div>`).join('')}</div>
+        const graph = bars.length ? `<div class="${NS}-eGraph">${bars.map(x => `<div title="${esc(x.c.label)} : ${fmtUnitTxt(x.v)} (${pct(x.v, total)})"><i style="height:${Math.max(3, Math.round(x.v / Math.max(1, ...bars.map(b => b.v)) * 56))}px;background:${x.c.color}"></i></div>`).join('')}</div>
             <div class="${NS}-eLegend">${bars.slice().sort((a, b) => b.v - a.v).slice(0, 5).map(x => `<span><i style="background:${x.c.color}"></i>${esc(x.c.label)} <b>${pct(x.v, total)}</b></span>`).join('')}</div>` : '';
         const card = (cls, title, score, ranking, body) => `<div class="${NS}-eCard ${NS}-eCard-${cls}"><div class="${NS}-eCardHead"><span>${title}</span><b>${score}</b>${ranking ? `<small title="Classement">${ranking}</small>` : ''}</div>${body}</div>`;
         const chip = (icon, v, plus) => `<div class="${NS}-eChip${plus ? ` ${NS}-ePlus` : ''}">${icon}<span>${v}</span></div>`;
         const fleetPct = d && total ? pct(d.values.ships, total) : '';
         const military = scores[3]?.value;
+        /* 1.2.180 (ApO Strophe) : fret total du compte = vaisseaux à quai et en vol × capacité (mesurée sur la page Flotte, sinon base × hyperespace). */
+        const cargoAll = (() => { try {
+            const base = { 202: 5000, 203: 25000, 204: 50, 205: 100, 206: 800, 207: 1500, 208: 7500, 209: 20000, 211: 500, 213: 2000, 214: 1000000, 215: 750, 218: 10000, 219: 10000 };
+            const known = pmLoad(CARGO_KEY, { cap: {} }).cap || {}, hyper = 1 + 0.05 * num(rl[114]);
+            const cap = id => num(known[id]) || Math.floor(base[id] * hyper);
+            const fl = loadFlight()?.ships || {}; let tot = 0, est = false;
+            for (const id of Object.keys(base)) { const n = pmBodies().reduce((t, b) => t + num(b[id]), 0) + num(fl[id]); if (n) { tot += n * cap(id); if (!num(known[id])) est = true; } }
+            return { tot, est };
+        } catch { return { tot: 0, est: false }; } })();
         return `<div class="${NS}-eSummary">
             ${card('total', 'Total', pts(0), rank(0), graph)}
             ${card('eco', 'Économie', pts(1), rank(1), `<div class="${NS}-eChips">
@@ -6818,7 +6836,7 @@
                 ${chip(resIcon('m'), `+${fmtUnit(daily.m)}${estimated ? ' ≈' : ''}`, true)}${chip(resIcon('c'), `+${fmtUnit(daily.c)}${estimated ? ' ≈' : ''}`, true)}${chip(resIcon('d'), `+${fmtUnit(daily.d)}${estimated ? ' ≈' : ''}`, true)}
                 ${[113, 122, 124].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}</div>`)}
             ${card('research', 'Recherche', pts(2), rank(2), `<div class="${NS}-eChips">${[106, 108, 114, 120, 121, 123, 199].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}</div>`)}
-            ${card('fleet', 'Militaire', military ? `${fmtUnit(military)} pts` : '–', rank(3), `<div class="${NS}-eChips">${[109, 110, 111, 115, 117, 118].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}${d ? chip(`<i class="${NS}-eIcon ${NS}-eIconTxt">%</i>`, `flotte ${fleetPct}`) : ''}</div>`)}
+            ${card('fleet', 'Militaire', military ? `${fmtUnit(military)} pts` : '–', rank(3), `<div class="${NS}-eChips">${[109, 110, 111, 115, 117, 118].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}${d ? chip(`<i class="${NS}-eIcon ${NS}-eIconTxt">%</i>`, `flotte ${fleetPct}`) : ''}${cargoAll.tot ? `<div class="${NS}-eChip" title="Fret total du compte : tous les vaisseaux à quai et en vol${cargoAll.est ? ' ; capacités estimées (base × technologie hyperespace, sans bonus de classe ni de forme de vie) pour les vaisseaux jamais vus sur la page Flotte' : ''}"><i class="${NS}-eIcon ${NS}-eIconTxt">▣</i><span>fret ${fmtUnit(cargoAll.tot)}${cargoAll.est ? ' ≈' : ''}</span></div>` : ''}</div>`)}
             ${card('lf', 'Formes de vie', pts(8), rank(8), `<div class="${NS}-eChips">${[1, 2, 3, 4].map(s => chip(lfIcon(s), num(lf[s]?.level) || '–')).join('')}</div>`)}
         </div>`;
     }
@@ -8096,7 +8114,7 @@
         const f = fd();
         const exp = expeditionMax();
         const keyOf = { 202: kb('expeSC', 's'), 203: kb('expeLC', 'l'), 219: kb('expePF', 'f') };
-        const expe = [202, 203, 219].map(id => `<button type="button" class="${NS}-fBtn" data-expe="${id}" title="${esc(`Expédition au ${(SHIP_NAMES[id] || '').toLowerCase()} (touche ${keyOf[id]}) : vaisseaux pour ${fmtUnit(exp.max)}${exp.known ? '' : ' (meilleur score du serveur inconnu)'} + gros vaisseau + éclaireur, position 16, mission expédition, 1 h`)}">${shipIcon(id)}<small>${esc(String(keyOf[id]).toUpperCase())}</small></button>`).join('');
+        const expe = [202, 203, 219].map(id => `<button type="button" class="${NS}-fBtn" data-expe="${id}" title="${esc(`Expédition au ${(SHIP_NAMES[id] || '').toLowerCase()} (touche ${keyOf[id]}) : vaisseaux pour ${fmtUnitTxt(exp.max)}${exp.known ? '' : ' (meilleur score du serveur inconnu)'} + gros vaisseau + éclaireur, position 16, mission expédition, 1 h`)}">${shipIcon(id)}<small>${esc(String(keyOf[id]).toUpperCase())}</small></button>`).join('');
         const slots = f && f.maxExpeditionCount != null ? `<small class="${NS}-fSlots">${num(f.expeditionCount)}/${num(f.maxExpeditionCount)} expé</small>` : '';
         return `${expe}${slots}<b class="${NS}-fMax" title="${esc(exp.detail.forced ? 'Butin visé (valeur fixée dans les réglages)' : `Butin maximal : ${fmtFull(exp.detail.palier)} × ${exp.detail.classe} × ${exp.detail.vitesse}${exp.detail.lfClasse ? ` × (1 + ${exp.detail.lfClasse.toFixed(1)} % FdV classe)` : ''}${exp.detail.lfExpe ? ` × (1 + ${exp.detail.lfExpe.toFixed(1)} % FdV expédition)` : ''}${exp.detail.objets ? ` × (1 + ${exp.detail.objets} % objets)` : ''}${exp.detail.lfTime ? '' : ' · bonus FdV pas encore lus (page Bonus FdV ou ⟳)'}`)}">${fmtUnit(exp.max)}</b><button type="button" class="${NS}-fBtn ${NS}-fTxt" data-expe-calc title="Calculateur d’expédition">∑</button>`;
     }
@@ -9366,7 +9384,7 @@
     // Capacité du vaisseau de fret par défaut : relevée sur la page Flotte (fleetDispatcher), sinon valeurs de base.
     const CARGO_BASE = { 202: 5000, 203: 25000, 209: 20000, 210: 5, 219: 10000 };
     const CARGO_KEY = `${STORE_KEY}:cargo`;
-    function rememberCargo() { if (!fd()?.fleetHelper?.shipsData) return; const out = {}; for (const id of Object.keys(CARGO_BASE)) { const c = shipCapacity(Number(id)); if (c) out[id] = c; } if (Object.keys(out).length) pmSave(CARGO_KEY, { time: Date.now(), cap: out }); }
+    function rememberCargo() { if (!fd()?.fleetHelper?.shipsData) return; const out = {}; for (const id of new Set([...Object.keys(CARGO_BASE), ...EMP_SHIPS.map(String)])) { const c = shipCapacity(Number(id)); if (c) out[id] = c; } if (Object.keys(out).length) pmSave(CARGO_KEY, { time: Date.now(), cap: out }); }
     function shipCapacityKnown() { const id = num(settings().defaultShip) || 203; return num(pmLoad(CARGO_KEY, { cap: {} }).cap?.[id]) || CARGO_BASE[id] || 0; }
     function renderSpyTable() {
         const content = document.querySelector('#messagescomponent .content, #messagecontainercomponent .content');
@@ -12057,7 +12075,7 @@
         }
         const gtTiles = `${delivery ? (gtCount ? [[203, gtCount], [202, ptCap ? Math.ceil(needUnits / ptCap) : 0]].filter(([, n]) => n > 0).map(([id, n], k) => `<a href="#" class="${NS}-anTile ${NS}-anTile-gt" data-anom-gt="${n}" data-anom-ship="${id}" data-anom-send="${esc(m.querySelector('.primaryAction')?.getAttribute('onclick') || '')}" title="${fmtFull(n)} ${esc(SHIP_NAMES[id] || id)} à ${fmtFull(id === 203 ? gtCap : ptCap)} de fret. ${esc(gtTip)}. Clic${k === 0 ? ` ou touche ${esc(kb('anomGt', 'g'))}` : ''} : page Flotte préremplie, sans vaisseau de combat ; l'envoi reste à toi.">${empIcon(id)}<b>${fmtFull(n)}</b></a>`).join('') : `<div class="${NS}-anTile ${NS}-anTile-gt"><small>GT à envoyer</small><b>–</b></div>`) : ''}`;
         panel.innerHTML = `<div class="${NS}-anBody">
-            <div class="${NS}-anTags">${anomTag('waves', wv ? `vague ${wv[1]} / ${wv[2]}` : '')}${anomTag('time', endSec > 0 ? `fin dans ${durText(endSec)}` : '')}${anomTag('time', nextSec > 0 ? `vague dans ${durText(nextSec)}` : '')}${anomTag(kind || 'pve', kind === 'pvp' ? 'PvP' : kind === 'pve' ? 'PvE' : '')}${anomTag(anomTypeCls(type), type)}${lastSim ? `<span class="${NS}-anTag ${NS}-anTag-${lastSim.result === 'win' ? 'win' : 'loss'}" title="Dernière simulation : ${lastSim.waves} vagues, pertes ${fmtUnit(lastSim.lost)} MSU${lastSim.zero ? `, sans perte à ×${fmt1(lastSim.zero)}` : ''}">${lastSim.winPct != null ? `${lastSim.winPct} % victoire` : { win: 'victoire', loss: 'défaite', draw: 'nul' }[lastSim.result]} · pertes ${fmtUnit(lastSim.lost)}</span>` : ''}${minTag}</div>
+            <div class="${NS}-anTags">${anomTag('waves', wv ? `vague ${wv[1]} / ${wv[2]}` : '')}${anomTag('time', endSec > 0 ? `fin dans ${durText(endSec)}` : '')}${anomTag('time', nextSec > 0 ? `vague dans ${durText(nextSec)}` : '')}${anomTag(kind || 'pve', kind === 'pvp' ? 'PvP' : kind === 'pve' ? 'PvE' : '')}${anomTag(anomTypeCls(type), type)}${lastSim ? `<span class="${NS}-anTag ${NS}-anTag-${lastSim.result === 'win' ? 'win' : 'loss'}" title="Dernière simulation : ${lastSim.waves} vagues, pertes ${fmtUnitTxt(lastSim.lost)} MSU${lastSim.zero ? `, sans perte à ×${fmt1(lastSim.zero)}` : ''}">${lastSim.winPct != null ? `${lastSim.winPct} % victoire` : { win: 'victoire', loss: 'défaite', draw: 'nul' }[lastSim.result]} · pertes ${fmtUnit(lastSim.lost)}</span>` : ''}${minTag}</div>
             <div class="${NS}-anTiles ${NS}-anTiles5">
                 
                 ${anomTile('rate', 'MSU / Li', rep.rate ? `${fmt1(rep.rate)}×` : '–', 'Ce que la mission promet, par lithium de son coût total')}
@@ -13190,6 +13208,8 @@
                     const d = dur(); if (d <= half()) good = Math.max(good, cur); else bad = Math.min(bad, cur);
                     if (i >= 6 || bad - good <= 1 || (good === cur && oneMore() > half())) break;
                     let next = reach(skipped() - skip(cur, dir));
+                    /* 1.2.179 (ApO Strophe) : l'essai en cours rentre à l'heure et l'estimation recalée sur lui ne trouve rien de plus loin : on s'arrête là, au lieu d'essayer le milieu de la galaxie. */
+                    if (good === cur && next <= good) break;
                     if (next <= good || next >= bad) next = Math.floor((good + bad) / 2);
                     cur = next; await go(cur);
                 }
@@ -13222,9 +13242,14 @@
         if (side) { openModal('Ghost à l’heure', html, true); sideKeep('ghost'); box = document.getElementById(MODAL_ID); if (!box) return; } else panel.innerHTML = html;
         tilesInit(box);
         const save = () => { ghostPickKey = ''; localStorage.setItem(UI_KEY, JSON.stringify(st)); if (side) openGhost(); else ghostRender(box, false); };
-        box.querySelector('[data-ghost-time]')?.addEventListener('change', e => { st.backAt = e.target.value; save(); });
+        /* 1.2.179 (ApO Strophe, iPhone) : la roue de l'heure envoie « change » à chaque cran ; redessiner fermait la roue. Le calcul attend la sortie du champ (ou Entrée). */
+        const lazy = (sel, set) => { const el = box.querySelector(sel); if (!el) return; let dirty = false;
+            el.addEventListener('change', e => { set(e.target.value); if (document.activeElement === el) { dirty = true; localStorage.setItem(UI_KEY, JSON.stringify(st)); } else save(); });
+            el.addEventListener('blur', () => { if (dirty) { dirty = false; save(); } });
+            el.addEventListener('keydown', e => { if (e.key === 'Enter') el.blur(); }); };
+        lazy('[data-ghost-time]', v => { st.backAt = v; });
         box.querySelector('[data-ghost-day]')?.addEventListener('change', e => { st.ghostDay = e.target.value; save(); });
-        box.querySelector('[data-ghost-date]')?.addEventListener('change', e => { st.ghostDay = e.target.value || 'today'; save(); });
+        lazy('[data-ghost-date]', v => { st.ghostDay = v || 'today'; });
         box.querySelector('[data-ghost-mode]')?.addEventListener('change', e => { st.ghostMode = e.target.value; save(); });
         const go = o => { if (ghostApply(o, mode, plan)) { ghostPickKey = ghKey(o); if (side) closeGains(); else { box.querySelectorAll('[data-ghost-pick]').forEach(tr => tr.classList.toggle(`${NS}-ghBest`, plan.options[Number(tr.dataset.ghostPick)] === o)); const b = box.querySelector('[data-ghost-go]'); if (b) b.textContent = `${fd()?.currentPage === 'fleet2' ? 'Appliquer' : 'Continuer'} → ${o.body.name} à ${o.v * 10} %`; } shortcutToast(`${o.body.name} à ${o.v * 10} % : vérifie, puis envoie la flotte`); } };
         box.querySelectorAll('[data-ghost-pick]').forEach(tr => tr.addEventListener('click', () => go(plan.options[Number(tr.dataset.ghostPick)])));
@@ -13487,7 +13512,8 @@
         ghostHarvestFold();
         ghostInline();
         let ghSeen = '';
-        setInterval(() => { const f = fd(); const k = f?.currentPage === 'fleet2' && !f.fetchTargetPlayerDataTimeout ? `${(f.shipsToSend || []).map(x => `${x.id}x${x.number}`).join()}|${Math.floor(Date.now() / 60e3)}` : ''; if (k && k !== ghSeen) safe('ghost', ghostInline); ghSeen = k; }, 400);
+        /* 1.2.178 (ApO Strophe) : une vérification de cible en cours ne remet plus la clé à zéro, sinon chaque vérification relançait le calcul. */
+        setInterval(() => { const f = fd(); if (f?.currentPage !== 'fleet2') { ghSeen = ''; return; } if (f.fetchTargetPlayerDataTimeout) return; const k = `${(f.shipsToSend || []).map(x => `${x.id}x${x.number}`).join()}|${Math.floor(Date.now() / 60e3)}`; if (k !== ghSeen) safe('ghost', ghostInline); ghSeen = k; }, 400);
         const backInp = row.querySelector('[data-fleet-back]');
         const goBack = () => {
             const r = speedForReturn(backInp.value);
@@ -13934,6 +13960,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.180', '23/12/2026', [['new', 'Rentabilité : le Centre de collecte intergalactique (plus de vaisseaux gagnés dans les anomalies) est proposé, d’après la valeur des vaisseaux que tes anomalies rapportent par jour. Les bâtiments métal, cristal et deutérium du Centre de contrôle ne comptent plus que les ressources gagnées, sans les vaisseaux'], ['new', 'Gains › Anomalies par type : deux lignes « dont ressources » et « dont vaisseaux gagnés » séparent les MSU venus des ressources et ceux venus des vaisseaux'], ['fix', 'Ghost à l’heure : le tableau des propositions n’est plus recalculé à chaque vérification de la cible par le jeu (il se redessinait plusieurs fois de suite après le choix d’une proposition) ; il ne l’est plus que si la flotte change, à chaque nouvelle minute, ou sur « Chercher ghost »'], ['fix', 'Ghost à l’heure : après « Appliquer », le réglage de la destination ne part plus essayer des systèmes lointains quand la proposition choisie est déjà la plus proche de l’heure (le jeu affichait son sablier pendant plusieurs secondes et la cible changeait toute seule)'], ['fix', 'Ghost à l’heure sur iPhone : la roue de choix de l’heure ne se ferme plus dès qu’on relâche les heures ; le tableau est recalculé quand on quitte le champ'], ['fix', 'Empire : le graphique de répartition des points de la carte « Total » s’affiche de nouveau (il était remplacé par du texte parasite)'], ['new', 'Empire : la carte « Militaire » indique le fret total du compte (tous les vaisseaux, à quai et en vol)']]],
         ['Bêta 1.2.176', '23/12/2026', [['fix', 'Todolist et coûts des niveaux suivants : le facteur de prix était faux pour cinq technologies des formes de vie (Planque orbitale, Métropole, la dernière recherche humaine, Condensateur d’antimatière, Modulateur psionique) ; les montants calculés plusieurs niveaux à l’avance étaient trop bas ou trop hauts. Les éléments déjà dans la todolist sont recalculés'], ['fix', 'Todolist › « Envoyer le convoi » : le stock de la planète cible et les transports en vol sont relus dans le jeu au moment du clic, la sélection est remise si la page Flotte l’efface, et un message dit ce qui manque quand le convoi ne couvre pas tout le besoin'], ['new', 'Menu des planètes : une icône 🔧 signale un dock spatial qui a des vaisseaux réparés à récupérer ; elle disparaît après « Récupérer »'], ['imp', 'Limiteurs : cliquer dans une case à 0 la vide pour saisir directement ; les Foreuses et les Satellites solaires ne sont plus dans la liste'], ['imp', 'Affichage : recharge de la porte de saut en minutes et secondes dans le menu des planètes ; chaque convoi de todolist est noté dans le diagnostic']]],
         ['Bêta 1.2.167', '23/12/2026', [['new', 'Simulateur d’anomalies : bouton « Composition auto ». Il propose la flotte au coût net le plus bas (pertes − recyclage des Faucheurs + deutérium, et risque PvP si tu en indiques un) parmi les vaisseaux à quai, flottes mixtes de deux types comprises, avec les bonus de forme de vie et de classe. Le bouton « Vaisseaux » en haut limite les types autorisés'], ['fix', 'Simulateur d’anomalies : les défenses ennemies d’une mission sont maintenant comptées. Elles étaient ignorées, ce qui annonçait une victoire là où le combat finissait en match nul'], ['new', 'Anomalies : la barre en tête des missions affiche « Gains à collecter / Gain net prévu », et la pastille « % victoire · pertes » est gardée pour chaque mission simulée pendant 24 h'], ['fix', 'Gains › Anomalies par type : le type de la mission est retenu dès que la carte est affichée, le tableau range en PvP · Combat, PvP · Livraison, PvE · Combat, PvE · Livraison, et une anomalie collectée sur un appareil garde son type sur l’autre'], ['new', 'Fiche d’un joueur : planètes connues sur planètes possibles, d’après son astrophysique lue dans tes rapports d’espionnage'], ['new', 'Barre du haut : nombre de planètes colonisées sur le maximum permis par l’astrophysique, à gauche de l’horloge'], ['new', 'Récapitulatif des nouveaux messages : un trou noir ajoute un bandeau orange « flotte perdue » et le récapitulatif reste affiché une minute'], ['new', 'Ghost à l’heure : bouton « Chercher ghost » dans l’en-tête du bloc ; la proposition choisie reste surlignée et reprise par « Appliquer »'], ['imp', 'Collecte, série d’expéditions et fleet save « Enchaîner » : plus de pause. Quitter l’action (autre page, rechargement, autre flotte envoyée) l’arrête tout de suite. La touche la relance depuis le corps où tu te trouves, jusqu’au dernier de la liste, puis reprend au premier'], ['fix', 'Collecte : une banque changée pendant une Collecte est prise en compte tout de suite'], ['fix', 'Expéditions : une sonde est ajoutée dans tous les univers ; l’enchaînement sans planète d’expédition définie ouvre bien le corps suivant après chaque envoi ; la barre de capacité se lit par rapport au butin maximal d’expédition'], ['fix', 'Convertisseur Ogotcha : le bouton « C » des rapports de combat ouvre la bonne adresse, avec la clé du rapport déjà remplie'], ['fix', 'Page Flotte : vers la lune ou la planète du même endroit, la mission par défaut des réglages est gardée à l’étape d’envoi'], ['fix', 'Galaxie : la fiche flottante d’un joueur reste ouverte après un clic sur une de ses positions'], ['fix', 'Fin totale de la file de construction : elle s’affiche aussi quand un niveau est ajouté par la flèche verte'], ['fix', 'Garder le zoom (téléphone) : le zoom repris ne diminue plus à chaque page ni à chaque ajout à une liste'], ['imp', 'Affichage : messages d’expédition (couleur selon la taille, image de l’objet trouvé, épuisement sur quatre niveaux), bulle lisible au clic sur une flèche de flotte du menu des planètes, contour rouge pour un espionnage, bannière d’évènement décalée, tableau « Joueurs épinglés » non coupé, « disponible dans » sur la ligne Σ, boutons du dock spatial sur une ligne, simulateur d’anomalies plus court, textes trop gros et barre des raccourcis sur téléphone']]],
         ['Bêta 1.2.121', '23/12/2026', [['new', 'PC ⇄ téléphone : les réglages et todolists se synchronisent d’eux-mêmes. Les notes sont lues dès l’ouverture du jeu sur un appareil, et chaque réglage et chaque todolist garde sa propre date : la modification la plus récente gagne. Une copie est gardée avant tout remplacement (« Annuler la réception »).'], ['new', 'Rapports de combat : un bouton « C », à côté de API, ouvre le rapport dans le convertisseur choisi dans les réglages.'], ['new', 'Phalange : bouton « Simuler » sur chaque flotte vue.'], ['new', 'Expéditions : la durée sur place, le système visé et la vitesse sont repris pour les suivantes ; dans une série, le modèle du premier envoi vaut pour tous les corps.'], ['new', 'Simulateur d’anomalie : bonus forme de vie de chaque vaisseau et classe pris en compte ; vagues et pertes côte à côte avec les images des vaisseaux, total avec la consommation de deutérium et le coût en MSU.'], ['new', 'Téléphone : réglage « Garder le zoom » (Interface).'], ['imp', 'Le script n’agit plus comme si une touche avait été pressée : sans Q, L, S, F ou E, aucune Collecte, série ni fleet save n’est préremplie. Sans touche, la page Flotte propose seulement la lune ou la planète du même endroit ; le réglage « Banque proposée » est retiré.'], ['imp', 'Série d’expéditions : une interruption la met en pause ; L ou « Reprendre » la relance dans les 5 minutes au même corps.'], ['imp', 'Vue Galaxie : avec les filtres du jeu, une position vide qui porte une anomalie, ou des débris au-dessus du seuil des réglages, ressort en entier au lieu d’être grisée.'], ['imp', 'Fiche d’un vaisseau ou d’une défense : le champ « Nombre » garde le nombre tapé au-dessus du maximum constructible.'], ['imp', 'Affichage : icône des bonus de forme de vie du classement, carte des gains sur la vue Empire, boutons du simulateur d’anomalie.'], ['fix', 'Alerte ghost 👻 : les vaisseaux partis sont lus au moment de l’envoi, la porte de saut et la page Flotte mettent à jour les vaisseaux à quai.'], ['fix', 'Ghost à l’heure : « Envoyer » et Entrée attendent la fin du réglage de la cible ; un message prévient si le retour réel tombe bien plus tôt.'], ['fix', 'Anomalies : les débris recyclés sur place par les Faucheurs sont comptés dans le gain.'], ['fix', 'Bilan des gains : la classe des jours passés n’est plus inventée, et l’image à partager reprend la période affichée.'], ['fix', 'Fleet save (touche E) : la mission réglée est bien sélectionnée vers une position 16. Touche P : mission et durée conservées à l’étape d’envoi.'], ['fix', 'Série d’expéditions avec une flotte réglée à la main : la même flotte est reproposée jusqu’au nombre voulu sur le corps.'], ['fix', 'Page Flotte : survoler une planète du menu ne change plus la destination, seul un clic la fixe.']]],
