@@ -1,5 +1,5 @@
 {
-  "version": "1.2.180",
+  "version": "1.2.213",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -13,12 +13,16 @@
     "1.2.121",
     "1.2.167",
     "1.2.176",
-    "1.2.180"
+    "1.2.180",
+    "1.2.213"
   ],
   "notes": [
-    "Ghost à l’heure : plus de recalculs en boucle, champ heure utilisable sur iPhone",
-    "Rentabilité : Centre de collecte intergalactique proposé",
-    "Gains d’anomalies : MSU séparés en ressources et vaisseaux gagnés",
-    "Empire : graphique « Total » réparé, fret total du compte"
+    "Nouvelle carte des détails d’une flotte (événements, phalange, menu des planètes)",
+    "Liste des événements regroupée par heure d’arrivée",
+    "Distribution (touche D) : la Collecte à l’envers",
+    "Raccourcis désactivables et raccourcis personnalisés",
+    "Synchronisation PC ⇄ téléphone plus rapide",
+    "Anomalies : rappel de flotte, antimatière dans les gains",
+    "Correctifs téléphone : zoom gardé, porte de saut"
   ]
 }
