@@ -1,5 +1,5 @@
 {
-  "version": "1.2.213",
+  "version": "1.2.235",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -14,15 +14,15 @@
     "1.2.167",
     "1.2.176",
     "1.2.180",
-    "1.2.213"
+    "1.2.213",
+    "1.2.235"
   ],
   "notes": [
-    "Nouvelle carte des détails d’une flotte (événements, phalange, menu des planètes)",
-    "Liste des événements regroupée par heure d’arrivée",
-    "Distribution (touche D) : la Collecte à l’envers",
-    "Raccourcis désactivables et raccourcis personnalisés",
-    "Synchronisation PC ⇄ téléphone plus rapide",
-    "Anomalies : rappel de flotte, antimatière dans les gains",
-    "Correctifs téléphone : zoom gardé, porte de saut"
+    "Chantier spatial et Défense : bouton « Répéter × »",
+    "Séries d’astres sur les raccourcis perso",
+    "Distribution sans seuil, avec la production du trajet",
+    "Expéditions : flotte plus jamais réduite au minimum par erreur",
+    "Fleet save copié : la cible suit chaque astre",
+    "Gains : total MSU des vaisseaux gagnés et perdus"
   ]
 }
