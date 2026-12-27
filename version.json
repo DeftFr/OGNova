@@ -1,5 +1,5 @@
 {
-  "version": "1.2.299",
+  "version": "1.2.302",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -17,14 +17,12 @@
     "1.2.213",
     "1.2.235",
     "1.2.254",
-    "1.2.299"
+    "1.2.299",
+    "1.2.302"
   ],
   "notes": [
-    "« Mes envois » : le nouveau menu Flotte (fleet save, envois préparés, expéditions, collecte, distribution)",
-    "Thèmes de couleurs, et « Crée ton thème »",
-    "Cloche de fin de file de construction",
-    "Population requise : manque et attente estimée",
-    "Anomalies : type gardé entre PC et téléphone",
-    "Téléphone plus fluide, notes de synchro plus courtes"
+    "Todolist : les niveaux du centre de contrôle ne sont plus effacés en visitant une autre planète",
+    "Todolist : la fenêtre ne remonte plus en haut quand on retire un niveau",
+    "Todolist : icônes des bâtiments du centre de contrôle"
   ]
 }

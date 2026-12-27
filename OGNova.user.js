@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.299
+// @version      1.2.302
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -2151,7 +2151,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.299';
+    const VERSION = '1.2.302';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -6523,9 +6523,9 @@
             const lvEl = t.querySelector('.targetlevel') || t.querySelector('.level');
             const level = parseInt(lvEl?.getAttribute('data-value'));
             if (!Number.isFinite(level)) return;
-            // Centre de contrôle (4001+) : commun au compte, on nettoie la todolist de tous les corps.
-            const shared = Number(id) >= 4000 && Number(id) < 5000;
-            for (const pid of shared ? Object.keys(all) : [cur]) {
+            /* 1.2.300 (DeftFr : liste perdue) : le centre de contrôle (4001+) a ses niveaux par planète (lu sur Orion : 0 sur une
+               planète récente). Seul l'astre courant est nettoyé ; avant, une planète avancée vidait la liste des autres. */
+            for (const pid of [cur]) {
                 const block = all[pid]?.[id];
                 if (!block) continue;
                 for (const key of Object.keys(block)) if (!key.startsWith('x') && level >= Number(key)) { delete block[key]; changed = true; }
@@ -6863,6 +6863,10 @@
     let ptRefreshAt = 0;
     function openPlanetTodo(pid) {
         pid = String(pid);
+        /* 1.2.301 (DeftFr) : la fenêtre est redessinée à chaque action ; on garde la position de défilement pour le même astre. */
+        const ptSel = `.${NS}-ptLeft, .${NS}-ptPicks, .${NS}-modalBox, .${NS}-modalBody, .${NS}-ptGrid`;
+        const ptOld = document.getElementById(MODAL_ID);
+        const ptKeep = ptOld && ptOld.dataset.ptPid === pid ? [...ptOld.querySelectorAll(ptSel)].map(el => el.scrollTop) : null;
         /* 1.2.172 : à l'ouverture, relecture du stock si elle date de plus d'une minute (une fois par ouverture, au plus toutes les 30 s). */
         try {
             const age = Date.now() - num(pmLoad(PM_RES_KEY, { time: 0 }).time);
@@ -6909,7 +6913,9 @@
                 <div class="${NS}-ptFoot"><button type="button" class="${NS}-pillBtn" data-pt-dup>Dupliquer vers toutes les planètes</button></div></div></div>`;
         openModal('', html);
         const box = document.getElementById(MODAL_ID); if (!box) return;
+        box.dataset.ptPid = pid;
         box.querySelector(`.${NS}-modalBox`)?.classList.add(`${NS}-ptBox`);
+        if (ptKeep) { const put = () => [...box.querySelectorAll(ptSel)].forEach((el, i) => { if (ptKeep[i]) el.scrollTop = ptKeep[i]; }); put(); requestAnimationFrame(put); }
         box.querySelector(`.${NS}-modalHead`)?.remove();
         const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = `${NS}-close ${NS}-ptClose`; closeBtn.textContent = '✕'; closeBtn.addEventListener('click', closeGains); box.querySelector(`.${NS}-ptTop`)?.appendChild(closeBtn);
         const save = () => { convoySet(pid, [...picked]); openPlanetTodo(pid); };
@@ -7084,6 +7090,8 @@
     const empIcon = (id, title) => {
         const t = esc(title || empName(id));
         const cls = techClass(id);
+        /* 1.2.302 (DeftFr) : centre de contrôle (4001 à 4007), image de la planche du jeu par sa position (relevée sur Orion). */
+        if (Number(id) >= 4001 && Number(id) <= 4007 && document.querySelector('.sprite_small, #planetList')) return `<i class="${NS}-eIcon ${NS}-eSprite sprite sprite_small small" style="background-position:${((Number(id) - 4001) * 5.26).toFixed(2)}% 77.16%!important" title="${t}"></i>`;
         if (cls && document.querySelector('.sprite_small, #planetList')) return Number(id) >= 10000
             ? `<i class="${NS}-eIcon ${NS}-eSprite ${NS}-eLfSprite lifeformsprite sprite_small small ${cls}" title="${t}"></i>` // planche FdV : positions en px → zoom
             : `<i class="${NS}-eIcon ${NS}-eSprite sprite sprite_small small ${cls}" title="${t}"></i>`;
@@ -15184,6 +15192,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.302', '27/12/2026', [['fix', 'Todolist : les niveaux du centre de contrôle prévus sur une planète ne sont plus effacés en visitant une planète plus avancée.'], ['fix', 'Todolist : la fenêtre ne remonte plus en haut quand on retire un niveau ou qu’on modifie le convoi.'], ['fix', 'Todolist : les bâtiments du centre de contrôle ont leur icône.']]],
         ['Bêta 1.2.299', '27/12/2026', [['new', '« Mes envois » devient le menu Flotte (première icône de la barre au-dessus des planètes) : fleet save, envois préparés (anciens raccourcis perso), expéditions, collecte et distribution dans une seule liste. Chaque ligne ouvre sa fiche avec ses réglages, sa touche et le choix de ses astres ; les limiteurs, le vaisseau et la mission par défaut y sont aussi. Les Réglages perdent la catégorie Expéditions'], ['new', 'Envois préparés : série sur tous les astres en un choix, et réglage différent pour un astre précis'], ['new', 'Distribution : tu peux choisir les astres où les transporteurs vont stationner. Sans choix, toutes les planètes hors banques sont servies comme avant'], ['new', 'Thèmes de couleurs (Réglages › Interface) : Menthe, Bleu nuit, Ambre, Lavande, Graphite, Océan, Nébuleuse, Cuivre, et « Crée ton thème » avec tes 5 couleurs'], ['new', 'Constructions : une cloche sur la ligne « file » prévient à la fin de toute la file'], ['new', 'Carte des flottes du menu des planètes : une carte « Total » additionne les vaisseaux et le fret de toutes les flottes'], ['new', 'Population requise (bâtiments et technologies des formes de vie) : la pastille affiche ce qu’il manque et une attente estimée, et suit le niveau visé dans le panneau des coûts'], ['fix', 'Anomalies par type : une anomalie ouverte sur un appareil et récupérée sur un autre, ou comptée par son message, garde son type au lieu de « type non relevé »'], ['fix', 'Collecte après une Distribution : tous les transporteurs posés par la Distribution repartent'], ['fix', 'Fin de file estimée : les durées mémorisées d’un astre sont corrigées quand sa vitesse de construction change (nanites, robots)'], ['imp', 'Synchronisation PC ⇄ téléphone : notes plus courtes (souvent une note de moins). Rien n’est perdu, les réglages et les todolists restent dans les notes'], ['imp', 'Fluidité sur téléphone : affichage des nombres plus rapide, boutons placés en un seul calcul, largeur de la page posée dès le début du chargement'], ['fix', 'Affichage : la fiche joueur épinglée reste ouverte d’une page à l’autre sur téléphone et revient après un autre volet ; la barre d’icônes au-dessus des planètes revient quand le jeu redessine la liste']]],
         ['Bêta 1.2.254', '27/12/2026', [['new', 'Page Flotte : sous la barre de capacité, le fret disponible (tous les vaisseaux présents) et le fret nécessaire sont affichés en permanence, même sans vaisseau sélectionné'], ['new', 'Panneau des coûts : toucher la plage « 0 → 61 » pour taper directement le niveau visé ; la plage peut aller jusqu’à 300 niveaux au-dessus (était 60)'], ['new', 'Ping du serveur à côté de l’horloge : temps de réponse de la page chargée, en secondes, gris, ambre à partir de 1 s, rouge clair à partir de 2 s'], ['imp', 'Raccourcis perso : bouton ⛓ sur chaque raccourci (Réglages › Clavier › Touches) pour choisir directement les astres de sa série'], ['imp', 'Tableau d’espionnage : le bouton Attaquer ouvre la page Flotte avec la cible et la mission, sans présélectionner de vaisseau'], ['fix', 'Gains d’anomalies comptés en double entre PC et téléphone : une anomalie collectée sur un appareil n’est plus recomptée quand son message de livraison est lu sur l’autre. Les doublons déjà enregistrés sont retirés'], ['fix', 'Synchronisation PC ⇄ téléphone : les anciennes notes « OGNova sync 1/2 » laissées par une écriture interrompue sont effacées à l’écriture suivante'], ['fix', 'Todolist : sans assez de transporteurs, le fret chargé est ramené à ce que les vaisseaux peuvent emporter. Ajouter des vaisseaux à la main ne vide plus les ressources'], ['fix', 'Bâtiments de forme de vie N2/N3 : la population requise s’affiche dans la pastille rose en haut de l’image, en orange quand la planète n’en a pas assez'], ['imp', 'Affichage : livraisons de récompense des anomalies en doré dans les événements, barre de raccourcis à contour menthe, plus de place sous la page et sous les volets sur téléphone, technologies du simulateur d’anomalie non coupées sur téléphone, bandeau de la fiche joueur au premier plan']]],
         ['Bêta 1.2.235', '26/12/2026', [['new', 'Chantier spatial et Défense : bouton « Répéter × » sous la case Nombre. Il remet le même lot dans la file de construction autant de fois que demandé (100 au plus), un ajout après l’autre'], ['new', 'Séries sur les raccourcis perso : dans le mode de sélection du menu des planètes, chaque raccourci perso a sa pastille. Tu touches les astres dans l’ordre, chaque appui ajoute un envoi ; la touche du raccourci prépare l’envoi, et après ton envoi la série ouvre l’astre suivant'], ['new', 'Gains : le total MSU des vaisseaux gagnés et perdus s’affiche dans le titre de la carte'], ['imp', 'Distribution : plus de seuil, toutes les planètes hors banques sont servies ; le stock est relu au lancement et le nombre de transporteurs compte ce que la planète produit pendant le trajet'], ['fix', 'Expéditions : touche pressée alors que la page Flotte finit de se charger, la flotte pouvait être réduite au minimum du palier. Le nombre de transporteurs est calculé avec la capacité de fret mémorisée'], ['fix', 'Fleet save copié sur toutes les planètes ou toutes les lunes : la cible suit chaque astre (position 16 de son propre système, sa lune ou sa planète)'], ['fix', 'Fleet save et raccourcis perso : la vitesse réglée est aussi posée sur la barre de vitesse du jeu, les paliers de 5 % (classe Général) sont proposés partout, et modifier un raccourci ne vide plus sa série d’astres'], ['fix', 'Todolist avec « soustraire le stock de la planète » : il pouvait manquer 1 unité de chaque ressource à l’arrivée. Le manque est arrondi vers le haut, avec 1 000 de marge par ressource'], ['fix', 'Liste des événements : les titres de tranche horaire suivent l’heure affichée, les flottes d’un autre jour ont leur propre titre, et une flotte dont l’aller et le retour tombent dans la même heure compte une fois'], ['imp', 'Affichage : sur téléphone, la bannière de droite est posée à sa place dès le chargement, la page ne bouge plus une seconde fois']]],
