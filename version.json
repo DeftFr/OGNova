@@ -1,5 +1,5 @@
 {
-  "version": "1.2.302",
+  "version": "1.2.400",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -18,11 +18,16 @@
     "1.2.235",
     "1.2.254",
     "1.2.299",
-    "1.2.302"
+    "1.2.302",
+    "1.2.400"
   ],
   "notes": [
-    "Todolist : les niveaux du centre de contrôle ne sont plus effacés en visitant une autre planète",
-    "Todolist : la fenêtre ne remonte plus en haut quand on retire un niveau",
-    "Todolist : icônes des bâtiments du centre de contrôle"
+    "Optimisation : quelle technologie monter en premier, bouton ⚖ sur chaque vaisseau",
+    "Anomalies : alerte quand la récompense finale est disponible",
+    "Empire : onglet Records et items actifs avec leur durée",
+    "Nouvelle fiche joueur, plus lisible",
+    "Touches J et K pour passer d’un astre choisi à l’autre",
+    "Menu des planètes : le fret d’une flotte rentrée s’ajoute sans visite",
+    "Corrections sur les séries d’expéditions et l’affichage"
   ]
 }

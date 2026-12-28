@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.2.302
+// @version      1.2.400
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -306,8 +306,11 @@
     function handleMessage(msgEl) {
         const id = msgEl.getAttribute('data-msg-id');
         const raw = msgEl.querySelector('.rawMessageData');
-        if (!id || !raw || state.seen[id]) return false;
+        if (!id || !raw) return false;
         if (raw.getAttribute('data-raw-shared') === 'true' || msgEl.getAttribute('data-shared') === 'true') return false;
+        /* 1.2.314 : records (plus grosse trouvaille). Un message déjà compté mais encore visible est repris : c'est un maximum, sans double compte. */
+        try { if (recFromMessage(raw) && state.seen[id]) save(); } catch (e) { console.warn('[OGNova] records', e); }
+        if (state.seen[id]) return false;
         const type = raw.getAttribute('data-raw-messagetype') || raw.getAttribute('data-raw-messageType');
         if (!['41', '25', '48', '32', '76', '61'].includes(type)) return false;
         const when = msgDay(raw);
@@ -418,6 +421,81 @@
     }
 
     // Combat en un tour (type 48) : seules les pertes comptent (comme OGLight, sonde seule ignorée).
+    /* 1.2.320 : une récompense d'anomalie qui n'est ni une ressource ni un vaisseau : artefacts ou expérience d'une race (balisage jamais vu, mots-clés). */
+    function rewardExtraOf(el) {
+        if (!el) return null;
+        let t = ''; try { t = `${(el.outerHTML || '').slice(0, 400)} ${el.textContent || ''}`.toLowerCase(); } catch (e) { t = ''; }
+        if (/art[eé]fact|artifact/.test(t)) return 'art';
+        if (!/xp|exp[eé]rience|lifeform|humain|human|rock|m[eé]ca|kaelesh/.test(t)) return null;
+        return /humain|human|lifeform1\b/.test(t) ? 'xp1' : /rock|lifeform2\b/.test(t) ? 'xp2' : /m[eé]ca|lifeform3\b/.test(t) ? 'xp3' : /kaelesh|lifeform4\b/.test(t) ? 'xp4' : 'xp0';
+    }
+    function recBump(k, v, d, x) {
+        v = num(v); if (!(v > 0)) return false;
+        state.rec = state.rec || {};
+        if (state.rec[k] && num(state.rec[k].v) >= v) return false;
+        state.rec[k] = { v, d, ...(x ? { x } : {}) };
+        return true;
+    }
+    /* Records en forme courte pour la synchro : { clé: [valeur, jour] }, triés pour une empreinte stable. */
+    /* 1.2.323 : records d'anomalie compris (leur détail ne voyage que 7 jours, le record doit donc voyager lui-même). */
+    function recPack() { let all = state.rec || {}; try { all = records(); } catch (e) { all = state.rec || {}; } const o = {}; for (const k of Object.keys(all).sort()) o[k] = [num(all[k].v), all[k].d || '']; return o; }
+    function recFromMessage(raw) {
+        const type = raw.getAttribute('data-raw-messagetype') || raw.getAttribute('data-raw-messageType');
+        if (type !== '41' && type !== '61') return false;
+        const when = msgDay(raw); if (!when) return false;
+        const at = name => raw.getAttribute('data-raw-' + name);
+        let ch = false;
+        if (type === '41') {
+            const res = json(at('resourcesgained'));
+            if (res) { ch = recBump('exM', res.metal, when.key) || ch; ch = recBump('exC', res.crystal, when.key) || ch; ch = recBump('exD', res.deuterium, when.key) || ch; ch = recBump('exDM', res.darkMatter ?? res.darkmatter, when.key) || ch; }
+            if ((at('expeditionresult') || '').toLowerCase() === 'shipwrecks') { const sh = {}; addShips(sh, json(at('technologiesgained'))); const n = Object.values(sh).reduce((a, b) => a + num(b), 0); ch = recBump('exShips', n, when.key, sh) || ch; for (const [sid, sn] of Object.entries(sh)) ch = recBump('exS' + sid, sn, when.key) || ch; }
+        } else { ch = recBump('fdvArt', at('artifactsfound'), when.key) || ch; ch = recBump('fdvXp', at('lifeformgainedexperience'), when.key) || ch; const lf = num(at('lifeform')); if (lf >= 1 && lf <= 4) ch = recBump('fdvXp' + lf, at('lifeformgainedexperience'), when.key) || ch; }
+        return ch;
+    }
+    /* 1.2.321 (ApO Strophe) : records repris d'un export d'OGame Tracker (« v2-export »), compte de l'univers et du joueur en cours.
+       Un record n'est remplacé que par une valeur plus grande. */
+    function importTrackerRecords(data) {
+        if (typeof data === 'string') data = json(data);
+        if (!data || !Array.isArray(data.accounts)) return { ok: false, why: 'Ce fichier n’est pas un export d’OGame Tracker.' };
+        const m = /^s(\d+)-([a-z]+)\./.exec(location.host) || [];
+        const accs = data.accounts.filter(a => a && String(a.serverId) === m[1] && String(a.language) === m[2]);
+        const acc = accs.find(a => String(a.playerId) === String(playerId)) || (accs.length === 1 ? accs[0] : null);
+        if (!acc) return { ok: false, why: 'Aucun compte de cet univers dans ce fichier.' };
+        const dk = t => { const d = new Date(num(t)); return isNaN(d) ? '' : dayKey(d); };
+        const LF = { humans: 1, rocktal: 2, mechas: 3, kaelesh: 4 };
+        let read = 0; const keys = new Set();
+        const bump = (k, v, d, x) => { if (recBump(k, v, d, x)) keys.add(k); };
+        for (const e of acc.expeditions || []) {
+            if (!e) continue; read++;
+            const d = dk(e.date);
+            if (e.resources) { bump('exM', e.resources.metal, d); bump('exC', e.resources.crystal, d); bump('exD', e.resources.deuterium, d); }
+            if (e.darkMatter) bump('exDM', e.darkMatter, d);
+            if (e.fleet && typeof e.fleet === 'object') { const sh = {}; for (const [id, n] of Object.entries(e.fleet)) if (!isNaN(id) && num(n) > 0) { sh[id] = num(n); bump('exS' + id, n, d); } bump('exShips', Object.values(sh).reduce((a, b) => a + b, 0), d, sh); }
+        }
+        for (const e of acc.lifeformDiscoveries || []) {
+            if (!e) continue; read++;
+            const d = dk(e.date);
+            if (e.artifacts) bump('fdvArt', e.artifacts, d);
+            if (e.experience) { bump('fdvXp', e.experience, d); if (LF[e.lifeform]) bump('fdvXp' + LF[e.lifeform], e.experience, d); }
+        }
+        const changed = keys.size; if (changed) save();
+        return { ok: true, read, changed, name: String(acc.playerName || '') };
+    }
+    /* Records à afficher : ceux des messages, plus ceux des anomalies calculés depuis l'historique par anomalie. */
+    function records() {
+        const out = JSON.parse(JSON.stringify(state.rec || {}));
+        const put = (k, v, d, x) => { if (v > 0 && !(out[k] && out[k].v >= v)) out[k] = { v, d, ...(x ? { x } : {}) }; };
+        for (const [d, day] of Object.entries(state.days || {})) for (const e of day?.anomaly?.events || []) {
+            if (!e) continue;
+            /* 1.2.319 (DeftFr) : plus grosse anomalie en valeur MSU, ressources et vaisseaux compris. */
+            put('anRes', Math.round(msu(e.res) + msu(shipsRes(e.ships || {}, num(state.settings.shipPct) / 100))), d, { type: e.type || '', kind: e.kind || '' });
+            put('anShips', Object.values(e.ships || {}).reduce((a, b) => a + num(b), 0), d, { ...(e.ships || {}) });
+            for (const [k, key] of [['m', 'anM'], ['c', 'anC'], ['d', 'anD'], ['li', 'anLi'], ['dm', 'anDM']]) put(key, num(e.res?.[k]), d);
+            for (const [sid, sn] of Object.entries(e.ships || {})) put('anS' + sid, num(sn), d);
+            for (const [xk, xv] of Object.entries(e.x || {})) put(xk === 'art' ? 'anArt' : 'anXp' + xk.slice(2), num(xv), d);
+        }
+        return out;
+    }
     function handleOneShot(raw, when) {
         const lostObj = json(raw.getAttribute('data-raw-shipslost')) || {};
         const ids = Object.keys(lostObj);
@@ -472,7 +550,7 @@
     }
     try { anomalyDedupe(); } catch (e) { console.warn('[OGNova] doublons d’anomalie', e); }
     function handleRewardMessage(msgEl, raw, when) {
-        const gain = {}, ships = {}, other = {};
+        const gain = {}, ships = {}, other = {}, extra = {};
         msgEl.querySelectorAll('.loot-item').forEach(item => {
             const icon = item.querySelector('resource-icon, lithium-icon, technology-icon') || item.firstElementChild;
             const amount = parseAmount(item.querySelector('.amount')?.textContent);
@@ -480,7 +558,7 @@
             const k = rewardKeyOf(icon);
             if (k?.res) add(gain, k.res, amount);
             else if (k?.ship) add(ships, k.ship, amount);
-            else add(other, (item.textContent || '?').trim().slice(0, 30), amount);
+            else { add(other, (item.textContent || '?').trim().slice(0, 30), amount); const xk = rewardExtraOf(item); if (xk) add(extra, xk, amount); }
         });
         const sig = gainSignature(gain);
         /* 1.2.298 : le message cite la position de l'anomalie (premier lien du texte) ; elle retrouve le type relevé sur la carte. */
@@ -507,7 +585,7 @@
         for (const [k, v] of Object.entries(ships)) add(a.ships, k, v);
         for (const [k, v] of Object.entries(other)) add(a.other, k, v);
         a.fromMessages = num(a.fromMessages) + 1;
-        a.events = a.events || []; a.events.push({ type: known?.type || '', kind: known?.kind || '', level: num(known?.level), cost: 0, src: 'msg', ...(pos ? { pos } : {}), res: { ...gain }, ships: { ...ships } }); if (a.events.length > 60) a.events.shift();
+        a.events = a.events || []; a.events.push({ type: known?.type || '', kind: known?.kind || '', level: num(known?.level), cost: 0, src: 'msg', ...(pos ? { pos } : {}), res: { ...gain }, ships: { ...ships }, ...(Object.keys(extra).length ? { x: { ...extra } } : {}) }); if (a.events.length > 60) a.events.shift();
         return true;
     }
 
@@ -931,12 +1009,12 @@
         const icon = line.querySelector('technology-icon');
         if (icon) for (const [attr, id] of Object.entries(ICON_TO_SHIP)) if (icon.hasAttribute(attr)) return { ship: id, amount };
         const name = (line.querySelector('.rewardName')?.textContent || 'autre').trim();
-        return { other: name, amount };
+        return { other: name, amount, extra: rewardExtraOf(line) };
     }
 
     // Récompenses d'une liste de lignes « .rewardLine » (carte de mission ou fenêtre de confirmation).
     function readRewardLines(lines) {
-        const out = { res: {}, ships: {}, other: {}, n: 0 };
+        const out = { res: {}, ships: {}, other: {}, extra: {}, n: 0 };
         lines.forEach(line => {
             if (line.classList?.contains('rewardLineEmpty')) return;
             const r = readRewardLine(line);
@@ -944,7 +1022,7 @@
             out.n++;
             if (r.res) add(out.res, r.res, r.amount);
             else if (r.ship) add(out.ships, r.ship, r.amount);
-            else add(out.other, r.other, r.amount);
+            else { add(out.other, r.other, r.amount); if (r.extra) add(out.extra, r.extra, r.amount); }
         });
         return out;
     }
@@ -1058,7 +1136,7 @@
         a.n++;
         // Historique par anomalie (type, PvE/PvP, coût, gains) pour le Bilan « Anomalies par type ».
         let ev = null;
-        if (meta) { a.events = a.events || []; ev = { ...meta, res: { ...rewards.res }, ships: { ...rewards.ships } }; a.events.push(ev); if (a.events.length > 60) a.events.shift(); }
+        if (meta) { a.events = a.events || []; ev = { ...meta, res: { ...rewards.res }, ships: { ...rewards.ships }, ...(Object.keys(rewards.extra || {}).length ? { x: { ...rewards.extra } } : {}) }; a.events.push(ev); if (a.events.length > 60) a.events.shift(); }
         for (const [k, v] of Object.entries(rewards.res)) add(a.res, k, v);
         for (const [k, v] of Object.entries(rewards.ships)) add(a.ships, k, v);
         for (const [k, v] of Object.entries(rewards.other)) add(a.other, k, v);
@@ -1493,9 +1571,36 @@
         state.classOverrides = { ...(inc.classOverrides || {}), ...(state.classOverrides || {}) };
         state.sync = { ...(state.sync || {}), peers: next };
         out.updated = upd.size;
+        /* 1.2.322 : records reçus de l'autre appareil, repris s'ils sont plus grands */
+        try { if (inc.r && typeof inc.r === 'object') for (const [k, v] of Object.entries(inc.r)) if (Array.isArray(v) && /^[a-zA-Z]+\d*$/.test(k) && recBump(k, v[0], String(v[1] || ''))) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
         try { if (inc.mm && typeof inc.mm === 'object') metaMerge(inc.mm); if (metaEnrich()) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
         try { if (anomalyDedupe()) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
+        try { syncLandMerge(inc.ld); } catch { /* rien */ }
         return out;
+    }
+    // 1.2.343 (ApO : ghost envoyé du PC, stocks des lunes à zéro sur le téléphone) : les arrivées de flottes avec du fret, notées par le
+    // menu des planètes (clé pmLand), voyagent aussi. L'autre appareil, qui n'a pas vu ces flottes, ajoute leur fret à l'heure d'arrivée.
+    // Forme : { idÉvénement: [corps, heure en s, métal, cristal, deutérium, réglé] } ; « réglé » = déjà compris dans une lecture du jeu.
+    const SYNC_LAND_KEY = `oglBilan:${location.host}:${playerId}:pmLand`, SYNC_LAND_MAX = 12 * 3600e3;
+    function syncLandRead() { try { const o = JSON.parse(localStorage.getItem(SYNC_LAND_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; } catch { return {}; } }
+    function syncLandPack() {
+        const now = Date.now(), out = {};
+        for (const [id, e] of Object.entries(syncLandRead())) if (e && e.key && Array.isArray(e.c) && num(e.t) > now - SYNC_LAND_MAX) out[id] = [e.key, Math.round(num(e.t) / 1000), ...[0, 1, 2].map(i => Math.round(num(e.c[i]))), e.done ? 1 : 0];
+        return out;
+    }
+    function syncLandNew() { const sent = state.sync?.ldSent || {}; return Object.entries(syncLandPack()).some(([id, v]) => sent[id] == null || sent[id] !== v[5]); }
+    function syncLandMerge(inc) {
+        if (!inc || typeof inc !== 'object') return 0;
+        const now = Date.now(), cur = syncLandRead(), sent = { ...(state.sync?.ldSent || {}) }; let n = 0;
+        for (const [id, v] of Object.entries(inc)) {
+            if (!Array.isArray(v) || v.length < 5) continue;
+            const t = num(v[1]) * 1000; if (!(t > now - SYNC_LAND_MAX)) continue;
+            const old = cur[id];
+            if (old) { if (v[5] && !old.done) { old.done = 1; sent[id] = 1; n++; } continue; }
+            cur[id] = { key: String(v[0]), t, c: [num(v[2]), num(v[3]), num(v[4])], x: 1, ...(v[5] ? { done: 1 } : {}) }; sent[id] = v[5] ? 1 : 0; n++;
+        }
+        if (n) { try { localStorage.setItem(SYNC_LAND_KEY, JSON.stringify(cur)); } catch { return 0; } state.sync = { ...(state.sync || {}), ldSent: sent }; try { window.dispatchEvent(new CustomEvent('ogGains:landings')); } catch { /* rien */ } }
+        return n;
     }
     function syncPayload(me, maxDays) {
         const peers = state.sync?.peers || {};
@@ -1511,7 +1616,7 @@
         const seenFrom = Date.now() / 1000 - 8 * 86400;
         const ids = Object.keys(state.seen).filter(i => num(state.seen[i]) >= seenFrom), numeric = ids.every(i => /^\d+$/.test(i));
         let prev = 0; const seen = numeric ? ids.map(Number).sort((a, b) => a - b).map(v => { const d = v - prev; prev = v; return d; }) : ids;
-        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen, ...(state.mm && Object.keys(state.mm).length ? { mm: state.mm } : {}), ...(state.sync?.x ? { x: state.sync.x } : {}) };
+        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen, ...(state.mm && Object.keys(state.mm).length ? { mm: state.mm } : {}), ...(Object.keys(recPack()).length ? { r: recPack() } : {}), ...(state.sync?.x ? { x: state.sync.x } : {}), ...(Object.keys(syncLandPack()).length ? { ld: syncLandPack() } : {}) };
     }
     let syncBusy = false;
     // 1.2.6 (DeftFr) : réglages et todolists voyagent aussi par les notes, mais seulement sur demande (« Envoyer ») : l'appareil qui
@@ -1629,7 +1734,7 @@
     // 1.2.35 (DeftFr : « à chaque modification ») : empreintes de ce qui voyage. Une synchro part dès qu'une empreinte a changé
     // depuis le dernier envoi (gains, réglages, todolists, limiteurs, fleet save), plus seulement une fois par heure.
     const syncHash = str => { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return `${str.length}:${h}`; };
-    function syncGFp() { try { const keys = Object.keys(state.days).sort().slice(-SYNC_DAYS); return syncHash(JSON.stringify([keys.map(k => state.days[k]), state.classOverrides || {}, ...(state.mm && Object.keys(state.mm).length ? [Object.entries(state.mm).map(([k, v]) => [k, v.type, v.kind, v.level])] : [])])); } catch { return ''; } }
+    function syncGFp() { try { const keys = Object.keys(state.days).sort().slice(-SYNC_DAYS); return syncHash(JSON.stringify([keys.map(k => state.days[k]), state.classOverrides || {}, ...(state.mm && Object.keys(state.mm).length ? [Object.entries(state.mm).map(([k, v]) => [k, v.type, v.kind, v.level])] : []), ...(Object.keys(recPack()).length ? [recPack()] : [])])); } catch { return ''; } }
     function syncXFp() { try { const x = syncXSnapshot(''); const gs = { ...x.gs }; return syncHash(JSON.stringify([x.keys, gs])); } catch { return ''; } }
     function syncPushSettings(onStep) { syncXTouch(); { const now = Date.now(), kt = {}; for (const id of Object.keys(state.sync?.kf || {})) kt[id] = now; state.sync = { ...(state.sync || {}), kt }; } const x = { ...syncXSnapshot(syncDeviceId()), man: 1 }; state.sync = { ...(state.sync || {}), x, xT: x.t }; save(); return syncNotes(onStep); }
     async function syncNotes(onStep, opts) {
@@ -1703,6 +1808,7 @@
             const dead = [...new Set([...indexes.map(n => n.id), ...reuse.filter(id => !ids.includes(id)), ...orphans])];
             if (dead.length) { const body = new URLSearchParams(); dead.forEach(id => body.append('delIds[]', String(id))); body.append('deleteMode', '1'); await notesPost('deleteNotes', body).catch(e => { warn = warn || `ancienne note non effacée (${e.message})`; }); }
             const total = Object.keys(state.days).length;
+            { const ldSent = {}; for (const [id, v] of Object.entries(syncLandPack())) ldSent[id] = v[5]; state.sync = { ...(state.sync || {}), ldSent }; }
             state.sync = { ...(state.sync || {}), gFp: syncGFp(), xFp: syncXFp(), idxId: num(idxR?.id) || 0, last: { time: Date.now(), notes: chunks.length, size: chunks.reduce((a, c) => a + c.length, 0), days: Math.min(maxDays, total), total, from, warn, ...merged } };
             save();
             return state.sync.last;
@@ -1718,6 +1824,7 @@
     function syncDirty() {
         const sy = state.sync || {};
         if (syncGFp() !== sy.gFp) return true;
+        try { if (syncLandNew()) return true; } catch { /* rien */ }
         if (num(sy.xT) > 0) { try { syncXTouch(); } catch { /* rien */ } return sy.xFp != null && syncXFp() !== sy.xFp; }
         // Jamais relié : le premier envoi est dû si cet appareil a quelque chose à partager.
         try { return syncXHas(syncXSnapshot(syncDeviceId()).keys); } catch { return false; }
@@ -1776,6 +1883,8 @@
         classOf,
         msu,
         summary,
+        records,
+        importRecords: importTrackerRecords,
         toOglStats,
         setClass,
         settings: () => ({ ...state.settings }),
@@ -2151,7 +2260,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.2.302';
+    const VERSION = '1.2.400';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -2344,7 +2453,8 @@
                 // Bonus FdV utiles aux expéditions (mêmes champs qu'OGLight updateLFBonuses) : classe Explorateur (603) et « ResultBooster ».
                 out.expe = { classBonus: (Number(json?.data?.characterclasses?.['603']?.totalBonus?.characterClass) || 0) * 100, resBonus: (Number(json?.data?.expedition?.ResultBooster?.totalBonus?.ResultBooster) || 0) * 100, cls: playerClassKey() };
                 // Bonus FdV par vaisseau (fractions : 0,57 = +57 %) et bonus FdV sur la classe, pour le simulateur d'anomalie.
-                out.ships = {}; for (const [id, v] of Object.entries(json?.data?.ships || {})) { const b = v?.totalBonus || {}; const o = { w: Number(b.weapon) || 0, s: Number(b.shield) || 0, a: Number(b.armor) || 0, f: Number(b.fuel) || 0 }; if (o.w || o.s || o.a || o.f) out.ships[id] = o; }
+                out.ships = {}; for (const [id, v] of Object.entries(json?.data?.ships || {})) { const b = v?.totalBonus || {}; const o = { w: Number(b.weapon) || 0, s: Number(b.shield) || 0, a: Number(b.armor) || 0, f: Number(b.fuel) || 0, sp: Number(b.speed) || 0, c: Number(b.cargo) || 0 }; if (o.w || o.s || o.a || o.f || o.sp || o.c) out.ships[id] = o; }
+                out.shipsV = 2; /* 1.2.384 : vitesse et fret par vaisseau aussi */
                 out.clsLf = { warrior: Number(json?.data?.characterclasses?.['602']?.totalBonus?.characterClass) || 0 };
                 if (Object.keys(out.species).length) localStorage.setItem(LF_LEVEL_KEY, JSON.stringify(out));
                 return out;
@@ -2945,6 +3055,16 @@
         const freshScore = t => scores[t] && Date.now() - (scores[t].time || 0) < HS_FRESH;
         const military = scores[3]?.value || 0;
         const flight = loadFlight();
+        /* 1.2.366 : nombre de chaque vaisseau militaire et défense (à quai + en vol), pour la section « Techs de combat ». */
+        const combatUnits = {};
+        for (const b of [...planets, ...moons.values()]) for (const id of [...IDS.militaryShips, ...IDS.defences]) { const n = num(b?.[id]); if (n > 0) combatUnits[id] = (combatUnits[id] || 0) + n; }
+        for (const [id, n] of Object.entries(flight?.ships || {})) if (IDS.militaryShips.includes(Number(id)) && num(n) > 0) combatUnits[id] = (combatUnits[id] || 0) + num(n);
+        /* 1.2.369 : tous les vaisseaux (civils compris) et le niveau de chaque laboratoire, pour la fenêtre « Optimisation ». */
+        const shipUnits = {};
+        for (const b of [...planets, ...moons.values()]) for (const id of [...IDS.militaryShips, ...IDS.civilShips]) { const n = num(b?.[id]); if (n > 0) shipUnits[id] = (shipUnits[id] || 0) + n; }
+        for (const [id, n] of Object.entries(flight?.ships || {})) if (num(n) > 0 && (IDS.militaryShips.includes(Number(id)) || IDS.civilShips.includes(Number(id)))) shipUnits[id] = (shipUnits[id] || 0) + num(n);
+        const labLevels = planets.map(b => num(b?.[31])).filter(v => v > 0).sort((a, b) => b - a);
+        const labList = planets.map(b => ({ coords: String(b?.coords || '?'), lvl: num(b?.[31]) }));
         const flightFresh = flight && Date.now() - flight.time < 6 * 3600e3;
         // Flotte en vol par type (civil / militaire) d'après Mouvements.
         const flightCivil = flight ? Object.entries(flight.ships || {}).reduce((t, [id, n]) => t + (IDS.civilShips.includes(Number(id)) ? unitPoints(Number(id), n) : 0), 0) : 0;
@@ -3008,6 +3128,7 @@
             indestructibles: Math.max(total, sum) - values.moonBuildings - ships - acc.defences,
             source: src,
             researchLevels: researchBody,
+            combatUnits, shipUnits, labLevels, labList,
         };
     }
 
@@ -3202,7 +3323,7 @@
     function dayIncome(day) {
         const ratio = expeShipRatio() / 100;
         const ignoreLoss = expeIgnoreLoss();
-        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], anomalyLost: [0, 0, 0], anomalyShips: [0, 0, 0], lithium: 0, lithiumOut: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, expeCount: num(day.expe?.count), anomalyCount: 0, conso: num(day.conso), keys: [], fields: [], ships: {}, occ: { ...(day.expe?.occurence || {}) },
+        const out = { expe: [0, 0, 0], raid: [0, 0, 0], anomaly: [0, 0, 0], anomalyLost: [0, 0, 0], anomalyShips: [0, 0, 0], expeShips: [0, 0, 0], expeShipsFull: [0, 0, 0], expeLost: [0, 0, 0], lithium: 0, lithiumOut: 0, lithiumGained: 0, lithiumFound: 0, scanLi: 0, expeCount: num(day.expe?.count), anomalyCount: 0, conso: num(day.conso), keys: [], fields: [], ships: {}, occ: { ...(day.expe?.occurence || {}) },
             disco: day.discovery?.count ? { n: num(day.discovery.count), occ: day.discovery.occurence || {}, art: num(day.discovery.artefacts), xp: day.discovery.xp || {} } : null,
             anomEvents: Array.isArray(day.anomaly?.events) ? day.anomaly.events : [] };
         for (const k of Object.keys(day)) if (/lith|^li($|[^a-z])/i.test(k)) out.lithium += num(day[k]);
@@ -3239,6 +3360,8 @@
                     // Pertes des combats d'anomalie (vagues PvP) : comptées à part pour la table « par type ».
                     if (isAnomaly && sign < 0) { out.anomalyLost[0] += c[0] * num(value); out.anomalyLost[1] += c[1] * num(value); out.anomalyLost[2] += c[2] * num(value); }
                     if (isAnomaly && sign > 0) { out.anomalyShips[0] += c[0] * num(value); out.anomalyShips[1] += c[1] * num(value); out.anomalyShips[2] += c[2] * num(value); }
+                    /* 1.2.392 : part des vaisseaux dans les gains d'expédition (au taux réglé, et à 100 %), et vaisseaux perdus. */
+                    if (target === out.expe) [0, 1, 2].forEach(i => { if (sign > 0) { out.expeShips[i] += c[i] * f; out.expeShipsFull[i] += c[i] * num(value); } else out.expeLost[i] += c[i] * num(value); });
                 }
             }
         }
@@ -3450,10 +3573,18 @@
         const n = rows.length || 1;
         const cell = (v, cls) => `<td class="${NS}-${cls}">${v ? fmt(v) : '<span class="' + NS + '-muted">0</span>'}</td>`;
         const line = (name, count, v, extra = '') => `<tr><td>${name}</td><td>${count == null ? '–' : fmt(count)}</td>${cell(v[0], 'm')}${cell(v[1], 'c')}${cell(v[2], 'd')}<td><b>${fmt(msu(v))}</b></td>${extra}</tr>`;
+        /* 1.2.392 (suggestion d'un joueur, forme choisie par DeftFr) : sous-lignes repliables, ressources trouvées / vaisseaux gagnés / vaisseaux perdus. */
+        const z3 = x => x || [0, 0, 0], neg = v => v.map(x => -x), any = v => v.some(x => Math.abs(x) >= 1), subOpen = uiState().histSub || {};
+        const eSh = sum(x => z3(x.expeShips)), eFull = sum(x => z3(x.expeShipsFull)), eLost = sum(x => z3(x.expeLost)), aSh = sum(x => z3(x.anomalyShips)), aLost = sum(x => z3(x.anomalyLost));
+        const subLine = (k, name, v, tip) => `<tr class="${NS}-hSub" data-sub-of="${k}"${subOpen[k] ? '' : ' hidden'}${tip ? ` title="${esc(tip)}"` : ''}><td>${name}</td><td></td>${cell(v[0], 'm')}${cell(v[1], 'c')}${cell(v[2], 'd')}<td>${fmt(msu(v))}</td><td></td></tr>`;
+        const subs = (k, tot, sh, lost, shName, shTip) => any(sh) || any(lost) ? subLine(k, 'Ressources trouvées', tot.map((v, i) => v - sh[i] + lost[i])) + (any(sh) ? subLine(k, shName, sh, shTip) : '') + (any(lost) ? subLine(k, 'Vaisseaux perdus', neg(lost)) : '') : '';
+        const subE = subs('expe', expe, eSh, expeIgnoreLoss() ? [0, 0, 0] : eLost, `Vaisseaux gagnés${expeShipRatio() < 100 ? ` <small>à ${Math.round(expeShipRatio())} %</small>` : ''}`, expeShipRatio() < 100 ? `À 100 % de leur coût : ${fmtUnitTxt(msu(eFull))} MSU` : '');
+        const subA = subs('ano', anomaly, aSh, aLost, 'Vaisseaux gagnés', '');
+        const subHead = (k, html, sub) => sub ? html.replace('<tr><td>', `<tr class="${NS}-hSubHead${subOpen[k] ? ` ${NS}-open` : ''}" data-hist-sub="${k}" title="Cliquer pour séparer ressources et vaisseaux"><td><i class="${NS}-hSubArr">▸</i> `) + sub : html;
         const table = `<table class="${NS}-table ${NS}-histTable"><thead><tr><th></th><th>Nb</th><th>${resIcon('m')} Métal</th><th>${resIcon('c')} Cristal</th><th>${resIcon('d')} Deut.</th><th>MSU</th><th>Li dépensé</th></tr></thead><tbody>
-            ${line('Expéditions', nExpe, expe, '<td>–</td>')}
+            ${subHead('expe', line('Expéditions', nExpe, expe, '<td>–</td>'), subE)}
             ${line('Combats et débris', null, raid, '<td>–</td>')}
-            ${line('Anomalies', nAno, anomaly, `<td>${li ? '−' + fmt(li) : '–'}</td>`)}
+            ${subHead('ano', line('Anomalies', nAno, anomaly, `<td>${li ? '−' + fmt(li) : '–'}</td>`), subA)}
             ${rows.length > 1 ? line(`Moyenne <small>${rows.length} j</small>`, nExpe / n, total.map(v => v / n), `<td>${li ? '−' + fmt(li / n) : '–'}</td>`) : ''}
             <tr class="${NS}-sep">${line('Total', null, total, `<td>${li ? '−' + fmt(li) : '–'}</td>`).slice(4)}
             </tbody></table>`;
@@ -3531,20 +3662,35 @@
             const legend = Object.entries(occ).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div><i style="background:${OCC_COLOR[k] || '#888'}"></i><span>${OCC_LABEL[k] || k}</span><b>${v}</b><em>${(v / occTotal * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</em></div>`).join('');
             pie = `<div class="${NS}-pieBox"><svg viewBox="0 0 120 120" class="${NS}-pie">${arcs}<text x="60" y="56" text-anchor="middle" class="${NS}-pieN">${occTotal}</text><text x="60" y="70" text-anchor="middle" class="${NS}-pieL">expéditions</text></svg><div class="${NS}-pieLegend">${legend}</div></div>`;
         }
+        /* 1.2.392 (DeftFr) : second camembert, MSU gagnés par source ; un clic sur Expéditions ou Anomalies montre le détail ressources / vaisseaux. */
+        let pie2 = '';
+        {
+            /* 1.2.393 (DeftFr) : les parts ressources et vaisseaux sont directement dans le camembert. */
+            const eL = expeIgnoreLoss() ? [0, 0, 0] : eLost, eRes = msu(expe.map((v, i) => v - eSh[i] + eL[i])) - msu(eL), aRes = msu(anomaly.map((v, i) => v - aSh[i] + aLost[i])) - msu(aLost);
+            const pct = expeShipRatio() < 100 ? `comptés à ${Math.round(expeShipRatio())} % · à 100 % : ${fmtUnitTxt(msu(eFull))} MSU` : '';
+            const parts = [['Expé · ressources', eRes, '#86edfd', ''], ['Expé · vaisseaux', msu(eSh), '#00d99c', pct], ['Anomalies · ressources', aRes, '#c79bff', ''], ['Anomalies · vaisseaux', msu(aSh), '#7f8cff', ''], ['Combats et débris', msu(raid), '#f0b44c', '']].filter(x => x[1] > 0), tot2 = parts.reduce((a, x) => a + x[1], 0);
+            if (tot2 > 0) {
+                const R = 44, C = 2 * Math.PI * R; let off = 0;
+                const arcs = parts.map(([lab, v, col]) => { const len = v / tot2 * C, seg = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${col}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"><title>${lab} : ${fmtUnitTxt(v)} MSU (${Math.round(v / tot2 * 100)} %)</title></circle>`; off += len; return seg; }).join('');
+                const leg = parts.map(([lab, v, col, tip]) => `<div${tip ? ` title="${esc(tip)}"` : ''}><i style="background:${col}"></i><span>${lab}</span><b>${fmt(v)}</b><em>${(v / tot2 * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</em></div>`).join('');
+                pie2 = `<div class="${NS}-pieBox ${NS}-pie2"><svg viewBox="0 0 120 120" class="${NS}-pie">${arcs}<text x="60" y="56" text-anchor="middle" class="${NS}-pieN" style="font-size:15px">${fmtUnitTxt(tot2)}</text><text x="60" y="70" text-anchor="middle" class="${NS}-pieL">MSU gagnés</text></svg><div class="${NS}-pieLegend">${leg}</div></div>`;
+            }
+        }
         const totalMsu = msu(total), expeMsu = msu(expe), anoMsu = msu(anomaly);
         const selCls = rows.length === 1 ? rows[0].cls : null;
         const chip = (label, value, sub, accent, icon = '') => `<div class="${NS}-chip ${NS}-chip-${accent}">${icon}<div><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ''}</div></div>`;
         const chips = rows.length ? [
             chip(rows.length > 1 ? 'MSU par jour' : 'Total MSU', fmt(rows.length > 1 ? totalMsu / n : totalMsu), rows.length > 1 ? `${fmt(totalMsu)} sur ${rows.length} j` : (selCls ? CLASS_LABEL[selCls] : ''), 'total', selCls ? classIcon(selCls, true) : ''),
             chip('MSU par expédition', nExpe ? fmt(expeMsu / nExpe) : '–', rows.length > 1 ? `${(nExpe / n).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} expé / j` : `${nExpe} expé`, 'expe'),
+            chip(rows.length > 1 ? 'MSU anomalies par jour' : 'MSU des anomalies', nAno || anoMsu ? fmt(rows.length > 1 ? anoMsu / n : anoMsu) : '–', rows.length > 1 ? `${fmt(anoMsu)} sur ${rows.length} j` : `${fmt(nAno)} anomalie(s)`, 'ano'),
             chip('MSU par lithium', li ? (anoMsu / li).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) : '–', nAno ? `${fmt(nAno)} collecte(s)${li ? `, ${fmt(li)} Li` : ''}` : '', 'ano'),
-        ].join('') + (dmGained(rows.map(x => x.dt)) ? chip('Antimatière récoltée', `+${fmt(dmGained(rows.map(x => x.dt)))}`, rows.length > 1 ? `sur ${rows.length} j` : 'expéditions, anomalies', 'li') : '') : '';
+        ].join('') : '';
         const card = (title, body, extra = '') => `<div class="${NS}-card"><div class="${NS}-cardHead"><h4>${title}</h4>${extra}</div>${body}</div>`;
         return `<div class="${NS}-histBar"><div class="${NS}-pills">${modes}</div>
                 <div class="${NS}-pills"><button type="button" class="${NS}-pillBtn" data-hist-month="${prev}">‹</button><b>${first.toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' })}</b><button type="button" class="${NS}-pillBtn" data-hist-month="${next}">›</button></div><div class="${NS}-pills"><button type="button" class="${NS}-pillBtn" data-day-img title="Résumé de la période affichée (${esc(label)}) en image, à coller dans Discord">🖼 ${HIST_IMG[st.mode]}</button></div></div>
             <div class="${NS}-cal">${days.join('')}</div>
             <div class="${NS}-periodTitle">${esc(label)}</div>
-            ${rows.length ? `<div class="${NS}-topRow">${pie}<div class="${NS}-chips">${chips}</div></div>` : `<div class="${NS}-info">Aucune statistique pour ${esc(label)}.</div>`}
+            ${rows.length ? `<div class="${NS}-topRow">${pie}${pie2}<div class="${NS}-chips">${chips}</div></div>` : `<div class="${NS}-info">Aucune statistique pour ${esc(label)}.</div>`}
             ${rows.length ? card('Détail', table) : ''}
             ${shipList ? card('Vaisseaux gagnés et perdus', `<div class="${NS}-ships">${shipList}</div>`, shipTotHtml) : ''}
             ${discoHtml ? card('Découvertes', discoHtml) : ''}
@@ -4107,8 +4253,295 @@
             `;
     }
 
+    /* 1.2.364 (Le Nooby, rendu validé par DeftFr) : un niveau d'Armes, Bouclier ou Protection vaut-il mieux que des vaisseaux ?
+       Niveau L → L+1 : +1/(10+L) sur la caractéristique ; hypothèse : chaque tech pèse un tiers de la force de la flotte.
+       Tout est compté en ressources (métal + cristal + deutérium), comme les points du bilan. */
+    const COMBAT_TECHS = [[109, 'Armes', 'attaque', [800, 200, 0]], [110, 'Bouclier', 'bouclier', [200, 600, 0]], [111, 'Protection', 'coque', [1000, 0, 0]]];
+    function combatRows(d) {
+        /* 1.2.365 (DeftFr) : les défenses profitent aussi des techs. */
+        const ships = Math.max(0, num(d.ships?.militaryShips)) * 1000, def = Math.max(0, num(d.values?.defences)) * 1000, fleet = ships + def;
+        /* 1.2.366 (DeftFr) : poids tirés de la composition réelle. Attaque, bouclier et coque de base additionnés ;
+           Armes = moitié de la force, Bouclier et Protection se partagent l'autre moitié selon leur part de la résistance. */
+        const tot = { 109: 0, 110: 0, 111: 0 };
+        for (const [id, n] of Object.entries(d.combatUnits || {})) { const st = COMBAT_STATS[id], c = UNIT_COST[id]; if (!st || !c) continue; tot[109] += st[0] * n; tot[110] += st[1] * n; tot[111] += (c[0] + c[1]) / 10 * n; }
+        /* 1.2.382 (DeftFr) : le bouclier se recharge à chaque tour, il est compté sur les 6 tours d'un combat. */
+        const sh6 = tot[110] * 6, res = sh6 + tot[111];
+        const w = tot[109] > 0 && res > 0 ? { 109: .5, 110: .5 * sh6 / res, 111: .5 * tot[111] / res } : { 109: 1 / 3, 110: 1 / 3, 111: 1 / 3 };
+        const rows = COMBAT_TECHS.map(([id, label, what, base]) => {
+            const lvl = num(d.researchLevels?.[id]), cost = base.map(v => v * Math.pow(2, lvl)), sum = cost[0] + cost[1] + cost[2];
+            const bonus = 1 / (10 + lvl), share = bonus * w[id], equiv = fleet * share;
+            return { id, label, what, lvl, cost, sum, bonus, add: tot[id] * 0.1, now: tot[id] * (1 + lvl / 10), w: w[id], equiv, from: sum / share, ok: equiv >= sum, ratio: sum ? equiv / sum : 0 };
+        });
+        const best = rows.filter(x => x.ok).sort((a, b) => b.ratio - a.ratio)[0];
+        if (best) best.best = true;
+        return { fleet, ships, def, rows };
+    }
+    /* 1.2.369 (DeftFr) : ordre des techs à monter « à l'instant T ». Classées par apport pour 1 G dépensé quand l'apport a une valeur
+       en ressources (combat = vaisseaux équivalents ; Hyperespace = soute gagnée, en vaisseaux par défaut) ; propulsion et Réseau de
+       recherche sont listés ensuite avec leur gain (temps de vol, temps de recherche), sans valeur. Vitesses et soutes de base, sans bonus de classe ni FdV. */
+    const OPT_COST = { 114: [0, 4000, 2000], 115: [400, 0, 600], 117: [2000, 4000, 600], 118: [10000, 20000, 6000], 123: [240000, 400000, 160000] };
+    const OPT_CARGO = { 202: 5000, 203: 25000, 204: 50, 205: 100, 206: 800, 207: 1500, 208: 7500, 209: 20000, 211: 500, 213: 2000, 214: 1000000, 215: 750, 218: 10000, 219: 10000 };
+    const OPT_DRIVE = { 115: ['Combustion', .1], 117: ['Impulsion', .2], 118: ['Propulsion hyperespace', .3] };
+    function optDrive(id, lv) {
+        const c = lv(115), i = lv(117), h = lv(118);
+        switch (Number(id)) {
+            case 202: return i >= 5 ? [117, 10000] : [115, 5000];
+            case 203: return [115, 7500]; case 204: return [115, 12500]; case 205: return [117, 10000]; case 206: return [117, 15000];
+            case 207: return [118, 10000]; case 208: return [117, 2500];
+            case 209: return h >= 15 ? [118, 6000] : i >= 17 ? [117, 4000] : [115, 2000];
+            case 210: return [115, 100000000];
+            case 211: return h >= 8 ? [118, 5000] : [117, 4000];
+            case 213: return [118, 5000]; case 214: return [118, 100]; case 215: return [118, 10000]; case 218: return [118, 7000]; case 219: return [118, 12000];
+            default: return null;
+        }
+    }
+    /* 1.2.381 (DeftFr : « aider le joueur à choisir quelle tech faire en premier ») : plan des prochains niveaux de combat, en MSU.
+       Force gagnée = poids de la tech dans la force (composition réelle) × 1/(10 + niveau) ; à chaque étape on retient le niveau
+       qui apporte le plus de force par MSU. « Même force en vaisseaux » = ce pourcentage de la valeur MSU de la flotte et des défenses. */
+    function optPlan(d, max) {
+        const r = msuRatio(), base = combatRows(d), w = {}, lv = {};
+        for (const x of base.rows) { w[x.id] = x.w; lv[x.id] = x.lvl; }
+        let fleet = 0;
+        for (const [id, n] of Object.entries(d.combatUnits || {})) if (UNIT_COST[id]) fleet += toMsu(UNIT_COST[id], r) * n;
+        const steps = []; let cum = 0;
+        for (let n = 0; n < max; n++) {
+            const c = COMBAT_TECHS.map(([id, label, what, b]) => { const cost = toMsu(b.map(v => v * Math.pow(2, lv[id])), r), gain = w[id] / (10 + lv[id]); return { id, label, what, lvl: lv[id], cost, gain, eff: gain / cost }; }).sort((a, b) => b.eff - a.eff)[0];
+            cum += c.gain; lv[c.id]++;
+            steps.push({ ...c, cum, equiv: fleet * c.gain, tech: fleet * c.gain >= c.cost, from: c.cost / c.gain });
+        }
+        return { fleet, w, steps };
+    }
+    function optSpeed(d) {
+        const r = msuRatio(), lv = id => num(d.researchLevels?.[id]), units = d.shipUnits || {};
+        /* Propulsion : temps de vol en 1/√vitesse ; le vaisseau le plus lent de la flotte de combat fixe sa vitesse. */
+        const speedOf = id => { const dr = optDrive(id, lv); return dr ? dr[1] * (1 + OPT_DRIVE[dr[0]][1] * lv(dr[0])) : 0; };
+        const owned = Object.keys(units).map(Number).filter(id => units[id] > 0 && optDrive(id, lv));
+        const slow = owned.filter(id => IDS.militaryShips.includes(id)).sort((a, b) => speedOf(a) - speedOf(b))[0];
+        return [115, 117, 118].map(id => {
+            const k = OPT_DRIVE[id][1], l = lv(id), gain = 1 - Math.sqrt((1 + k * l) / (1 + k * (l + 1))), cost = toMsu(OPT_COST[id].map(v => v * Math.pow(2, l)), r);
+            const who = owned.filter(s => optDrive(s, lv)[0] === id);
+            return { id, label: OPT_DRIVE[id][0], lvl: l, gain, cost, who, brake: !!(slow && optDrive(slow, lv)[0] === id), slow, eff: who.length ? gain / cost : -1 };
+        }).sort((a, b) => b.eff - a.eff);
+    }
+    function optHtml(d) {
+        const { fleet, w, steps } = optPlan(d, 6), sp = optSpeed(d), one = steps[0], s1 = sp[0] && sp[0].who.length ? sp[0] : null;
+        const pc = (v, n) => nfmt(v * 100, n, n), tag = x => `<i class="${NS}-irnTag ${NS}-opK${x.id}">${esc(x.label)}</i>`;
+        const br = sp.find(x => x.brake);
+        const ban = `<div class="${NS}-opBan">${empIcon(one.id, one.label)}<div><b>Combat : ${esc(one.label)} ${one.lvl + 1} en premier</b><small>Le niveau qui renforce le plus ta flotte et tes défenses pour son coût.</small></div><div class="${NS}-opBanR"><span class="${NS}-cbPill${one.tech ? '' : ' ' + NS + '-cbNo'}">${one.tech ? 'Tech moins chère que des vaisseaux' : 'Vaisseaux moins chers'}</span>${one.tech ? '' : `<small>la tech passe devant à partir de ${fmt(one.from)} de flotte</small>`}</div></div>`
+            + (s1 ? `<div class="${NS}-opBan ${NS}-opBan2">${empIcon(s1.id, s1.label)}<div><b>Vitesse : ${esc(s1.label)} ${s1.lvl + 1} en premier</b><small>Le niveau qui fait gagner le plus de temps de vol pour son coût.</small></div>${br && br !== s1 ? `<div class="${NS}-opBanR"><small>Ta flotte de combat dépend de ${esc(br.label)}<br>(${esc(empName(br.slow))}, le plus lent)</small></div>` : ''}</div>` : '');
+        const body = steps.map((x, i) => `<tr${i ? '' : ` class="${NS}-cbBest"`}><td class="${NS}-muted">${i + 1}</td><td>${tag(x)} ${x.lvl} → <b>${x.lvl + 1}</b></td><td>+${pc(x.gain, 2)} %</td><td class="${NS}-opCum">+${pc(x.cum, 1)} %</td><td>${fmt(x.cost)}</td><td>${fmt(x.equiv)}</td><td><span class="${NS}-cbPill${x.tech ? '' : ' ' + NS + '-cbNo'}">${x.tech ? 'Tech' : 'Vaisseaux'}</span></td></tr>`).join('');
+        const sbody = sp.map((x, i) => `<tr class="${!i && x.who.length ? `${NS}-cbBest` : ''}${x.who.length ? '' : ` ${NS}-opOff`}"><td class="${NS}-muted">${x.who.length ? i + 1 : '·'}</td><td>${tag(x)} ${x.lvl} → <b>${x.lvl + 1}</b></td><td>${x.who.length ? `−${pc(x.gain, 1)} %` : '—'}</td><td>${fmt(x.cost)}</td><td class="${NS}-opWho">${x.who.length ? esc(x.who.map(s => empName(s)).join(', ')) : 'Aucun de tes vaisseaux'}${x.brake ? ` <b class="${NS}-cbNo">flotte de combat</b>` : ''}</td></tr>`).join('');
+        return `${ban}<div class="${NS}-opH"><b>Combat : ordre des prochains niveaux</b><span>Flotte et défenses <b>${fmt(fleet)}</b></span></div>
+            <div class="${NS}-opParts"><span>Part de chaque tech dans ta force</span><div>${[[109, 'Armes'], [111, 'Protection'], [110, 'Bouclier']].map(([id, n]) => `<i class="${NS}-opK${id}" style="flex:${Math.max(w[id], .08)} 1 0">${n} ${pc(w[id], 0)} %</i>`).join('')}</div></div>
+            <table class="${NS}-table ${NS}-cb ${NS}-op"><thead><tr><th>#</th><th>À faire</th><th>Force gagnée</th><th>Force cumulée</th><th>Coût (MSU)</th><th>Même force<br>en vaisseaux</th><th>Le moins cher</th></tr></thead><tbody>${body}</tbody></table>
+            <div class="${NS}-opH"><b>Vitesse : ordre des prochains niveaux</b></div>
+            <table class="${NS}-table ${NS}-cb ${NS}-op"><thead><tr><th>#</th><th>À faire</th><th>Temps de vol</th><th>Coût (MSU)</th><th>Tes vaisseaux concernés</th></tr></thead><tbody>${sbody}</tbody></table>`;
+    }
+    /* 1.2.384 (DeftFr) : comment améliorer un vaisseau (vitesse, puissance, fret) avec les recherches classiques et les recherches FdV actives.
+       Table FdV fournie par DeftFr (28/12/2026) : [id, nom, vaisseaux ('all' = tous sauf l'Étoile de la mort, 'civil'), % par niveau, effet].
+       Effet « all5 » = coque, bouclier, armes, fret et vitesse (fiches « Infos tech » du jeu). Seules les recherches de niveau > 0 sur une planète sont proposées.
+       Coûts sans les réductions FdV ; le gain d'un niveau FdV suit le bonus de niveau de la forme de vie de la planète. */
+    const SHIP_LF = [
+        [13205, 'Révision complète (chasseur léger)', [204], .3, 'all5'], [11209, 'Chasseur léger Mk II', [204], .3, 'all5'],
+        [12208, 'Renforcement à cristaux ioniques', [205], .3, 'all5'], [14209, 'Surcadençage (chasseur lourd)', [205], .3, 'all5'],
+        [13209, 'Révision complète (croiseur)', [206], .3, 'all5'], [11210, 'Croiseur Mk II', [206], .3, 'all5'],
+        [13212, 'Révision complète (vaisseau de bataille)', [207], .3, 'all5'], [14216, 'Surcadençage (vaisseau de bataille)', [207], .3, 'all5'],
+        [13214, 'Révision complète (traqueur)', [215], .3, 'all5'], [11216, 'Traqueur Mk II', [215], .3, 'all5'],
+        [11214, 'Bombardier Mk II', [211], .3, 'all5'], [13215, 'Révision complète (bombardier)', [211], .3, 'all5'],
+        [11215, 'Destructeur Mk II', [213], .3, 'all5'], [13216, 'Révision complète (destructeur)', [213], .3, 'all5'],
+        [13208, 'Technique de recyclage expérimental', [209], 1, 'all5'], [14214, 'Surcadençage (grand transporteur)', [203], 1, 'all5'],
+        [13202, 'Moteur à plasma', 'all', .2, 'sp'], [11203, 'Moteur à fusion', 'civil', .5, 'sp'],
+        [12204, 'Extension d’espace fret', 'civil', .4, 'c'], [14206, 'Compresseur neuromodal', 'civil', .4, 'c'],
+    ];
+    const LF_RACE = { 11: 'Humains', 12: 'Rock’tal', 13: 'Mécas', 14: 'Kaeleshs' };
+    function shipOpt(d, sid) {
+        const r = msuRatio(), lv0 = id => num(d.researchLevels?.[id]), lf = loadLfLevels(), sb = lf.ships?.[sid] || {}, cls = playerClassKey();
+        const general = cls === 'warrior', miner = cls === 'miner', mil = IDS.militaryShips.includes(sid), kCls = 1 + (general ? num(lf.clsLf?.warrior) : 0);
+        const spB = general ? (mil || sid === 209 ? 1 : 0) : miner && (sid === 202 || sid === 203) ? 1 : 0, cB = general ? (sid === 209 || sid === 219 ? .2 : 0) : miner && (sid === 202 || sid === 203) ? .25 : 0;
+        const clsLv = general ? 2 : 0;
+        const dr = optDrive(sid, lv0), st = COMBAT_STATS[sid] || [0, 0], uc = UNIT_COST[sid] || [0, 0, 0];
+        const mult0 = { sp: dr ? 1 + OPT_DRIVE[dr[0]][1] * lv0(dr[0]) + num(sb.sp) + spB * kCls : 1, c: 1 + .05 * lv0(114) + num(sb.c) + cB * kCls, w: 1 + .1 * (lv0(109) + clsLv) + num(sb.w), s: 1 + .1 * (lv0(110) + clsLv) + num(sb.s), a: 1 + .1 * (lv0(111) + clsLv) + num(sb.a) };
+        const base = { sp: dr ? dr[1] : 0, c: OPT_CARGO[sid] || 0, w: st[0], s: st[1], a: (uc[0] + uc[1]) / 10 };
+        /* Candidats : add = ce que +1 niveau ajoute à chaque multiplicateur (en parts de la valeur de base). */
+        const mk = () => {
+            const list = [];
+            const classic = (id, cost, add) => list.push({ key: 'R' + id, src: 'Recherche', name: empName(id), sub: '', L: lv0(id), add, cost: L => toMsu(cost.map(v => v * Math.pow(2, L)), r) });
+            if (dr) classic(dr[0], OPT_COST[dr[0]], { sp: OPT_DRIVE[dr[0]][1] });
+            classic(109, COMBAT_TECHS[0][3], { w: .1 }); classic(110, COMBAT_TECHS[1][3], { s: .1 }); classic(111, COMBAT_TECHS[2][3], { a: .1 });
+            if (base.c) classic(114, OPT_COST[114], { c: .05 });
+            const lfc = (tid, name, src, pct, addOf) => { for (const row of d.rows || []) { const p = row.raw || {}, L = num(p[tid]); if (L <= 0) continue; const act = num(p.lifeform), eff = pct / 100 * lfTechMult(act, p, lf.species?.[act]?.level); list.push({ key: 'L' + tid, src, name, sub: LF_RACE[Math.floor(tid / 1000)] || '', coords: row.coords, L, add: addOf(eff), cost: L => toMsu(oneLevelCost(tid, L + 1), r) }); } };
+            for (const [tid, name, ships, pct, kind] of SHIP_LF) {
+                const ok = ships === 'all' ? sid !== 214 : ships === 'civil' ? IDS.civilShips.includes(sid) : ships.includes(sid);
+                if (ok) lfc(tid, name, 'FdV', pct, e => kind === 'all5' ? { sp: e, c: e, w: e, s: e, a: e } : kind === 'sp' ? { sp: e } : { c: e });
+            }
+            /* Renfort de classe : +0,2 % des bonus de la classe par niveau. */
+            if ((general || miner) && (spB || cB)) lfc(general ? 13218 : 12218, general ? 'Renforcement du général des Mécas' : 'Renfort du collecteur Rock’tal', 'Classe', .2, e => ({ sp: e * spB, c: e * cB }));
+            return list;
+        };
+        /* Plan d'une catégorie : à chaque étape, le niveau qui apporte le plus pour son coût ; on l'applique et on recommence. */
+        /* 1.2.389 (DeftFr) : cats = catégories comptées ; le score d'un niveau = somme de ses gains (un par catégorie) ÷ coût.
+           Une catégorie à plusieurs caractéristiques (puissance) compte pour leur moyenne. */
+        const plan = (cats, max, wts) => {
+            const list = mk(), m = { ...mult0 }, steps = [];
+            let wt = (wts || cats.map(() => 1)).filter((w, i) => cats[i].some(k => base[k])); { const t = wt.reduce((a, b) => a + b, 0) || 1; if (wts) wt = wt.map(w => w / t); }
+            cats = cats.map(keys => keys.filter(k => base[k])).filter(keys => keys.length);
+            if (!cats.length) return steps;
+            const gainOf = c => cats.reduce((t, keys, i) => t + wt[i] * keys.reduce((u, k) => u + num(c.add[k]) / m[k], 0) / keys.length, 0);
+            const cumOf = () => cats.map(keys => keys.reduce((u, k) => u + m[k] / mult0[k] - 1, 0) / keys.length);
+            for (let n = 0; n < 80; n++) { /* max = nombre de lignes après regroupement */
+                let best = null;
+                for (const c of list) { const g = gainOf(c); if (g <= 0) continue; const cost = c.cost(c.L); if (!best || g / cost > best.g / best.cost) best = { c, cost, g }; }
+                if (!best) break;
+                const c = best.c, last = steps[steps.length - 1], same = last && last.key === c.key && c.key[0] === 'L'; /* une recherche classique = une ligne par niveau (le coût double) */
+                if (!same && steps.length >= max) break;
+                for (const k of Object.keys(c.add)) m[k] += c.add[k];
+                const cums = cumOf();
+                if (same) { last.n++; last.cost += best.cost; last.cums = cums; last.to = Math.max(last.to, c.L + 1); last.from = Math.min(last.from, c.L); if (!last.where.includes(c.coords)) last.where.push(c.coords); }
+                else steps.push({ key: c.key, src: c.src, name: c.name, sub: c.sub, where: [c.coords], from: c.L, to: c.L + 1, n: 1, cums, cost: best.cost });
+                c.L++;
+            }
+            /* Gains d'une ligne = écart de cumul avec la ligne précédente (même base : la valeur de départ). */
+            steps.forEach((x, i) => { x.gains = x.cums.map((v, j) => v - (i ? steps[i - 1].cums[j] : 0)); x.cum = x.cums.reduce((t, v, j) => t + v * wt[j], 0); x.gain = x.gains.reduce((t, v, j) => t + v * wt[j], 0); });
+            return steps;
+        };
+        const allCats = [['sp'], ['w', 's', 'a'], ['c']];
+        /* 1.2.390 (DeftFr doutait de la somme brute) : poids [vitesse, puissance, fret] selon le rôle du vaisseau. */
+        const role = sid === 202 || sid === 203 ? [.3, .1, .6] : [208, 209, 210, 219].includes(sid) ? [.4, .1, .5] : [.3, .6, .1];
+        const roleShown = role.filter((w, i) => allCats[i].some(k => base[k])), roleT = roleShown.reduce((a, b) => a + b, 0) || 1;
+        return { mult: mult0, base, out: { all: plan(allCats, 5, role), wts: roleShown.map(w => w / roleT), cats: allCats.map((keys, i) => keys.some(k => base[k]) ? ['Vitesse', 'Puissance', 'Fret'][i] : null).filter(Boolean), sp: plan([['sp']], 3), pw: plan([['w', 's', 'a']], 3), c: plan([['c']], 3) }, drive: dr ? OPT_DRIVE[dr[0]][0] : '', n: num(d.shipUnits?.[sid]) || num(d.combatUnits?.[sid]), unit: toMsu(uc, r) };
+    }
+    function shipOptHtml(d, sid) {
+        const o = shipOpt(d, sid), pc = (v, n) => nfmt(v * 100, n, n);
+        const box = (lab, key) => o.base[key] ? `<div><span>${lab}</span><b>${nfmt(o.base[key] * o.mult[key], 0, 0)}</b><i>base ${nfmt(o.base[key], 0, 0)} · +${pc(o.mult[key] - 1, 0)} %</i></div>` : '';
+        const lvl = x => `${x.from} → <b>${x.to}</b>`; /* 1.2.387 (DeftFr) : plusieurs planètes → du niveau le plus bas au niveau atteint le plus haut */
+        const sub = x => { const w = x.where.filter(Boolean); return [x.sub, w.length > 1 ? `${w.length} planètes` : w[0] || ''].filter(Boolean).join(' · '); };
+        /* 1.2.394 (DeftFr) : puissance et fret, comparer chaque étape à l'achat de vaisseaux (même gain = gain × nombre possédé × coût unitaire). */
+        const eqv = o.n * o.unit, vs = x => { const e = x.gain * eqv, tech = x.cost <= e; return `<td style="white-space:nowrap"><b>${nfmt(Math.ceil(x.gain * o.n), 0, 0)}</b> <small>${fmt(e)}</small></td><td><span class="${NS}-cbPill${tech ? '' : ' ' + NS + '-cbNo'}" title="${tech ? 'La tech coûte moins que les vaisseaux qui donneraient le même gain' : 'Acheter des vaisseaux coûte moins pour le même gain'}${x.src === 'Recherche' ? ' (compté sur ce vaisseau seul ; la recherche profite aussi aux autres)' : ''}">${tech ? 'Tech' : 'Vaisseaux'}</span></td>`; };
+        const table = (title, rows, cmp) => rows.length ? `<div class="${NS}-opH"><b>${title}</b></div><table class="${NS}-table ${NS}-cb ${NS}-op ${NS}-shO"><thead><tr><th>#</th><th>Source</th><th>À faire</th><th>Niveau</th><th>Gain</th><th>Gain cumulé</th><th>Coût (MSU)</th>${cmp && eqv ? `<th title="Nombre de ${esc(empName(sid))} à construire pour le même gain, et leur coût en MSU">Même gain<br>en vaisseaux</th>` + '<th>Le moins cher</th>' : ''}</tr></thead><tbody>${rows.map((x, i) => `<tr${i ? '' : ` class="${NS}-cbBest"`}><td class="${NS}-muted">${i + 1}</td><td><i class="${NS}-irnTag ${NS}-shS${x.src[0]}">${x.src}</i></td><td>${esc(x.name)}${sub(x) ? ` <small>${esc(sub(x))}</small>` : ''}</td><td>${lvl(x)}</td><td>+${pc(x.gain, 2)} %</td><td class="${NS}-opCum">+${pc(x.cum, 2)} %</td><td>${fmt(x.cost)}</td>${cmp && eqv ? vs(x) : ''}</tr>`).join('')}</tbody></table>` : '';
+        const row0 = (x, i) => `<tr${i ? '' : ` class="${NS}-cbBest"`}><td class="${NS}-muted">${i + 1}</td><td><i class="${NS}-irnTag ${NS}-shS${x.src[0]}">${x.src}</i></td><td>${esc(x.name)}${sub(x) ? ` <small>${esc(sub(x))}</small>` : ''}</td><td>${lvl(x)}</td>`;
+        const all = o.out.all.length && o.out.cats.length > 1 ? `<div class="${NS}-opH"><b>Tout compris : ordre des prochaines étapes</b><span>poids : ${o.out.cats.map((c, i) => `${c.toLowerCase()} <b>${pc(o.out.wts[i], 0)} %</b>`).join(' · ')}</span></div><table class="${NS}-table ${NS}-cb ${NS}-op ${NS}-shO"><thead><tr><th>#</th><th>Source</th><th>À faire</th><th>Niveau</th>${o.out.cats.map(c => `<th>${c}</th>`).join('')}<th>Gain pondéré<br>cumulé</th><th>Coût (MSU)</th></tr></thead><tbody>${o.out.all.map((x, i) => `${row0(x, i)}${x.gains.map(g => `<td>${g > 0 ? `+${pc(g, 2)} %` : `<span class="${NS}-muted">—</span>`}</td>`).join('')}<td class="${NS}-opCum">+${pc(x.cum, 2)} %</td><td>${fmt(x.cost)}</td></tr>`).join('')}</tbody></table>` : '';
+        return `<div class="${NS}-shHead">${empIcon(sid, empName(sid))}<div class="${NS}-shName"><b>${esc(empName(sid))}</b><small>${o.n ? `${nfmt(o.n, 0, 0)} en ta possession` : 'aucun pour l’instant'}${o.drive ? ` · ${esc(o.drive)}` : ''}</small></div><div class="${NS}-shStats">${box('Vitesse', 'sp')}${box('Attaque', 'w')}${box('Bouclier', 's')}${box('Coque', 'a')}${box('Fret', 'c')}</div></div>
+            ${all}${table('Vitesse seule : ordre des prochaines étapes', o.out.sp)}${table('Puissance seule (attaque, bouclier, coque) : ordre des prochaines étapes', o.out.pw, true)}${table('Fret seul : ordre des prochaines étapes', o.out.c, true)}`;
+    }
+    function openShipOpt(sid, again) {
+        const d = compute();
+        openModal(`${empName(sid)} : optimisation`, d.error ? `<p>${esc(String(d.error))}</p>` : shipOptHtml(d, sid));
+        /* Bonus FdV par vaisseau lus avant la 1.2.384 : sans vitesse ni fret, on relit une fois l'export puis on redessine. */
+        if (!again && loadLfLevels().shipsV !== 2) refreshLfLevels(true).then(() => { try { openShipOpt(sid, true); } catch (e) { console.warn(e); } });
+    }
+    /* 1.2.371 (DeftFr, sur le modèle de son tableur) : plan du Réseau de recherche. Le temps de recherche suit 1/(1 + cumul des
+       laboratoires reliés) ; le réseau de niveau L relie les L+1 meilleurs laboratoires. À chaque étape on retient l'action qui
+       fait gagner le plus de temps par ressource dépensée : +1 sur le laboratoire relié le moins cher, ou +1 niveau de réseau
+       avec un laboratoire de plus amené au niveau du plus bas des reliés. */
+    function irnPlan(d, max) {
+        const labs = (d.labList || []).map(x => ({ ...x }));
+        let L = num(d.researchLevels?.[123]);
+        const labCost = l => 800 * Math.pow(2, l), irnCost = l => 800000 * Math.pow(2, l);
+        const view = () => { const o = [...labs].sort((a, b) => b.lvl - a.lvl), lk = o.slice(0, L + 1).filter(x => x.lvl > 0); return { o, lk, cum: lk.reduce((t, x) => t + x.lvl, 0) }; };
+        const sv = view(); const start = { cum: sv.cum, lvls: sv.lk.map(x => x.lvl) }; /* 1.2.372 : copie, les étapes modifient les mêmes objets */ const steps = [];
+        for (let n = 0; n < 400; n++) {
+            const { o, lk, cum } = view(); if (!lk.length) break;
+            const low = lk[lk.length - 1], cands = [];
+            cands.push({ lab: `${low.lvl}>${low.lvl + 1}`, txt: `Labo ${low.coords} : ${low.lvl} → ${low.lvl + 1}`, cost: labCost(low.lvl), cum2: cum + 1, run: () => { low.lvl++; } });
+            const free = o[L + 1];
+            if (free && lk.length === L + 1) {
+                if (free.lvl > 0) cands.push({ txt: `Réseau ${L} → ${L + 1}`, cost: irnCost(L), cum2: cum + free.lvl, run: () => { L++; } });
+                if (free.lvl < low.lvl) { let c = irnCost(L); for (let l = free.lvl; l < low.lvl; l++) c += labCost(l); const from = free.lvl, to = low.lvl; cands.push({ txt: `Réseau ${L} → ${L + 1} et labo ${free.coords} : ${from} → ${to}`, cost: c, cum2: cum + to, run: () => { L++; free.lvl = to; } }); }
+            }
+            for (const c of cands) { c.gain = 1 - (1 + cum) / (1 + c.cum2); c.eff = c.gain / c.cost; }
+            const best = cands.sort((a, b) => b.eff - a.eff)[0];
+            best.run(); const v = view();
+            /* 1.2.373 (DeftFr) : les laboratoires montés d'un même niveau à la suite sont regroupés en une ligne. */
+            const prev = steps[steps.length - 1];
+            if (best.lab && prev && prev.lab === best.lab) { prev.n++; prev.cost += best.cost; prev.gain = 1 - (1 + prev.cum0) / (1 + v.cum); prev.cum = v.cum; prev.lvls = v.lk.map(x => x.lvl); const [a, b] = best.lab.split('>'); prev.txt = `${prev.n} laboratoires : ${a} → ${b}`; }
+            else steps.push({ lab: best.lab || '', n: 1, cum0: cum, txt: best.txt, cost: best.cost, gain: best.gain, cum: v.cum, lvls: v.lk.map(x => x.lvl), net: L });
+            if (steps.length > (max || 10)) { steps.pop(); break; }
+        }
+        return { start: { cum: start.cum, lvls: start.lvls, net: num(d.researchLevels?.[123]) }, steps, planets: labs.length };
+    }
+    function irnHtml(d) {
+        const p = irnPlan(d, 10), base = 1 + p.start.cum;
+        /* 1.2.374 (DeftFr « Améliore le rendu ») : laboratoires regroupés par niveau (« 14 × 19 »), action sur deux lignes avec
+           une étiquette Réseau / Labos, tout sur une ligne par étape. */
+        const cells = a => { const g = new Map(); for (const v of a) g.set(v, (g.get(v) || 0) + 1); return `<span class="${NS}-irnL">${[...g.entries()].sort((x, y) => y[0] - x[0]).map(([v, n]) => `<i><b>${n}</b> × ${v}</i>`).join('')}</span>`; };
+        const act = x => { const net = !x.lab, parts = String(x.txt).split(' et '); return `<span class="${NS}-irnTag${net ? ` ${NS}-irnNet` : ''}">${net ? 'Réseau' : 'Labos'}</span><span class="${NS}-irnAct">${esc(parts[0].replace(/^Réseau /, 'Niveau '))}${parts[1] ? `<small>${esc(parts[1])}</small>` : ''}</span>`; };
+        const rows = p.steps.map((x, i) => `<tr${i === 0 ? ` class="${NS}-cbBest"` : ''}><td class="${NS}-muted">${i + 1}</td><td><span class="${NS}-irnDo">${act(x)}</span></td><td>${cells(x.lvls)}</td><td>${x.cum}</td><td>−${nfmt(x.gain * 100, 2, 2)} %</td><td><b class="${NS}-irnCum">−${nfmt((1 - base / (1 + x.cum)) * 100, 1, 1)} %</b></td><td>${fmt(x.cost)}</td></tr>`).join('');
+        return `<div class="${NS}-cbHead">Réseau niveau <b>${p.start.net}</b> · <b>${p.start.lvls.length}</b> laboratoires reliés sur ${p.planets} planètes · cumul <b>${p.start.cum}</b></div>
+            <table class="${NS}-table ${NS}-cb ${NS}-irn"><thead><tr><th>#</th><th style="text-align:left">À faire</th><th>Laboratoires reliés</th><th>Cumul</th><th>Gain de temps</th><th>Gain cumulé</th><th>Coût</th></tr></thead>
+            <tbody><tr class="${NS}-irnNow"><td class="${NS}-muted">·</td><td style="text-align:left">Aujourd’hui</td><td>${cells(p.start.lvls)}</td><td>${p.start.cum}</td><td></td><td></td><td></td></tr>${rows}</tbody></table>`;
+    }
+    /* 1.2.375 (DeftFr) : Technologie hyperespace, même principe que le Réseau. +5 % de la soute de base par niveau pour les
+       vaisseaux de transport possédés (Éclaireur, PT, GT, Recycleur) ; le gain est converti en vaisseaux par défaut au niveau
+       en cours, et comparé au coût du niveau, en MSU. Soutes de base, sans bonus de classe ni FdV. */
+    function hypHtml(d) {
+        const L = num(d.researchLevels?.[114]), r = msuRatio(), units = d.shipUnits || {};
+        const def = num(settings().defaultShip) || 203, defBase = OPT_CARGO[def] || 25000, defMsu = UNIT_COST[def] ? toMsu(UNIT_COST[def], r) : 0;
+        const list = [219, 202, 203, 209].map(id => ({ id, n: num(units[id]), base: OPT_CARGO[id] })).filter(x => x.n > 0);
+        const gain = list.reduce((t, x) => t + x.n * x.base * .05, 0), now = list.reduce((t, x) => t + x.n * x.base * (1 + .05 * L), 0);
+        const comp = list.map(x => `<tr><td><span class="${NS}-cbT">${empIcon(x.id, empName(x.id))}<span>${esc(empName(x.id))}</span></span></td><td>${fmt(x.n)}</td><td>${fmt(x.n * x.base * (1 + .05 * L))}</td><td><b class="${NS}-irnCum">+${fmt(x.n * x.base * .05)}</b></td></tr>`).join('');
+        const rows = [0, 1, 2, 3, 4].map(k => {
+            const l = L + k, cost = toMsu(OPT_COST[114].map(v => v * Math.pow(2, l)), r), nb = gain / (defBase * (1 + .05 * l)), val = nb * defMsu, ok = val >= cost;
+            return `<tr${k === 0 ? ` class="${NS}-cbBest"` : ''}><td style="text-align:left">Niveau ${l} → <b>${l + 1}</b></td><td>+${fmt(gain)}</td><td>${fmt(nb)} ${esc(empName(def))}</td><td>${fmt(val)}</td><td>${fmt(cost)}</td><td><span class="${NS}-cbPill${ok ? '' : ' ' + NS + '-cbNo'}">${ok ? 'Rentable' : 'Non rentable'}</span></td></tr>`;
+        }).join('');
+        if (!list.length) return `<p>Aucun vaisseau de transport connu du bilan (Éclaireur, Petit transporteur, Grand transporteur, Recycleur).</p>`;
+        return `<div class="${NS}-cbHead">Technologie hyperespace niveau <b>${L}</b> · soute de tes transporteurs : <b>${fmt(now)}</b></div>
+            <table class="${NS}-table ${NS}-cb ${NS}-irn"><thead><tr><th style="text-align:left">Vaisseau</th><th>Nombre</th><th>Soute actuelle</th><th>+1 niveau</th></tr></thead><tbody>${comp}<tr class="${NS}-irnNow"><td style="text-align:left">Total</td><td></td><td>${fmt(now)}</td><td><b class="${NS}-irnCum">+${fmt(gain)}</b></td></tr></tbody></table>
+            <div class="${NS}-opSep">Niveau par niveau, en MSU</div>
+            <table class="${NS}-table ${NS}-cb ${NS}-irn"><thead><tr><th style="text-align:left">Niveau</th><th>Soute gagnée</th><th>Équivalent</th><th>Valeur de ces vaisseaux</th><th>Coût de la tech</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    function openHypPlan() { const d = compute(); openModal('Technologie hyperespace : optimisation', d.error ? `<p>${esc(String(d.error))}</p>` : hypHtml(d)); }
+    /* 1.2.379 (DeftFr) : robots / nanites (temps des bâtiments) et chantier / nanites (temps des vaisseaux), sur la planète en cours.
+       Temps ∝ 1 / ((1 + niveau robots ou chantier) × 2^nanites). À chaque étape, le niveau qui réduit le plus le temps par MSU
+       dépensé (mesuré en log, les réductions se multiplient). Les bâtiments de formes de vie ne sont pas comptés. */
+    const FAC_COST = { 14: [400, 120, 200], 21: [400, 200, 100], 15: [1000000, 500000, 100000] };
+    const FAC_NAME = { 14: 'Usine de robots', 21: 'Chantier spatial', 15: 'Usine de nanites' };
+    function facLevel(id) { const e = document.querySelector(`#technologies .technology[data-technology="${id}"] .level`); return e ? num(e.getAttribute('data-value')) || parseInt(e.textContent) || 0 : 0; }
+    function facPlan(mainId, max) {
+        const r = msuRatio(), moon = document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon';
+        const lv = { [mainId]: facLevel(mainId), 15: facLevel(15) }, robots = facLevel(14);
+        const start = { ...lv }, steps = []; let total = 1;
+        const cost = (id, l) => toMsu(FAC_COST[id].map(v => v * Math.pow(2, l)), r);
+        for (let n = 0; n < 60; n++) {
+            const cands = [{ id: mainId, gain: 1 / (lv[mainId] + 2), cost: cost(mainId, lv[mainId]) }];
+            if (!moon && (mainId === 14 ? lv[14] : robots) >= 10) cands.push({ id: 15, gain: .5, cost: cost(15, lv[15]) });
+            for (const c of cands) c.eff = c.gain / c.cost; /* 1.2.380 : l'ordre suit exactement la colonne affichée (temps gagné par MSU) */
+            const b = cands.sort((x, y) => y.eff - x.eff)[0];
+            const from = lv[b.id]; lv[b.id]++; total *= 1 - b.gain;
+            const prev = steps[steps.length - 1];
+            if (steps.length >= (max || 8)) break; /* 1.2.380 : une ligne par niveau, sans regroupement, pour que la dernière colonne décroisse */
+            { steps.push({ id: b.id, from, to: lv[b.id], cost: b.cost, keep: 1 - b.gain, total, lv: { ...lv } }); }
+        }
+        return { start, steps, moon, mainId };
+    }
+    function facHtml(mainId) {
+        const p = facPlan(mainId, 10), what = mainId === 14 ? 'bâtiments' : 'vaisseaux et défenses';
+        const lvCell = o => `<span class="${NS}-irnL"><i>${mainId === 14 ? 'Robots' : 'Chantier'} <b>${o[mainId]}</b></i><i>Nanites <b>${o[15]}</b></i></span>`;
+        const rows = p.steps.map((x, i) => { const g = 1 - x.keep; return `<tr${i === 0 ? ` class="${NS}-cbBest"` : ''}><td class="${NS}-muted">${i + 1}</td><td><span class="${NS}-irnDo"><span class="${NS}-irnTag${x.id === 15 ? ` ${NS}-irnNet` : ''}">${x.id === 15 ? 'Nanites' : mainId === 14 ? 'Robots' : 'Chantier'}</span><span class="${NS}-irnAct">${FAC_NAME[x.id]} ${x.from} → ${x.to}</span></span></td><td>${lvCell(x.lv)}</td><td>−${nfmt(g * 100, 1, 1)} %</td><td><b class="${NS}-irnCum">−${nfmt((1 - x.total) * 100, 1, 1)} %</b></td><td>${fmt(x.cost)}</td><td>${nfmt(g * 100 / (x.cost / 1e9), 0, g * 100 / (x.cost / 1e9) < 10 ? 2 : 0)} %</td></tr>`; }).join('');
+        return `<div class="${NS}-opSep" style="margin-top:0">Temps de construction des ${what}${p.moon ? ' · lune : pas de nanites' : ''}</div>
+            <table class="${NS}-table ${NS}-cb ${NS}-irn"><thead><tr><th>#</th><th style="text-align:left">À faire</th><th>Niveaux</th><th>Gain de temps</th><th>Gain cumulé</th><th>Coût (MSU)</th><th>Gain pour<br>1 G de MSU</th></tr></thead>
+            <tbody><tr class="${NS}-irnNow"><td class="${NS}-muted">·</td><td style="text-align:left">Aujourd’hui</td><td>${lvCell(p.start)}</td><td></td><td></td><td></td><td></td></tr>${rows}</tbody></table>`;
+    }
+    function openFacPlan(tid) { openModal(`${FAC_NAME[tid]} : optimisation`, tid === 15 ? facHtml(14) + `<div style="height:10px"></div>` + facHtml(21) : facHtml(tid)); }
+    let labCumulMemo = null;
+    function labCumul() {
+        if (labCumulMemo && Date.now() - labCumulMemo.at < 30e3) return labCumulMemo.v;
+        let v = 0; try { const d = compute(); if (!d.error) { const L = num(d.researchLevels?.[123]); v = (d.labLevels || []).slice(0, L + 1).reduce((a, b) => a + b, 0); } } catch { v = 0; }
+        labCumulMemo = { at: Date.now(), v }; return v;
+    }
+    function openIrnPlan() { const d = compute(); openModal('Réseau de recherche : optimisation', d.error ? `<p>${esc(String(d.error))}</p>` : irnHtml(d)); }
+    /* 1.2.367 (DeftFr) : sur la page Recherche, bouton sous les techs de combat qui ouvre le tableau dans une fenêtre. */
+    function openCombatTechs() { const d = compute(); openModal('Optimisation des techs', d.error ? `<p>${esc(String(d.error))}</p>` : optHtml(d)); }
+    function installCombatBtn() {
+        const box = document.querySelector('#technologies_combat');
+        if (!box || box.querySelector(`.${NS}-cbBtn`)) return;
+        const b = document.createElement('button'); b.type = 'button'; b.className = `${NS}-pillBtn ${NS}-cbBtn`; b.textContent = 'Optimisation'; b.title = 'Armes, Bouclier, Protection : le niveau suivant vaut-il mieux que des vaisseaux ?';
+        b.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); try { openCombatTechs(); } catch (e) { console.warn(e); } });
+        box.appendChild(b);
+    }
+
     // Résumé affiché dans l'en-tête de chaque section (lisible même repliée) ; chiffres seulement.
     const SUMMARY = {
+        combat: d => { const { rows } = combatRows(d); const b = rows.find(x => x.best); return b ? `${b.label} <em>→ ${b.lvl + 1}</em> · <b>rentable</b>` : '<em>aucun niveau rentable</em>'; },
         points: d => `<b>${fmtPts(d.total)}</b>${d.scores[0]?.position ? ` <em>#${d.scores[0].position}</em>` : ''}`,
         roi: d => { const l = roiSequence(d).seq[0]; return l ? `<i class="${NS}-dot" style="background:${roiCategory(l.id)?.color || 'var(--ob-dim)'}"></i>${esc(l.label)} <em>→ ${l.target || l.level + 1}</em> · <b>${fmtDays(l.days)}</b>` : ''; },
         lifeforms: d => [1, 2, 3, 4].filter(x => d.lf.perSpecies[x]?.b || d.lf.perSpecies[x]?.r).map(x => `<i class="${NS}-dot" style="background:${SPECIES[x].color}"></i>${SPECIES[x].short} <b>${fmt(d.lf.perSpecies[x].b + d.lf.perSpecies[x].r)}</b>`).join(' · '),
@@ -4249,6 +4682,9 @@
     .${NS}-pillGroup .${NS}-pillBtn.${NS}-on{border-color:var(--ob-accent-dim)}
     .${NS}-lvl{display:inline-block;padding:0 6px;border-radius:999px;background:var(--ob-bg2);color:#cfd8e3;font-size:10px;line-height:16px}
     .${NS}-ret{display:inline-block;min-width:46px;text-align:right}
+    #technologydetails .${NS}-irnBtn{position:absolute;right:8px;bottom:55px;z-index:2;box-sizing:border-box;width:107px;height:22px;padding:0;display:flex;align-items:center;justify-content:center;gap:5px;font:700 11px/1 var(--ob-font,Verdana,Arial,sans-serif);letter-spacing:.02em;color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 14%,#0d1620);border:1px solid color-mix(in srgb,var(--ob-accent) 60%,transparent);border-radius:4px;cursor:pointer;opacity:1}#technologydetails .${NS}-irnBtn:hover{background:color-mix(in srgb,var(--ob-accent) 28%,#0d1620);color:#fff}#technologydetails .${NS}-irnBtn:before{content:"⚖";font-size:13px;font-weight:400}.${NS}-irnL{display:inline-flex;gap:4px;flex-wrap:nowrap;justify-content:flex-end}.${NS}-irnL i{font-style:normal;white-space:nowrap;padding:1px 7px;border-radius:9px;background:var(--ob-bg2);font-size:11px;color:var(--ob-muted)}.${NS}-irnL i b{color:var(--ob-head)}.${NS}-irn td{white-space:nowrap;padding-top:5px;padding-bottom:5px;vertical-align:middle}.${NS}-irnDo{display:flex;align-items:center;gap:8px;text-align:left}.${NS}-irnAct small{display:block;font-size:10px;color:var(--ob-muted)}.${NS}-irnTag{flex:0 0 auto;width:48px;text-align:center;font-size:10px;font-weight:700;padding:1px 0;border-radius:9px;color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 16%,transparent)}.${NS}-irnTag.${NS}-irnNet{color:#6aa8ff;background:rgba(106,168,255,.16)}.${NS}-irnCum{color:var(--ob-accent)}.${NS}-irn tr.${NS}-irnNow td{color:var(--ob-muted)}
+    .${NS}-cbBtn{display:block;margin:4px auto 0}.${NS}-topRow{display:flex!important;flex-wrap:wrap}.${NS}-topRow>.${NS}-chips{flex:1 1 170px}.${NS}-pie2Row{cursor:pointer}.${NS}-pie2Row:hover span,.${NS}-pie2Row.${NS}-on span{color:var(--ob-text)}.${NS}-pie2Det{margin-top:4px;padding-top:4px;border-top:1px solid var(--ob-line);display:grid;gap:3px}.${NS}-pie2Det[hidden]{display:none}.${NS}-pBack{background:none;border:1px solid var(--ob-line);border-radius:6px;color:var(--ob-accent);font-size:16px;line-height:1;width:24px;height:24px;margin-right:8px;cursor:pointer;vertical-align:middle;padding:0 0 2px}.${NS}-pBack:hover{border-color:var(--ob-accent)}.${NS}-itm{display:inline-flex;align-items:center;gap:3px;margin-right:6px;vertical-align:middle}.${NS}-itm img{width:22px;height:22px;border-radius:4px;border:1px solid var(--ob-line)}.${NS}-itm.${NS}-itmEnd img{border-color:#e6a23c}.${NS}-itm small{font-size:10px;color:var(--ob-dim)}.${NS}-itm small.${NS}-itmSoon{color:#e6a23c}.${NS}-eAcc{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:0 0 8px;padding:6px 10px;border:1px solid var(--ob-line);border-radius:var(--ob-r);background:var(--ob-bg1)}.${NS}-eAcc>b{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--ob-muted);margin-right:6px}.${NS}-eItems{white-space:nowrap;text-align:left!important}.${NS}-eProd th:nth-child(-n+3),.${NS}-eProd tbody tr:not(.${NS}-eFoot) td:nth-child(-n+3){width:1%;white-space:nowrap;padding-left:6px!important;padding-right:4px!important}.${NS}-hSubHead{cursor:pointer}.${NS}-hSubArr{display:inline-block;font-style:normal;color:var(--ob-accent);transition:transform .15s;margin-right:2px}.${NS}-hSubHead.${NS}-open .${NS}-hSubArr{transform:rotate(90deg)}.${NS}-hSub td{font-size:11px;opacity:.85}.${NS}-hSub td:first-child{padding-left:26px;color:var(--ob-muted)}.${NS}-hSub[hidden]{display:none}.${NS}-shHead{display:flex;gap:12px;align-items:center;padding:9px 12px;border:1px solid var(--ob-line);border-radius:8px;background:var(--ob-bg1)}.${NS}-shHead>img{width:56px;height:56px;border-radius:6px}.${NS}-shName b{display:block;font-size:15px;color:var(--ob-head)}.${NS}-shName small{font-size:11px;color:var(--ob-muted)}.${NS}-shStats{margin-left:auto;display:flex;gap:6px}.${NS}-shStats>div{min-width:92px;padding:5px 9px;border-radius:6px;background:var(--ob-bg0);border:1px solid var(--ob-line);text-align:right}.${NS}-shStats span{display:block;font-size:10px;color:var(--ob-muted);text-transform:uppercase;letter-spacing:.04em}.${NS}-shStats b{font-size:13px;color:var(--ob-head)}.${NS}-shStats i{display:block;font-style:normal;font-size:10px;color:var(--ob-accent);white-space:nowrap}.${NS}-table.${NS}-shO th:nth-child(3),.${NS}-table.${NS}-shO td:nth-child(3){text-align:left;white-space:normal}.${NS}-shO td small{display:inline!important;margin:0!important}.${NS}-op .${NS}-shSF{color:#c79bff;background:rgba(199,155,255,.16)}.${NS}-op .${NS}-shSC{color:#f0b44c;background:rgba(240,180,76,.16)}.${NS}-op .${NS}-shSR{color:#5fd0ff;background:rgba(95,208,255,.14)}.${NS}-opBan{display:flex;gap:12px;align-items:center;margin:0 0 8px;padding:9px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--ob-accent) 45%,transparent);background:linear-gradient(90deg,color-mix(in srgb,var(--ob-accent) 16%,transparent),color-mix(in srgb,var(--ob-accent) 4%,transparent))}.${NS}-opBan img{width:38px;height:38px;border-radius:6px}.${NS}-opBan b{font-size:14px;color:var(--ob-head)}.${NS}-opBan small{display:block;font-size:11px;color:var(--ob-muted);margin-top:2px}.${NS}-opBanR{margin-left:auto;text-align:right}.${NS}-opBanR .${NS}-cbPill{font-size:11px}.${NS}-opBan2{border-color:color-mix(in srgb,var(--ob-accent2) 45%,transparent);background:linear-gradient(90deg,color-mix(in srgb,var(--ob-accent2) 16%,transparent),color-mix(in srgb,var(--ob-accent2) 4%,transparent))}.${NS}-opH{display:flex;gap:10px;align-items:baseline;margin:14px 0 6px;font-size:12px}.${NS}-opH>b{color:var(--ob-head);font-size:13px}.${NS}-opH span{margin-left:auto;color:var(--ob-muted);font-size:11px}.${NS}-opH span b{color:var(--ob-accent)}.${NS}-op .${NS}-irnTag{display:inline-block;width:auto;min-width:74px;padding:1px 6px;text-align:center;margin-right:6px;font-style:normal}.${NS}-op th:nth-child(2),.${NS}-op td:nth-child(2){text-align:left;white-space:nowrap}.${NS}-opCum{color:var(--ob-accent);font-weight:700}.${NS}-op .${NS}-opK109{color:#f0b44c;background:rgba(240,180,76,.16)}.${NS}-op .${NS}-opK110,.${NS}-op .${NS}-opK115,.${NS}-op .${NS}-opK117,.${NS}-op .${NS}-opK118{color:#5fd0ff;background:rgba(95,208,255,.14)}.${NS}-op .${NS}-opK111{color:#c3ccd6;background:rgba(185,196,208,.14)}.${NS}-table.${NS}-op{width:100%;max-width:100%}.${NS}-table.${NS}-op td.${NS}-opWho{white-space:normal!important;overflow-wrap:anywhere;font-size:11px;line-height:1.35;text-align:right}.${NS}-opParts{display:flex;align-items:center;gap:10px;margin:0 0 6px;font-size:11px;color:var(--ob-muted)}.${NS}-opParts>div{flex:1;display:flex;height:18px;border-radius:9px;overflow:hidden}.${NS}-opParts i{font-style:normal;font-weight:700;font-size:10px;line-height:18px;text-align:center;white-space:nowrap;min-width:0}.${NS}-opParts .${NS}-opK109{color:#f0b44c;background:rgba(240,180,76,.3)}.${NS}-opParts .${NS}-opK111{color:#d5dde6;background:rgba(185,196,208,.25)}.${NS}-opParts .${NS}-opK110{color:#5fd0ff;background:rgba(95,208,255,.25)}.${NS}-opTag{font-style:normal;font-size:10px;padding:0 6px;border-radius:9px;background:var(--ob-bg2);color:var(--ob-muted)}.${NS}-opBar{display:block;height:5px;border-radius:3px;background:var(--ob-bg2);width:110px;margin:2px 0 0 auto}.${NS}-opBar i{display:block;height:5px;border-radius:3px;background:var(--ob-accent)}.${NS}-op tr.${NS}-opOff td{opacity:.55}.${NS}-opSep{margin:12px 0 6px;font-size:12px;color:var(--ob-muted)}.${NS}-op td small{white-space:normal;max-width:330px;margin-left:auto}
+    .${NS}-cbHead{margin:0 0 6px;font-size:12px;color:var(--ob-muted);text-align:right}.${NS}-cbHead b{color:var(--ob-accent)}.${NS}-cb td small{display:block;font-size:10px;color:var(--ob-muted)}.${NS}-cb td small b{color:var(--ob-head)}.${NS}-cb th{line-height:1.25}.${NS}-cbT{display:flex;align-items:center;gap:8px;text-align:left}.${NS}-cbT img{width:28px;height:28px;border-radius:4px}.${NS}-cb tr.${NS}-cbBest td{background:color-mix(in srgb,var(--ob-accent) 9%,transparent)}.${NS}-cb tr.${NS}-cbBest td:first-child{box-shadow:inset 3px 0 0 var(--ob-accent)}.${NS}-cbPill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 16%,transparent);white-space:nowrap}.${NS}-cb .${NS}-cbNo{color:#f0b44c}.${NS}-cbPill.${NS}-cbNo{background:rgba(240,180,76,.16)}
     .${NS}-retGood{color:var(--ob-head)}.${NS}-retFar{color:var(--ob-dim);font-weight:normal}
     .${NS}-roi tbody tr:nth-child(even) td{background:rgba(255,255,255,.015)}
     .${NS}-roi tbody tr:hover td{background:var(--ob-bg2)}
@@ -4322,6 +4758,7 @@
     .${NS}-sinceMiss{color:#f0b44c;font-size:10.5px}.${NS}-sinceMiss a{color:#f0b44c;text-decoration:underline;margin-left:3px}
     .${NS}-num,input.${NS}-num[type=text],input.${NS}-num[type=number],input.${NS}-num[type=search]{width:48px;background:var(--ob-bg1)!important;border:1px solid var(--ob-line2)!important;color:var(--ob-text)!important;box-shadow:none!important;height:auto!important;border-radius:var(--ob-rx);padding:1px 4px;font-size:10px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}.${NS}-num::placeholder{color:var(--ob-muted)!important;font-weight:500;opacity:1}.${NS}-num:focus{outline:none;border-color:var(--ob-accent)}
     .${NS}-pillBtn{background:var(--ob-bg1);border:1px solid var(--ob-line2);color:var(--ob-muted);border-radius:999px;padding:2px 10px;font-size:10.5px;cursor:pointer}
+    .${NS}-keysTable td:has(.${NS}-keySelBtn){white-space:nowrap}.${NS}-keySelBtn{margin-left:4px;padding:2px 6px;vertical-align:middle}
     .${NS}-pillBtn:hover{background:#222c38}
     .${NS}-pillBtn.${NS}-on{background:color-mix(in srgb,var(--ob-accent) 26%,var(--ob-bg0));border-color:var(--ob-accent-dim);color:var(--ob-text)}
     #${NS}-chip{margin:8px auto 0;width:170px;box-sizing:border-box;padding:8px 8px 6px;border-radius:var(--ob-r);border:1px solid var(--ob-line);background:var(--ob-bg0);position:relative;overflow:hidden;box-shadow:0 8px 22px rgba(0,0,0,.35)}#${NS}-chip:before{content:"";position:absolute;left:12px;right:12px;top:0;height:2px;background:var(--ob-aurora);opacity:.9}#${NS}-chip{color:var(--ob-text2);font:10px/1.3 var(--ob-font);cursor:pointer}
@@ -4425,7 +4862,7 @@
     .${NS}-techTimes b{font-weight:700;color:var(--ob-text)}.${NS}-techTimes b b{display:inline}
     .${NS}-techTimes .${NS}-ttSum{margin-left:auto;padding-left:10px;color:var(--bi-accent)}.${NS}-techTimes .${NS}-ttSum b{color:inherit}
     .${NS}-techTimes .${NS}-ttWarn{color:#e67e22}.${NS}-techTimes .${NS}-ttOk{color:#5cb85c}.${NS}-techTimes .${NS}-ttNo{color:var(--ob-muted)}
-    .${NS}-techTimes em{font-style:normal;color:#ffd54f;margin-left:6px}
+    .${NS}-techTimes em{font-style:normal;color:#ffd54f;margin-left:6px}.${NS}-techTimes em.${NS}-ttLab{color:#21d19f;font-weight:700;display:inline-flex;align-items:center;gap:2px;margin-left:10px}.${NS}-techTimes em.${NS}-ttLab i{color:#21d19f;width:auto}
     .${NS}-techPop{position:absolute;top:4px;left:50%;transform:translateX(-50%);z-index:3;display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;background:rgba(5,10,14,.78);border:1px solid rgba(213,105,184,.45);font:bold 10px/14px var(--ob-font);color:#f0b9df;white-space:nowrap;pointer-events:auto}
     .${NS}-techPop b{margin-left:4px;font-weight:700}.${NS}-techPop em{margin-left:4px;font-style:normal;font-weight:400;opacity:.85}
     .${NS}-techPop i{font-style:normal;color:#d569b8;font-size:12px;line-height:14px}.${NS}-techPop.${NS}-techPopMiss{border-color:#ffb454;color:#ffb454}
@@ -4499,6 +4936,7 @@
     .${NS}-close{background:none;border:0;color:var(--ob-dim);font-size:14px;cursor:pointer;padding:2px 6px}.${NS}-close:hover{color:#fff}
     .${NS}-modalBody{padding:12px 14px}
     .${NS}-settingsBox{width:min(680px,100%)}
+    body.${NS}-sideShift #pageContent{position:relative;left:calc(-1 * var(--ob-sideShift,0px))}
     :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{inset:auto;top:0;right:0;height:100%;width:385px;box-sizing:border-box;display:block;z-index:100000;background:linear-gradient(to bottom,var(--ob-bg0),var(--ob-bg0));border-left:1px solid #22303d;box-shadow:0 0 50px #000;overflow:auto;transform:translateX(100%);transition:transform .3s;padding:0 0 20px}
     :is(#${NS}-modal,#${NS}-left).${NS}-sideMode.${NS}-on{transform:translateX(0)}
     #${NS}-left.${NS}-sideMode.${NS}-sideLeft{right:auto;left:0;border-left:0;border-right:1px solid #22303d;transform:translateX(-100%)}#${NS}-left.${NS}-sideMode.${NS}-sideLeft.${NS}-on{transform:translateX(0)}#${NS}-left.${NS}-sideMode.${NS}-sideLeft:before{left:auto;right:0}
@@ -4675,6 +5113,7 @@
       /* Hauteur = partie réellement visible (la barre du navigateur mange le bas d'un volet à 100 %) + marge pour atteindre les derniers boutons (testeur, 21 déc.). */
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{width:385px;font-size:12px;height:100dvh;height:var(--ob-vvh,100dvh);max-height:none;padding-bottom:max(140px,var(--ob-keysPad,140px))}
       /* Menu des planètes : même géométrie que sur PC (300 px). La version compacte faisait se chevaucher timers et ressources (DeftFr). */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode.${NS}-sidePage{position:absolute!important;top:var(--ob-sideTop,0)!important;bottom:auto!important;height:auto!important;min-height:100vh;min-height:100lvh;overflow:visible!important}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
@@ -4734,7 +5173,8 @@
         fitSprites(root);
         const setHist = patch => { const st = uiState(); st.hist = { ...histState(), ...patch }; localStorage.setItem(UI_KEY, JSON.stringify(st)); rerender(); };
         root.querySelectorAll('[data-hist-mode]').forEach(b => b.addEventListener('click', () => setHist({ mode: b.dataset.histMode })));
-        root.querySelectorAll('[data-day-img]').forEach(b => b.addEventListener('click', () => { sharePeriodImage(histState()).catch(e => logError('image de la période', e)); }));
+        root.querySelectorAll('[data-hist-sub]').forEach(tr => tr.addEventListener('click', () => { const k = tr.dataset.histSub, o = { ...(uiState().histSub || {}) }; o[k] = !o[k]; { const u = uiState(); u.histSub = o; localStorage.setItem(UI_KEY, JSON.stringify(u)); } tr.classList.toggle(`${NS}-open`, o[k]); root.querySelectorAll(`[data-sub-of="${k}"]`).forEach(x => { x.hidden = !o[k]; }); }));
+        root.querySelectorAll('[data-day-img]').forEach(b => b.addEventListener('click', () => { const st = histState(); shareShot(b.closest(`.${NS}-modalBody`) || root, `ognova_gains_${location.host.split('.')[0]}_${new Date().toISOString().slice(0, 10)}.png`, HIST_IMG[st.mode] || 'Image des gains', () => sharePeriodImage(st), shotTitle('Gains')).catch(e => logError('image de la période', e)); }));
         root.querySelectorAll('[data-hist-month]').forEach(b => b.addEventListener('click', () => setHist({ month: b.dataset.histMonth })));
         root.querySelectorAll('[data-hist-day]').forEach(b => b.addEventListener('click', e => {
             if (e.target.closest('[data-cls-day]')) return;
@@ -4988,9 +5428,9 @@
                     sw('topbar', 'Barre du compte', 'icônes Empire, gains, todolist, scan et réglages au-dessus des planètes', settings().topbar !== false),
                     row('Thème de couleurs', 'couleurs des fenêtres et des pastilles OGNova', themeDdHtml(settings().theme)),
                     row('Crée ton thème', 'fond, cadres, couleur principale, couleur secondaire, texte : « Mon thème » s’active', themeMakerHtml()),
+                    sw('anomNotify', 'Alerte de récompense d’anomalie', 'son et notification à la fin de la mission puis 15 min avant la perte des récompenses, bandeau permanent tant qu’elles attendent (heures lues sur les cartes des missions)', settings().anomNotify !== false),
                     sw('overviewBars', 'Sources et alertes', 'en tête de l’aperçu : pages lues, et alertes (file vide, hangar plein, expéditions libres, flotte au sol)', settings().overviewBars),
                     sw('hsGameLook', 'Classement : présentation du jeu', 'lignes d’origine (avatar, titre) et variation des points sous le score ; décoché : cartes OGNova', settings().hsGameLook !== false),
-                    sw('hsCompact', 'Classement compact', 'une ligne par joueur : avatar et titre masqués, points d’honneur en ligne', settings().hsCompact !== false),
                     sw('minipics', 'Replier les grandes images', 'en-têtes illustrés des pages', settings().minipics),
                     row('Depuis ta dernière visite', 'résumé des gains, attaques et files terminées après une absence de', `<span class="${NS}-inl"><input type="number" class="${NS}-num" data-cfg="briefGap" min="0.25" step="0.25" value="${num(settings().briefGap) || 2}"> h <input type="checkbox" data-cfg="briefing"${settings().briefing !== false ? ' checked' : ''}></span>`),
                 ])}
@@ -5121,6 +5561,7 @@
                 else if (k === 'menuLayout') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), menuLayout: Number(inp.value) || 0 })); applyMenuLayout(); }
                 else if (k === 'radar') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), radar: inp.checked }));
                 else if (k === 'alerts') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), alerts: inp.checked }));
+                else if (k === 'anomNotify') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), anomNotify: inp.checked }));
                 else if (k === 'overviewBars') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), overviewBars: inp.checked })); if (document.getElementById(NS)) mount(); }
                 else if (k === 'hsCompact') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), hsCompact: inp.checked })); document.querySelector('#ranks')?.classList.toggle(`${NS}-hsCompact`, inp.checked); }
                 else if (k === 'fleetAlert') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), fleetAlert: Math.max(0, parseNumber(inp.value) || 0) }));
@@ -5130,7 +5571,7 @@
                 else if (k === 'ghostValue') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ghostValue: Math.max(0, parseNumber(inp.value) || 0) })); try { renderPlanetMenu(); } catch { /* menu absent */ } }
                 else if (k === 'expeValue') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeValue: inp.value.trim() }));
                 else if (k === 'expeRandom') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeRandom: Math.max(0, Math.min(50, Number(inp.value) || 0)) }));
-                else if (k === 'topbar') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), topbar: inp.checked })); if (inp.checked) installTopbar(); else document.getElementById(`${NS}-topbar`)?.remove(); }
+                else if (k === 'topbar') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), topbar: inp.checked })); if (inp.checked) installTopbar(); else { document.getElementById(`${NS}-topbar`)?.remove(); document.getElementById(`${NS}-evbar`)?.remove(); } }
                 else if (k === 'shortcuts') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), shortcuts: inp.checked })); installShortcuts(); }
                 else if (k === 'retGood' || k === 'retFar') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), [k]: Math.max(1, Number(inp.value) || SETTINGS_DEFAULT[k]) }));
                 installChip();
@@ -5150,9 +5591,9 @@
         const m = document.getElementById(MODAL_ID);
         /* 1.2.270 (DeftFr) : la fiche joueur reste épinglée jusqu'à sa croix. Remplacée par un autre volet, elle est gardée de côté (sideCardBack) et revient quand ce volet se ferme ; si rien ne s'ouvre juste après sa fermeture, c'était sa croix : elle est oubliée. */
         if (m?.dataset.playerCard) { const st = uiState(); if (st.sideCard) st.sideCardBack = st.sideCard; delete st.sideCard; localStorage.setItem(UI_KEY, JSON.stringify(st)); setTimeout(() => { if (document.getElementById(MODAL_ID)) return; const s2 = uiState(); if (s2.sideCardBack) { delete s2.sideCardBack; localStorage.setItem(UI_KEY, JSON.stringify(s2)); } }, 0); }
-        else if (m && uiState().sideCardBack) setTimeout(() => { if (document.getElementById(MODAL_ID)) return; const back = Number(uiState().sideCardBack); if (back) safe('fiche joueur : retour', () => openPlayerCard(back)); }, 0);
+        else if (m && uiState().sideCardBack) setTimeout(() => { if (document.getElementById(MODAL_ID)) return; const back = Number(uiState().sideCardBack); if (back) safe('fiche joueur : retour', () => openPlayerCard(back, 'keep')); }, 0);
         if (m) sideForget();
-        m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); document.removeEventListener('keydown', escClose);
+        m?.remove(); document.querySelector(`.${NS}-backdrop[data-for="${MODAL_ID}"]`)?.remove(); document.body.classList.remove(`${NS}-sideOpen`); sideShiftSoon(); document.removeEventListener('keydown', escClose);
         fitViewportSoon();
     }
     // Volet latéral à droite (OGLight .ogl_side) : ne bloque pas le jeu, on peut continuer à jouer pendant qu'il est ouvert.
@@ -5174,14 +5615,32 @@
         // À partir d'ici, tout écouteur posé sur le volet est noté pour pouvoir être retiré au réaffichage (voir openModal).
         { const add = side.addEventListener.bind(side); side[`${NS}Ls`] = []; side.addEventListener = (t, fn, o) => { side[`${NS}Ls`].push([t, fn, o]); add(t, fn, o); }; }
         if (TOUCH) { if (left) closeGains(); else closeLeft(); }
+        /* 1.2.308–309 (ApO Strophe, iPhone : le volet bouge au zoom ; DeftFr : pas d'option) : sur iPhone et iPad, le volet est posé
+           dans la page là où on se trouve, au lieu d'être fixé à l'écran. */
+        if (TOUCH && (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1))) { side.classList.add(`${NS}-sidePage`); side.style.setProperty('--ob-sideTop', `${Math.round(window.scrollY || 0)}px`); }
         document.body.appendChild(side);
         document.body.classList.add(`${NS}-sideOpen`);
         if (left) document.body.classList.add(`${NS}-leftOpen`);
-        fitViewportSoon();
+        fitViewportSoon(); sideShiftSoon();
         requestAnimationFrame(() => side.classList.add(`${NS}-on`));
         document.addEventListener('keydown', escClose);
         return side;
     }
+    /* 1.2.316 (ApO Strophe : le volet de droite recouvre le menu des planètes sur ordinateur, impossible d'y choisir les astres sans
+       dézoomer) : la page du jeu est décalée vers la gauche de ce qu'il faut. Pendant un choix d'astres, on dégage tout le menu. */
+    function sideShift() {
+        if (TOUCH) return;
+        const b = document.body, cls = `${NS}-sideShift`;
+        b.classList.remove(cls);
+        const side = document.querySelector(`#${MODAL_ID}.${NS}-sideMode`), pm = document.querySelector('#myPlanets') || document.querySelector('#planetList'), pc = document.querySelector('#pageContent');
+        if (!side || !pm || !pc) return;
+        const over = Math.ceil(pm.getBoundingClientRect().right - (document.documentElement.clientWidth - side.offsetWidth) + 8);
+        if (over <= 0) return;
+        const sh = b.classList.contains(`${NS}-hvQuiet`) ? over : Math.min(over, Math.max(0, Math.floor(pc.getBoundingClientRect().left)));
+        if (sh <= 0) return;
+        b.style.setProperty('--ob-sideShift', `${sh}px`); b.classList.add(cls);
+    }
+    function sideShiftSoon() { if (TOUCH) return; if (!sideShiftSoon.on) { sideShiftSoon.on = true; window.addEventListener('resize', () => sideShiftSoon()); } clearTimeout(sideShiftSoon.t); sideShiftSoon.t = setTimeout(() => safe('sideShift', sideShift), 60); }
     function sideOpen() { return !!document.querySelector(`#${MODAL_ID}.${NS}-sideMode`); }
     // Un second clic sur le bouton d'un volet déjà ouvert le referme (DeftFr).
     const sideIs = kind => sideOpen() && uiState().sidePanel === kind;
@@ -5481,6 +5940,120 @@
         const span = { S: `semaine_${isoKey(from)}`, M: `mois_${isoKey(from).slice(0, 7)}`, ALL: `tout_${isoKey(to)}` }[st.mode];
         return shareCanvas(blocksImage(periodLines(st)), `ognova_${span.replace('_', `_${location.host.split('.')[0]}_`)}.png`, HIST_IMG[st.mode]);
     }
+    /* 1.2.325 (DeftFr : partager les records et les gains « comme ils sont présentés en jeu ») : capture d'un élément affiché.
+       L'élément est recopié avec ses styles calculés dans un SVG (foreignObject) puis dessiné en PNG. Les images et fonds du jeu
+       sont repris en données quand leur serveur l'autorise ; sinon un cadre vide les remplace, pour que la copie reste possible. */
+    const shotCache = {};
+    function shotData(url) {
+        if (!url || url.startsWith('data:')) return Promise.resolve(url || '');
+        if (shotCache[url] !== undefined) return Promise.resolve(shotCache[url]);
+        const p = new Promise(res => { const t = setTimeout(() => res(''), 4000);
+            fetch(url, { mode: 'cors', credentials: 'omit' }).then(x => x.ok ? x.blob() : Promise.reject()).then(bl => { const fr = new FileReader(); fr.onload = () => { clearTimeout(t); res(String(fr.result)); }; fr.onerror = () => { clearTimeout(t); res(''); }; fr.readAsDataURL(bl); }).catch(() => { clearTimeout(t); res(''); }); });
+        return p.then(v => { shotCache[url] = v; return v; });
+    }
+    /* 1.2.326 : la capture est peinte directement (fonds, bordures, images, textes) à partir de la mise en page affichée.
+       L'ancienne voie (SVG foreignObject) perdait des textes sur Firefox Android (capture de DeftFr du 27/12). */
+    function shotImg(url) { return shotData(url).then(d => d ? new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = d; }) : null); }
+    async function domShot(el, opt = {}) {
+        const S = 2, PADDING = 14, TITLE = opt.title ? 26 : 0;
+        const css = getComputedStyle(document.documentElement), bg = opt.bg || (css.getPropertyValue('--ob-bg0') || '').trim() || '#0c1113';
+        const R = el.getBoundingClientRect(), W = Math.ceil(Math.max(R.width, el.scrollWidth)), H = Math.ceil(Math.max(R.height, el.scrollHeight));
+        if (!W || !H) throw new Error('capture vide');
+        const cv = document.createElement('canvas'); cv.width = (W + 2 * PADDING) * S; cv.height = (H + 2 * PADDING + TITLE) * S;
+        const ctx = cv.getContext('2d', { willReadFrequently: true }); ctx.scale(S, S); ctx.fillStyle = bg; ctx.fillRect(0, 0, W + 2 * PADDING, H + 2 * PADDING + TITLE);
+        const fam = getComputedStyle(el).fontFamily;
+        if (opt.title) { ctx.fillStyle = (css.getPropertyValue('--ob-text') || '').trim() || '#e6edf0'; ctx.font = `600 14px ${fam}`; ctx.textBaseline = 'middle'; ctx.fillText(opt.title, PADDING, PADDING + 9); }
+        const ox = PADDING - R.left, oy = PADDING + TITLE - R.top;
+        const px = v => parseFloat(v) || 0, clear = c => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
+        const rr = (x, y, w, h, rad) => { ctx.beginPath(); const q = Math.max(0, Math.min(rad, w / 2, h / 2)); if (ctx.roundRect) ctx.roundRect(x, y, w, h, q); else ctx.rect(x, y, w, h); };
+        const miss = [], ops = []; /* opérations de dessin, dans l'ordre du document ; les images sont chargées avant */
+        const walk = (node, alpha, scale) => {
+            if (node.nodeType === 3) {
+                const par = node.parentElement, txt = node.nodeValue; if (!par || !txt.trim()) return;
+                const cs = getComputedStyle(par); if (cs.visibility === 'hidden') { miss.push(`cache:${txt.trim().slice(0, 12)}`); return; }
+                const tt = cs.textTransform, fs = px(cs.fontSize) * scale, font = `${cs.fontStyle} ${cs.fontWeight} ${fs}px ${cs.fontFamily}`, color = cs.webkitTextFillColor && !clear(cs.webkitTextFillColor) ? cs.webkitTextFillColor : cs.color, ls = cs.letterSpacing;
+                const re = /\S+/g; let m; const rg = document.createRange();
+                while ((m = re.exec(txt))) {
+                    rg.setStart(node, m.index); rg.setEnd(node, m.index + m[0].length);
+                    const rects = rg.getClientRects();
+                    let word = m[0]; if (tt === 'uppercase') word = word.toUpperCase(); else if (tt === 'lowercase') word = word.toLowerCase(); else if (tt === 'capitalize') word = word.charAt(0).toUpperCase() + word.slice(1);
+                    let q = [...rects].find(z => z.width > 0 && z.height > 0);
+                    if (!q) { /* certains navigateurs ne donnent pas la position du mot : on le place dans la boîte de son élément */
+                        const pr = par.getBoundingClientRect(); miss.push(`${rects.length ? 'vide' : 'sans'}:${word.slice(0, 12)}`);
+                        if (!pr.width || !pr.height) continue;
+                        ctx.font = font; const before = txt.slice(0, m.index).replace(/\s+/g, ' ').replace(/^ /, '');
+                        q = { left: pr.left + px(cs.paddingLeft) + px(cs.borderLeftWidth) + ctx.measureText(tt === 'uppercase' ? before.toUpperCase() : before).width, top: pr.top, height: pr.height, width: 1 };
+                    }
+                    ops.push({ t: 'txt', word, x: q.left + ox, y: q.top + oy + q.height / 2, font, color, alpha, ls: ls && ls !== 'normal' ? `${px(ls) * scale}px` : '0px' });
+                }
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            const tag = node.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || node.hasAttribute('data-noshot') || node.hidden) return;
+            const cs = getComputedStyle(node); if (cs.display === 'none') return;
+            const a2 = alpha * (parseFloat(cs.opacity) || (cs.opacity === '0' ? 0 : 1)); if (!a2) return;
+            let sc = scale; if (cs.transform && cs.transform !== 'none') { try { const mt = new DOMMatrix(cs.transform); sc = scale * Math.hypot(mt.a, mt.b); } catch (e) { /* matrice illisible */ } }
+            const q = node.getBoundingClientRect(), x = q.left + ox, y = q.top + oy, w = q.width, h = q.height, vis = cs.visibility !== 'hidden';
+            if (vis && w > 0 && h > 0 && cs.display !== 'contents') {
+                const rad = px(cs.borderTopLeftRadius) * sc, o = { t: 'box', x, y, w, h, rad, alpha: a2 };
+                if (!clear(cs.backgroundColor)) o.bg = cs.backgroundColor;
+                o.bd = ['Top', 'Right', 'Bottom', 'Left'].map(k => cs[`border${k}Style`] !== 'none' && !clear(cs[`border${k}Color`]) ? [px(cs[`border${k}Width`]) * sc, cs[`border${k}Color`]] : [0, '']);
+                const bi = cs.backgroundImage, mu = bi && bi !== 'none' ? /url\(["']?([^"')]+)["']?\)/.exec(bi) : null;
+                if (mu) { o.bi = shotImg(mu[1]); o.bs = cs.backgroundSize; o.bp = cs.backgroundPosition; o.sc = sc; }
+                if (o.bg || mu || o.bd.some(d => d[0])) ops.push(o);
+                if (tag === 'IMG') ops.push({ t: 'img', x, y, w, h, rad, alpha: a2, im: shotImg(node.currentSrc || node.src), fit: cs.objectFit });
+                if (tag === 'svg' || tag === 'SVG') {
+                    const c2 = node.cloneNode(true), src = [node, ...node.querySelectorAll('*')], dst = [c2, ...c2.querySelectorAll('*')];
+                    src.forEach((n, i) => { const k = getComputedStyle(n), d = dst[i]; if (!d) return; ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-linecap', 'opacity', 'fill-opacity', 'stroke-opacity', 'font-size', 'font-weight', 'font-family', 'text-anchor', 'dominant-baseline', 'transform', 'transform-origin', 'color', 'display', 'visibility'].forEach(p => { const v = k.getPropertyValue(p); if (v) d.style.setProperty(p, v); }); });
+                    c2.setAttribute('xmlns', 'http://www.w3.org/2000/svg'); c2.setAttribute('width', w); c2.setAttribute('height', h); c2.style.transform = 'none';
+                    const data = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(c2))}`;
+                    ops.push({ t: 'img', x, y, w, h, rad: 0, alpha: a2, fit: 'fill', im: new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = data; }) });
+                    return;
+                }
+                if (tag === 'CANVAS') { ops.push({ t: 'img', x, y, w, h, rad: 0, alpha: a2, fit: 'fill', im: Promise.resolve(node) }); return; }
+                if ((tag === 'INPUT' && !/^(checkbox|radio|file|hidden|range|color)$/.test(node.type)) || tag === 'SELECT') { const v = tag === 'SELECT' ? (node.selectedOptions[0]?.textContent || '') : node.value; if (v) ops.push({ t: 'txt', word: v, x: x + px(cs.paddingLeft) + px(cs.borderLeftWidth), y: y + h / 2, font: `${cs.fontStyle} ${cs.fontWeight} ${px(cs.fontSize) * sc}px ${cs.fontFamily}`, color: cs.color, alpha: a2, ls: '0px' }); return; }
+            }
+            if (tag === 'IMG' || tag === 'svg' || tag === 'SVG') return;
+            for (const ch of node.childNodes) walk(ch, a2, sc);
+        };
+        walk(el, 1, 1);
+        await Promise.all(ops.map(o => o.im ? Promise.resolve(o.im).then(v => { o.im = v; }) : o.bi ? Promise.resolve(o.bi).then(v => { o.bi = v; }) : 0));
+        /* Firefox Android perdait des textes sur un canvas accéléré (records de DeftFr, 27/12) : une lecture du canvas avant chaque texte le fait passer en rendu logiciel, ce qui a réglé le problème en 1.2.329. */
+        for (const o of ops) {
+            ctx.save(); ctx.globalAlpha = o.alpha;
+            if (o.t === 'txt') { ctx.font = o.font; ctx.fillStyle = o.color; ctx.textBaseline = 'middle'; try { if ('letterSpacing' in ctx) ctx.letterSpacing = o.ls; } catch (e) { /* non géré */ } try { ctx.getImageData(Math.max(0, Math.round(o.x * S)), Math.max(0, Math.round(o.y * S)), 1, 1); } catch (e) { /* lecture refusée */ } ctx.fillText(o.word, o.x, o.y); }
+            else if (o.t === 'img') {
+                rr(o.x, o.y, o.w, o.h, o.rad); ctx.clip();
+                if (!o.im) { ctx.fillStyle = 'rgba(128,128,128,.18)'; ctx.fillRect(o.x, o.y, o.w, o.h); }
+                else { const iw = o.im.naturalWidth || o.im.width, ih = o.im.naturalHeight || o.im.height;
+                    if (o.fit === 'cover' && iw && ih) { const k = Math.max(o.w / iw, o.h / ih), sw = o.w / k, sh = o.h / k; ctx.drawImage(o.im, (iw - sw) / 2, (ih - sh) / 2, sw, sh, o.x, o.y, o.w, o.h); }
+                    else if (o.fit === 'contain' && iw && ih) { const k = Math.min(o.w / iw, o.h / ih); ctx.drawImage(o.im, o.x + (o.w - iw * k) / 2, o.y + (o.h - ih * k) / 2, iw * k, ih * k); }
+                    else ctx.drawImage(o.im, o.x, o.y, o.w, o.h); }
+            } else {
+                rr(o.x, o.y, o.w, o.h, o.rad); ctx.clip();
+                if (o.bg) { ctx.fillStyle = o.bg; ctx.fillRect(o.x, o.y, o.w, o.h); }
+                if (o.bi) { const iw = o.bi.naturalWidth, ih = o.bi.naturalHeight, k0 = o.sc || 1; let dw = iw * k0, dh = ih * k0; const bs = (o.bs || 'auto').split(',')[0].trim();
+                    if (bs === 'cover' || bs === 'contain') { const k = (bs === 'cover' ? Math.max : Math.min)(o.w / iw, o.h / ih); dw = iw * k; dh = ih * k; }
+                    else if (bs !== 'auto') { const [a1, b1] = bs.split(/\s+/), f = (v, full) => v && v.endsWith('%') ? full * parseFloat(v) / 100 : v && v !== 'auto' ? px(v) * k0 : null; const w1 = f(a1, o.w), h1 = f(b1, o.h); if (w1 != null && h1 != null) { dw = w1; dh = h1; } else if (w1 != null) { dh = ih * w1 / iw; dw = w1; } else if (h1 != null) { dw = iw * h1 / ih; dh = h1; } }
+                    const [p1, p2] = ((o.bp || '0% 0%').split(',')[0].trim() + ' 0%').split(/\s+/), g = (v, room) => v.endsWith('%') ? room * parseFloat(v) / 100 : px(v) * k0;
+                    ctx.drawImage(o.bi, o.x + g(p1, o.w - dw), o.y + g(p2, o.h - dh), dw, dh); }
+                const [t, ri, bo, le] = o.bd;
+                if (t[0] && t[0] === ri[0] && t[0] === bo[0] && t[0] === le[0] && t[1] === ri[1] && t[1] === bo[1] && t[1] === le[1]) { ctx.restore(); ctx.save(); ctx.globalAlpha = o.alpha; ctx.strokeStyle = t[1]; ctx.lineWidth = t[0]; rr(o.x + t[0] / 2, o.y + t[0] / 2, o.w - t[0], o.h - t[0], Math.max(0, o.rad - t[0] / 2)); ctx.stroke(); }
+                else { if (t[0]) { ctx.fillStyle = t[1]; ctx.fillRect(o.x, o.y, o.w, t[0]); } if (bo[0]) { ctx.fillStyle = bo[1]; ctx.fillRect(o.x, o.y + o.h - bo[0], o.w, bo[0]); } if (le[0]) { ctx.fillStyle = le[1]; ctx.fillRect(o.x, o.y, le[0], o.h); } if (ri[0]) { ctx.fillStyle = ri[1]; ctx.fillRect(o.x + o.w - ri[0], o.y, ri[0], o.h); } }
+            }
+            ctx.restore();
+        }
+        if (miss.length) logError('capture:textes', new Error(miss.slice(0, 12).join(' | ')));
+        cv.toDataURL('image/png'); /* lève une erreur si le navigateur refuse la copie : on retombera sur l'image en tableaux */
+        return cv;
+    }
+    /* Capture de l'élément affiché, sinon l'image en tableaux. */
+    function shareShot(el, name, label, fallback, title) {
+        if (!el) return fallback();
+        return domShot(el, { title }).then(cv => shareCanvas(cv, name, label), e => { logError('capture', e); return fallback(); });
+    }
+    function shotTitle(what) { const name = document.querySelector('meta[name="ogame-player-name"]')?.content || '', srv = document.querySelector('meta[name="ogame-universe-name"]')?.content || location.hostname.split('.')[0]; return `OGNova · ${what}${name ? ` · ${name}` : ''} · ${srv} · ${new Date().toLocaleDateString('fr-FR')}`; }
     function shareBilanImage(d) { return shareCanvas(bilanImage(d), `ognova_bilan_${location.host.split('.')[0]}_${new Date().toISOString().slice(0, 10)}.png`, 'Image du bilan'); }
     function shareCanvas(cv, name, label) {
         const download = blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); };
@@ -5695,19 +6268,22 @@
     const PM_LAND_KEY = `${STORE_KEY}:pmLand`, PM_LAND_MAX = 12 * 3600e3;
     function pmNoteLandings(list) {
         const now = Date.now(); const old = pmLoad(PM_LAND_KEY, {}); const next = {};
-        for (const [id, e] of Object.entries(old)) if (e.t <= now && now - e.t < PM_LAND_MAX) next[id] = e;
+        // 1.2.343 : une arrivée reçue de l'autre appareil (x) est gardée même si elle n'est pas encore dans la liste lue ici.
+        for (const [id, e] of Object.entries(old)) if ((e.t <= now && now - e.t < PM_LAND_MAX) || (e.x && e.t > now)) next[id] = e;
         const bodies = Object.entries(pmLoad(PM_RES_KEY, { bodies: {} }).bodies || {});
         const alone = new Set(flyFleets(list));   // un retour dont l'aller est encore listé affiche le fret de l'aller : ignoré
         for (const l of list) {
             if (!l.id || !l.arrival || l.arrival <= now || l.hostile || !(l.m || l.c || l.d)) continue;
-            const at = l.isBack ? (alone.has(l) ? (l.from.own ? l.from : l.to) : null) : [3, 4, 17].includes(l.mission) ? l.to : null;
+            // 1.2.334 (ApO : stocks des lunes restés à zéro après un fleet save) : en Voyage (16) ou Stationner chez un allié (5), le fret
+            // ne change pas sur place ; le retour est donc noté même quand l'aller est encore dans la liste.
+            const at = l.isBack ? (alone.has(l) || [16, 5].includes(l.mission) ? (l.from.own ? l.from : l.to) : null) : [3, 4, 17].includes(l.mission) ? l.to : null;
             if (!at?.own) continue;
             const key = bodies.find(([, b]) => b.coords === at.coords && (b.type === 'moon') === !!at.moon)?.[0];
-            if (key) next[l.id] = { key, t: l.arrival, c: [l.m, l.c, l.d] };
+            if (key) next[l.id] = { ...(next[l.id]?.done ? { done: 1 } : {}), key, t: l.arrival, c: [l.m, l.c, l.d] };
         }
         pmSave(PM_LAND_KEY, next);
     }
-    const pmLanded = (land, key, now) => Object.entries(land).filter(([, e]) => e.key === key && e.t <= now && now - e.t < PM_LAND_MAX).sort((a, b) => a[1].t - b[1].t);
+    const pmLanded = (land, key, now) => Object.entries(land).filter(([, e]) => e.key === key && !e.done && e.t <= now && now - e.t < PM_LAND_MAX).sort((a, b) => a[1].t - b[1].t);
     // Montants à afficher pour un corps relu dans l'export : `raw` + les cargaisons arrivées qu'il ne contient pas encore.
     function pmSettle(b, key, raw, land, now) {
         const list = pmLanded(land, key, now); const sum = a => a[0] + a[1] + a[2];
@@ -5715,7 +6291,7 @@
         if (list.length) {
             const gain = b.base ? sum(raw) - sum(b.base) : Infinity; let acc = 0;
             left = list.filter(([, e]) => { const c = sum(e.c); const inside = gain >= acc + c / 2; acc += c; return !inside; });
-            if (left.length < list.length) { list.forEach(x => { if (!left.includes(x)) delete land[x[0]]; }); b.base = raw; }
+            if (left.length < list.length) { list.forEach(x => { if (!left.includes(x)) x[1].done = 1; }); b.base = raw; } // 1.2.343 : gardé « réglé » (voyage par la synchro) au lieu d'effacé
         } else b.base = raw;
         left.forEach(([, e]) => { e.on = true; });
         return left.reduce((a, [, e]) => a.map((v, i) => v + e.c[i]), raw);
@@ -5723,7 +6299,7 @@
     // À l'heure d'arrivée, sans requête : la cargaison s'ajoute au dernier montant connu.
     function pmCreditLandings() {
         const land = pmLoad(PM_LAND_KEY, {}); const now = Date.now();
-        const due = Object.values(land).filter(e => !e.on && e.t <= now); if (!due.length) return;
+        const due = Object.values(land).filter(e => !e.on && !e.done && e.t <= now && now - e.t < PM_LAND_MAX); if (!due.length) return;
         const st = pmLoad(PM_RES_KEY, { time: 0, bodies: {} });
         for (const e of due) { e.on = true; const b = st.bodies[e.key]; if (!b) continue; b.base ||= [num(b.m), num(b.c), num(b.d)]; b.m = num(b.m) + e.c[0]; b.c = num(b.c) + e.c[1]; b.d = num(b.d) + e.c[2]; }
         pmSave(PM_RES_KEY, st); pmSave(PM_LAND_KEY, land);
@@ -5869,7 +6445,7 @@
         const b = st.bodies[key] || { id: Number(pid), type: isMoon ? 'moon' : 'planet' };
         b.m = Math.floor(num(res.metal?.amount)); b.c = Math.floor(num(res.crystal?.amount)); b.d = Math.floor(num(res.deuterium?.amount));
         b.base = [b.m, b.c, b.d];   // lecture sûre : tout ce qui est arrivé y est
-        const land = pmLoad(PM_LAND_KEY, {}); const seen = pmLanded(land, key, Date.now()); if (seen.length) { seen.forEach(([id]) => delete land[id]); pmSave(PM_LAND_KEY, land); }
+        const land = pmLoad(PM_LAND_KEY, {}); const seen = pmLanded(land, key, Date.now()); if (seen.length) { seen.forEach(([id]) => { land[id].done = 1; }); pmSave(PM_LAND_KEY, land); }
         if (res.metal?.storage != null) b.cap = [num(res.metal.storage), num(res.crystal?.storage), num(res.deuterium?.storage)];
         if (res.energy?.amount != null) b.energy = num(res.energy.amount);
         b.time = Date.now();
@@ -6762,6 +7338,8 @@
                 tt.innerHTML = `<div><i class="material-icons" title="durée de construction">schedule</i><b>${durText(r.unitDuration)}</b>${multi ? `<b class="${NS}-ttSum" title="${esc(rangeTxt)}">Σ ${durText(r.duration)}</b>` : ''}${dE ? `<em title="${d.id === 4 ? 'énergie produite' : 'énergie nécessaire'} ${esc(rangeTxt)}">⚡${fmtFull(dE)}</em>` : gameETxt ? `<em title="${gameEProd ? 'énergie produite' : 'énergie nécessaire'} au niveau ${r.to}">⚡${esc(gameETxt)}</em>` : ''}</div>
                     <div><i title="disponible dans, avec la production horaire lue sur la page Ressources${start ? ` · le jeu indique : ${esc(start)}` : ''}" class="material-icons">hourglass_top</i>${availOrCap(r.unit)}${multi ? `<b class="${NS}-ttSum" title="${esc(rangeTxt)}">Σ ${availOrCap(r.cost)}</b>` : ''}</div>
 `;
+                /* 1.2.378 (DeftFr, comme OGL) : sur les recherches, niveau cumulé des laboratoires reliés par le réseau. Le jeu ne le fournit pas ici (vu sur Orion) : calculé depuis le bilan. */
+                if (Number(d.id) >= 100 && Number(d.id) < 200) { const cum = labCumul(); if (cum > 0) tt.firstElementChild?.insertAdjacentHTML('beforeend', `<em class="${NS}-ttLab" title="Niveau cumulé des laboratoires reliés par le Réseau de recherche"><i class="material-icons">science</i>${cum}</em>`); }
             }
         }
         const sprite = root.querySelector('.sprite_large, .sprite') || root;
@@ -6794,6 +7372,15 @@
         const tree = root.querySelector('button.technology_tree');
         actions.innerHTML = `${tree ? `<button type="button" data-tech="tree" title="${esc(tree.textContent.trim() || 'Arbre tech')}">⌥</button>` : ''}${d.isAmount ? '' : `<button type="button" data-tech="minus" title="niveau précédent (en dessous du niveau actuel : prix des niveaux déjà atteints)"${r.to <= 1 ? ' disabled' : ''}>‹</button><button type="button" data-tech="reset" title="niveau suivant seul">×</button><button type="button" data-tech="plus" title="niveau de plus">›</button>`}${r.past ? '' : `<button type="button" data-tech="todo" class="${inTodo ? NS + '-on' : ''}" title="${inTodo ? 'retirer de la todolist' : 'ajouter à la todolist de cette planète'}">☰</button>`}`;
         const box2 = actions;
+        /* 1.2.371 (DeftFr) : fiche du Réseau de recherche, bouton au-dessus de « Rechercher » qui ouvre le plan. */
+        { const info = root.querySelector('.information'); const old = root.querySelector(`.${NS}-irnBtn`); const tid = Number(d.id);
+          const plan = tid === 123 ? openIrnPlan : tid === 114 ? openHypPlan : [14, 15, 21].includes(tid) ? () => openFacPlan(tid) : null; /* 1.2.375 : aussi la Technologie hyperespace ; 1.2.379 : robots, nanites, chantier */
+          if (old && old.dataset.tid !== String(tid)) old.remove();
+          if (plan && info && !root.querySelector(`.${NS}-irnBtn`)) { const ib = document.createElement('button'); ib.type = 'button'; ib.className = `${NS}-pillBtn ${NS}-irnBtn`; ib.dataset.tid = String(tid); ib.textContent = 'Optimisation'; ib.title = tid === 123 ? 'Prochaines étapes : laboratoire à monter ou niveau de réseau' : tid === 114 ? 'Soute gagnée par le niveau suivant, en vaisseaux par défaut' : 'Ordre des niveaux à monter : temps de construction gagné par MSU dépensé'; ib.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); try { plan(); } catch (err) { console.warn(err); } }); info.appendChild(ib); } }
+        /* 1.2.370 (DeftFr) : bouton dans la fiche des techs couvertes par la fenêtre « Optimisation ». */
+        if ([109, 110, 111, 115, 117, 118].includes(Number(d.id))) { const ob = document.createElement('button'); ob.type = 'button'; ob.textContent = '⚖'; ob.title = 'Optimisation : ce que ce niveau apporte à ton compte, et l’ordre des techs à monter'; ob.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); try { openCombatTechs(); } catch (err) { console.warn(err); } }); actions.appendChild(ob); }
+        /* 1.2.384 (DeftFr) : fiche d'un vaisseau → comment l'améliorer. */
+        if (OPT_CARGO[Number(d.id)] != null) { const sid = Number(d.id), ob = document.createElement('button'); ob.type = 'button'; ob.textContent = '⚖'; ob.title = 'Optimisation : ce qui améliore la vitesse, la puissance et le fret de ce vaisseau'; ob.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); try { openShipOpt(sid); } catch (err) { console.warn(err); } }); actions.appendChild(ob); }
         box2.querySelectorAll('[data-tech]').forEach(btn => btn.addEventListener('click', e => {
             e.preventDefault(); e.stopPropagation();
             const a = btn.dataset.tech;
@@ -7102,7 +7689,7 @@
     const EMP_UI = 'empire';
     function empState() {
         const st = uiState()[EMP_UI] || {};
-        const tab = ['empire', 'production', 'planets', 'moons'].includes(st.tab) ? st.tab : 'empire';
+        const tab = ['empire', 'production', 'planets', 'moons', 'records'].includes(st.tab) ? st.tab : 'empire';
         const sub = ['buildings', 'ships', 'defenses'].includes(st.sub) ? st.sub : 'buildings';
         return { tab, sub };
     }
@@ -7156,7 +7743,7 @@
     const empPctColor = p => p >= 30 ? '#af644d' : p >= 20 ? '#af9e4d' : p >= 10 ? '#4daf67' : p >= 5 ? '#4dafa6' : '#4d79af';
     const fmt1 = v => (Math.round(v * 10) / 10).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     function empTabs(st) {
-        const tabs = [['empire', 'Empire'], ['production', 'Production'], ['planets', 'Planètes'], ['moons', 'Lunes']];
+        const tabs = [['empire', 'Empire'], ['production', 'Production'], ['planets', 'Planètes'], ['moons', 'Lunes'], ['records', 'Records']];
         const subs = [['buildings', 'Bâtiments'], ['ships', 'Vaisseaux'], ['defenses', 'Défenses']];
         const hasSub = st.tab === 'planets' || st.tab === 'moons';
         return `<div class="${NS}-eTabs">${tabs.map(([k, l]) => `<button type="button" data-etab="${k}" class="${st.tab === k ? NS + '-on' : ''}">${l}</button>`).join('')}</div>` +
@@ -7194,10 +7781,9 @@
         } catch { return { tot: 0, est: false }; } })();
         return `<div class="${NS}-eSummary">
             ${card('total', 'Total', pts(0), rank(0), graph)}
-            ${card('eco', 'Économie', pts(1), rank(1), `<div class="${NS}-eChips">
-                ${chip(resIcon('m'), fmt1(avg(1)))}${chip(resIcon('c'), fmt1(avg(2)))}${chip(resIcon('d'), fmt1(avg(3)))}
-                ${chip(resIcon('m'), `+${fmtUnit(daily.m)}${estimated ? ' ≈' : ''}`, true)}${chip(resIcon('c'), `+${fmtUnit(daily.c)}${estimated ? ' ≈' : ''}`, true)}${chip(resIcon('d'), `+${fmtUnit(daily.d)}${estimated ? ' ≈' : ''}`, true)}
-                ${[113, 122, 124].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}</div>`)}
+            ${card('eco', 'Économie', pts(1), rank(1), `<div class="${NS}-eChips ${NS}-eChips2">
+                ${[['m', 1], ['c', 2], ['d', 3]].map(([k, i]) => chip(resIcon(k), fmt1(avg(i))) + chip(resIcon(k), `+${fmtUnit(daily[k])}${estimated ? ' ≈' : ''}`, true)).join('')}</div>
+                <div class="${NS}-eChips">${[113, 122, 124].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}</div>`)} ${/* 1.2.391 : moyenne de la mine et production sur la même ligne, quelle que soit la largeur */''}
             ${card('research', 'Recherche', pts(2), rank(2), `<div class="${NS}-eChips">${[106, 108, 114, 120, 121, 123, 199].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}</div>`)}
             ${card('fleet', 'Militaire', military ? `${fmtUnit(military)} pts` : '–', rank(3), `<div class="${NS}-eChips">${[109, 110, 111, 115, 117, 118].map(id => chip(empIcon(id), num(rl[id]) || '–')).join('')}${d ? chip(`<i class="${NS}-eIcon ${NS}-eIconTxt">%</i>`, `flotte ${fleetPct}`) : ''}${cargoAll.tot ? `<div class="${NS}-eChip" title="Fret total du compte : tous les vaisseaux à quai et en vol${cargoAll.est ? ' ; capacités estimées (base × technologie hyperespace, sans bonus de classe ni de forme de vie) pour les vaisseaux jamais vus sur la page Flotte' : ''}"><i class="${NS}-eIcon ${NS}-eIconTxt">▣</i><span>fret ${fmtUnit(cargoAll.tot)}${cargoAll.est ? ' ≈' : ''}</span></div>` : ''}</div>`)}
             ${card('lf', 'Formes de vie', pts(8), rank(8), `<div class="${NS}-eChips">${[1, 2, 3, 4].map(s => chip(lfIcon(s), num(lf[s]?.level) || '–')).join('')}</div>`)}
@@ -7214,6 +7800,7 @@
             <td class="${NS}-ePic"><a href="/game/index.php?page=ingame&component=overview&cp=${r.p.id}">${r.pic.planet ? `<img src="${esc(r.pic.planet)}" alt="">` : '●'}</a></td>
             <td class="${NS}-ePic">${r.moon ? `<a href="/game/index.php?page=ingame&component=overview&cp=${r.moon.id}">${r.pic.moon ? `<img src="${esc(r.pic.moon)}" alt="">` : '☾'}</a>` : '–'}</td>
             <td class="${NS}-eName">${esc(r.name)}</td>
+            <td class="${NS}-eItems">${(itemsOf(r.p.id, true) || []).sort((a, b) => (a.end > 0 ? a.end : 9e15) - (b.end > 0 ? b.end : 9e15)).map(x => itemChip(x, true)).join('')}</td>
             <td class="${NS}-eFields">${r.fields ? `<span>${r.fields.used}<small>/${r.fields.max}</small></span><i title="${r.fields.max - r.fields.used} case${r.fields.max - r.fields.used > 1 ? 's' : ''} libre${r.fields.max - r.fields.used > 1 ? 's' : ''}"><b style="width:${Math.min(100, Math.round(r.fields.used / Math.max(1, r.fields.max) * 100))}%;background:${r.fields.max - r.fields.used <= 5 ? '#e67e22' : 'var(--ob-accent-dim)'}"></b></i>` : '–'}</td>
             <td><span class="${NS}-eTemp" style="color:${empTempColor(r.temp)};border-color:${empTempColor(r.temp)}">${r.temp != null ? `${r.temp} °C` : '–'}</span></td>
             <td>${lfIcon(num(r.p.lifeform))}</td>
@@ -7222,9 +7809,11 @@
         const n = rows.length || 1;
         const sum = k => rows.reduce((s, r) => s + r.daily[k], 0);
         const avg = id => rows.reduce((s, r) => s + num(r.p[id]), 0) / n;
-        const foot = `<tr class="${NS}-eFoot"><td colspan="7">${rows.length} planète${rows.length > 1 ? 's' : ''} · moyenne / total par jour</td>
+        const itSt = pmLoad(ITEMS_KEY, {}), accIt = (itemsOf(itSt.last, false) || []).sort((a, b) => (a.end > 0 ? a.end : 9e15) - (b.end > 0 ? b.end : 9e15));
+        const accLine = accIt.length ? `<div class="${NS}-eAcc"><b>Items du compte</b>${accIt.map(x => itemChip(x, false)).join('')}</div>` : '';
+        const foot = `<tr class="${NS}-eFoot"><td colspan="8">${rows.length} planète${rows.length > 1 ? 's' : ''} · moyenne / total par jour</td>
             ${[[1, 'm'], [2, 'c'], [3, 'd']].map(([id, k]) => `<td class="${NS}-eMine"><b>${fmt1(avg(id))}</b><small>+${fmtUnit(sum(k))}</small></td>`).join('')}</tr>`;
-        return `<div class="${NS}-eScroll ${NS}-eScrollX"><table class="${NS}-table ${NS}-eTable"><thead><tr><th>Coord.</th><th>P</th><th>L</th><th>Nom</th><th>Cases</th><th>T°</th><th>FdV</th><th>${resIcon('m')}</th><th>${resIcon('c')}</th><th>${resIcon('d')}</th></tr></thead><tbody>${body}${foot}</tbody></table></div>`;
+        return `${accLine}<div class="${NS}-eScroll ${NS}-eScrollX"><table class="${NS}-table ${NS}-eTable ${NS}-eProd"><thead><tr><th>Coord.</th><th>P</th><th>L</th><th>Nom</th><th title="Items actifs liés à la planète, notés à ton passage sur sa Vue générale">Items</th><th>Cases</th><th>T°</th><th>FdV</th><th>${resIcon('m')}</th><th>${resIcon('c')}</th><th>${resIcon('d')}</th></tr></thead><tbody>${body}${foot}</tbody></table></div>`;
     }
     function empGrid(data, st) {
         const isMoon = st.tab === 'moons';
@@ -7270,8 +7859,61 @@
             }
         });
     }
+    const REC_ART_IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEYAAAAxCAYAAABnCd/9AAABgWlDQ1BzUkdCIElFQzYxOTY2LTIuMQAAKJF1kbtLA0EQhz+jYvAVQQsLiyDRykh8ELSxSNAoqEWMYNQmubyEPI67BAm2gq2gINr4KvQv0FawFgRFEcRWa0UbDedcEkgQM8vsfPvbnWF3FiyBpJLSG1yQSmc1v89jXwou25tesWKjg1HaQ4quzi1MBahpXw/UmfHOadaqfe5fa4lEdQXqrMITiqplhaeFZ9ezqsm7wl1KIhQRPhce0OSCwvemHi7xm8nxEv+YrAX8XrB0CNvjVRyuYiWhpYTl5ThSyZxSvo/5ktZoenFBYq94Dzp+fHiwM8MkXtwMMS6zGyfDDMqKGvmuYv48GclVZFbJo7FGnARZBkTNSfWoxJjoURlJ8mb///ZVj40Ml6q3eqDxxTA++qBpBwrbhvF9bBiFE6h/hqt0JT9zBGOfom9XNMch2Dbh4rqihffgcgu6n9SQFipK9eKWWAzez6AtCJ230LxS6ll5n9NHCGzIV93A/gH0y3nb6i99cWfwDE7JhAAAAAlwSFlzAAAuIwAALiMBeKU/dgAAIABJREFUaIFVu9mTZVd23vdbe5/5TjkPlVWoKhSAAlAYGg2g1ZTYpGiym2yRYSssKvQg2REOh/Viv+PF/hP8pHfbIYUUDvvBQYkiRarlNthkN7oJEGjMhSrUkFk5Z9753jPuvfxwqiHpRtzIPPlwh3X2+ta3vu9LMf2tB0bZwEitxoioRYwBI6gRRAJELCICoW2v0wHm5nehu45og9QTzM6LmLOvYXmBbFzF5FNwFcYGSJJgkgybdQjSDJt1MXvXsdvXsCKY2OAiy0Zi+Sc3BwiCqqLqUa80Xqhrh0Qhf/zep3zy458SdtdwRY5fTFAsWpdoWaA2wp9+jXa3cL7EP/gAXIOqQJzhbYzPp0gxgaSPXu6jgHqPGKPUVaiiF4HJVjYo5j0AIxaMYIxBzdNiiEFEkDBBgggJYkQUmZ8g/Q1MVSPjE1i9gliLrO5h8hnSFBBnmCDCxCk2ybBJhkk72CzDRilWwGYJYRYzKyu+tdNlsxeSOzCA8+C9p/FK1VgIDM3KLuG1lwirOTaf4wabuNkl3iisbOPEIotL1IC5PETCGA1itLeD2gCpcgweCUP8+WMkW4FyjooH34C1iHcEdDdrbIAsp17ECL8qRpCAGAgCDLS/2wgJY2T1Slvx0y9hsA0ru0hdIyu7yOICAMKkPS02QIIQCQJMEGKCEDEWMx9ikwibhdRNwO2B4TfWBFxD2r4CDo9HEVHiUNn3loNpSbK2RTMyuNUADVKCpA8eajXI5QHSWcHkc3yVQ5zB1otolSPlHOMq/I1vofd/gXQ3oJiACEYMiFXEG1WtAzO4IkQp6lVABRsiSRe98hoEEeJqqAuYPMHUy7aqxQTZeBaJEli5At1VzPoOcn6A+AYxYMIYghgJY0wUY+KkPTlRjI1jbNrB+IYAxacxv3fNsJkGFF4JDU8/rKXBUzQeJ56f3V2SjkaEgSKRoyM1phgjs8c8Wghu82VMt0OzsYl//89gsInbfRkWc0TBF0PYewmZj5AgxjeXCApiwWh7N1RAVAKCBNJVRAwUM0xTItk6cn4XfekHiBpYXiKX96C7heAQ72C0jyRdJOkgadgW24AI7UkJYySIsVGMiRJslCLRr4qTYIOIME5oooTNruXOWkRmlKjxNI1HFSazJbO8wTrHwVLZOCp5KTzk7pefcXZ0RCoN+/v7HB8+IVjZpvNbz+O3rxF8/lNqY5Fn30bmE6gXMD3DdrvoznXc+5+jixGiigYxNDVqQowr0LoGYwmIMwgTJB0gi0tYXLT9tpxgELRetpgTdRBXIuqQKGnxx9XI2VfI+T243Mfc/nVkcohgMWGCCaNvimLiFBunBHFCkGRoEqNxxEBqXlxecvA45CJ3GLF0k4jJbM54vGR3bYVFnPDz85qdXofessNqv8un92vOjg4xTUMddnGzEZ3lEBmdotEA89odtJhitcD3V3CjU+zaDtqJ8fMhiEIUIc6BVdQ7VBWMBQ/Wrlx9R1ydYgPEGKGpkWyAFFPobyL9K0jaw+QTJB8icReC8OkXT5A4xSR9jHpMOW+BOUqwUYJEKTZOsEnWTqM0w8UpNk3YiOFO1PBC7Imc5/HUc1oKR4XjlxclVVkRi+XHjy45G/S5ur2GnB/w6ef3eO9vPuHi9AjnHK7MAcXlc6KkS/jMa+iVO+jGDlRTNEpheALrVzHP3MD98ifI+AyTdBF1KIoooArqEUQULQKaEqo54NGdFzFJH5mdoitXMJ1NNM6Qagl1BWHaonYQITZsC2SjFljjDgAmaFvHRElboDjFJBkuSgmimJsrCc/2Y/pRiMk6LHsdxuMJlfeUXrGBYCNDaqBuhGeubrEbNHz6oz/mq/Ml63f+LrtrL1P/+3/F5P4HWBvQqIIY6tExqW8QG2CGB1hT4mcX6HSEvPoaurbRtnlvDeccYgIwihpt20ptCxUqBFJNW8xYXMDmc6gIkk8w2UrbPnjwNdJbQ8ZLJIjaERzG7QiPkhZc0y4ShtggxEQpNonRMKGOUrI0Y2/Q4Zn1VTa6CXVoubAhJZawdOCUMArphgbB473Qsxl9X3B8cMD/9R/uMp0vefHN36bbjdFol8Hf/x959Fd/yvTjP6WcDcnDhOLyCb0oxaxsYKsjyBeUkxly8yWk20EmM9h7BX95jLi6Hd/qUfXtaVEDCiJKIE2FqRdougaLc4g66JU7iIIJI2R1Cz04Q8ZP2tYJIiSIIIzbdnqKHyZqMSWIUzRKqIKIXhZzvWO5ngH9dWZqeVBaao0J04CVJMTnE0I8/cgQRZZuFFFWjgcnl9zdP2Q4mRF1+vwX3/shkQhWapZ1RRXWrL74m0RrN5l8+P9Q3ftrpFjgmyWmyvGvv0b9FzOsHmD3noXhOb4oaPqrmHSAb87BhqDtMFExLSUxCgo22nvpHY2ylO4Wkq2KGIuxAeo8sn0NWVknXA7h/DGSdNtiRSkmyrBxhkkyTNLBRgkm6VFHKWmScns948badZ6RKTPT5X6wSxNFEKWsJMJ6pHRNzY6teX6tw5VBzEoS8Hiy4KOLGRPbwSUZz71wmzgfsawV219lvliiTYMUNdPxBGczOtffxqfruOPPQCF5822a40NkNCPuZAgCsyk6PkHDFCZnUC5adu0c6v03GNPSbikCCVNMEOGTfjvT6xx6e8hiBJ/8OfLGD5HFBBHTnhQb/ScnpS0OURffXSUJPC+trbC+voMPe0wWM3ZiOOs9x1pQsZnCRuqJ04C0HxK5BuMsw6JgPC75dFizn9e88MwemTGU/S6xBFy4gK9/8f9xZfc63379DU4LS1zXDJKA8WJO6KF353eIbrxO+dEfIVtCEu9gLoe4KqapKjSfYLzDLuY01RKn4J3HK4AgYtpTA2A8gUiD1BUmSmFws53pxRSuvIB+foBe7ONvvQXxCnLyWQuuYUwQJRB3oLdBFoesLB7wd66lFFe/zf2ZMCvgpen7LLbvsCdzdnohxBHOKFU5Q88LmsZxWXoOcsdRA40JeW69x/MrKa52qFdS57hXFfzXP/hdvv74fd771/+SYON59vZeoJvFxMMptbE4P8WsbNDZ+g5mMSKIN2iaBr+cILWHYoarK5rpGXVV4lX/84IYjxCAd+AdNrt25x2TDlKbrSBNLkQZxjXQWcWsX0PWt6GukU6L6MZXSNyhjgf0ux02832Sez/i7S3D1m/+tzxuBmQhvJxccHPnCtnOs6x2PGU+prncp7l4yOTshKasuKg8X05L5mLBhvSTkOubAzZ7CUaVlTigmI44vpwwWL/O1au32Bp0Ofj4L9m/+wFJ2semA2oxeG0o5wW7psBGU2rW4PQUly+oy5xqPqOZj3Czy5a9Ky3FEAERBJCn1FfVFbZ3+7vviEjqz+7BaF/obiK9LSRMYeUKZv0qJs+R4y+wN99E8jlp4HlzS7hdfkVwcRdX5azfeIWziwuixz9hZfwZi8cfMDMhs/0POLn7Psdff06xmBFECZJk3B2WPJzVJGmKDWO6WcRGFnNjp89KGtAxilHD8ekZThI6ccZwuiCJB+xef5nz4ZDD9/+UZnJMuv4McZJRLyqS5RnjL36Kef63KA6+pjh/Qjmb4ooFvqm+KYA1FmNNqyS0BQH1qKqoamFtOnjHbr+QapDg03XRdAWWY6hy6AwgGyC1w9gQ0xmAWnr1BYNH/4EnJyccno+pvOLe+kPOj5/w5QfvMptOcRs36H7nd7m8POOLX7zHw3GORin7k5wgTkk7HSpjybIOURozSBO2+jGvXe2QGljWoAjnF0OS7jqCpSob8tmcIi+ZyCqd7ReR8REnf/1HuLog6O1QaJ/F3Z9QRn2q8xOq2RCpCox3BEZamUP+k0J4j/oGdb5lv94L3hW2Gh29I3WdRtvPoqriwxTiPlRLJOlC2kP2P0Y2bxDdehatHc4bmuFjzh7dZTJdcOOF21z5e/8T9tqvceU7P2S3U/Haf/U/MC4y0pt3SAPP+MkDcomoJCTr9tjb2sBGKZ1Oy3MGWcpz2ynX12IEJYoMka84G5asrq3Q1FCXjqKqMapUyznzSgg2XyZb22X8yY+5/OIv2VmB2d2fUvW3CYwl9DVhFGKNYNSjrsLVBa7M8VWBr8r2p6tR14B6UfWFNXH2TjMfp+XXv6B48NdiFheE199GmwqmJ0jWBywmSWA6R/IZmq2wur6Bf/hzaic89/qb2Jd/yHi25IWrPR789M8YHT4iuPo6/fkRb7z5Ot2VLmE+xz3lPde2t1oiGKf0Oi0BvLMdsx4bOkZYiQz5rGShIVurMWUFTSOUVYMrG4wKs8WCcjKmbGrS7VtETc3hp++yuvc60kyIV69APsUVc+rZkGpySTm9oJpd0ixnuHKJrwtwNbgGfI16JzR1EchgDwkT/OQUc/1tXv/H/5THX9zj8uwBYRwjn7+L7NxE8wBmFwRJH5OGjNNnMNkaMn1MOLhCaQSNhPsPRixGQ5wKu4/+nLf/9u+wfz7hysvfI+1tcOXwEQdNBGLZHXQZkdBNMrppyJVI6KvHAjHwqAx4dicgSmCeC2URUCYZi2WFBaRcEFMR1EsaHPHKFaLtV9m4810evft/UBRQT06pl1N8maOuwagHPFafQu037eTalvIKriEwV1/DF3Nk9TrJznVGixprLcH8CfUMpKoxZ/eRwTaa9DDXXkUGO9Rru/jtV1ktRkTXX+GwhK6Hk/MTVlNh6+1/yAc//leECIObv8HoeEqwfZuNfofs5Jy8MTzTzQiIsGnEbgZXQ0i9EAlU3uOs4XZPGBlY78FyISzmITOFwBiSKKZuHHGny7JRZsMvUbfg0dGYzed+jZODzxAscRi18mVTQ1PiGodvSrxr8N8UxcFToue9I4iffZXyr/+Y7Nvfx1rL/PSULAoIxoe4xiPWQj6CxSXa6aM4JE4oPv3X1CePcGu3OTw+RdcKfBhST09Y7/dpZhPs3nf57ONf8jyW5Pp30XxBvH2FjfUui7MSEcsgjck6wq2OZxWDB4zApIIwFdYCoValm4INlMAIYRjRSEhiA6ZFTmpBGkezuKC/fZMmCAi7z7Gaj5hWDhZjGmY0dYVzDVrXeFehzrWj+2lR1CuqDnUO48KU9PYblB/8Cb3NDTrPvUKxnCFBTGAMobGEgSXQmkg9YTkh2v8pwdmXdDpd0rWrHH/2PvGTHxOllnWZkQ12sXFAFMHaS79Fmc9wF5/TzRKCpmKwt8qtF9dZTWNWU8t6olyLnw6K9oRz6mAzodVNBGLb8g1rLcYYQEiSlDDuEGc9NnsZgqO/cZ04DhlPKmZnh0Rh3Eq1GIzIUx37KcE1FoMg3iOqLfNXUK/Y4Prr7+j2s2k9PGXy3p9IabvsvfIKbnjM7NGX9G+9ig2j9gVMgLEWX86JOqv4pgHfEHdXWZwf0NvaYZBfEiUdXLbG2voAtcL27bdYzs7ZjHJWdndIA8/uesRmLO1uE8JziWlx4+nzi0p5IRa6IixVmCmM5p7FUplPS5p8iXhlOh6DesLlCZPJBUG2QZ4XmOkpwy//HbXJqGcjmsWUJp/jy7zlNFWBb2pcU+PrEu8cCuAbUd8UlsHNd5zTlI1nCa88L8uvPqQZHnD717/H6ccf0HnmZWwY4aol8do2Crj5EBOnRJ0e9WJKObnAiNDf3GGlvGBcpYzmJVYihqMFRpXOznOcPv6azbgh2Nggs5691BCJ0KiynUCkLceYe8/jWnk1MuTABGVUe8Yzx3TimF4uqeZz1hMYnp/iG0dz8RmzQgjjLs5byuNPSO2MrVuvoN7hqoJqOcZVy1Za0FbjVe/bmxGErcshIihFQLlAqyUaZJQaEd14leHdv+SeetZefINifI6IUC+mePW4smjHX7HAJh0kiPA4TJJy8em79HZ3uQivUuUjsngAGBaLkmvWkb38bc6Hj9m6vEQG6yycZy0RLifCVIVEIBI4qSFTQcUzdZALLGohL6Au9ZttOA4jNlZXGE8m5LMhnbUXQCzdpMPcT9HBLpOjrykWC4rJOdXsoj2h3XUQg3qHNBWoxwQhGIM2FQ6D8cUMxidQ50i1wI1OMJs3OP30F+SNoRofkY+OqZuSajGhGB5Rl0s8wvzsEU1VICaiaTzHDx5QxqusbG3R39omzCLWN9aoJGK+rEiA9NotnlwU5E+GDK1hJG1/fzXxTFEcytcLpQsMgYnAqFHGc8dyCcWyQZ0jsJY0DthZXyNwMwDWd27gJaQTOMrxAfl4zOG9T5mcPqFajPF11eJU0sfGHUyYYMMECWMwFmMjbNJFoojABgHORIivWoXcFZAOkP4WCx+BzfAXDwlXdtqtM+li0x42yki7a1hVsu6AbGuPdGWT09NjrvWvEtoe80VOkvaI05DKgGBYLhzNYJPPHh7xsij+6jpV03D/TEhD2OvA0VS4fl14YoTTxnE+84ynsMihKh2+cXSymOViwf7FkiA/J+5uECcdog740Rc0xZStl1+jrCuq+Qy6K8T9DYKohwlTfLXEABoEBGJQ9XhXt3tUmGLN+s13qBYp2SosL0VMgEQdKKaY1V2e+a0/xJzfpyproiQlyvoEcUKYdLBRStxfpy6WFJdHFPmEy8MDosiwd/stTJLR66TEUcxkXpMaS15ZBCHeHnBxcMkgVTq9jKMnC0alYzxv+PJJzrgqGSLkLuZ8HDC8aBhfFOSzGbHWlIs5Xzw6xyu4y49ZxDcoNCYJID/+G4rlnIvLM6r5HARMEJGs7JANNlFtJ6BvCpwrCaIY9UpdTHGubLdr01l7R6o8Je4gTSX0d9uiNCXVdMzLb95hdXODo08+Iu70Wm3URogNWF7sUy3GENgWbxR6G7tIkFAVcw4/+RkPfvkjxFVIukcnS1jpBcwrT2QV1vqcPjwlmi0Z5QVnwyWFMWztxtx/OOOTDx/x6P4+85mndil1XkFTczGacTmpMPWMo5//c758/0do/yahLnj0s/+dyWSKE0M5G5EMNvDFEi1zqukFTTXHO9du1b5GLKgIvlrimxobRiLGFoE/+qz1o9MVNEzwKCYb4E++gMNPkfi/o7s6wNcFTbmgnFygYogHW4AiYkmzFbrXX8IVS+p8gVN48P6/x5RThsePuDh8QNz9E5a//Y/5g+//gKrx5LmlH8GTgyO6d24RJJ750Qm71zLCtMPGMzGS9Di4e5dHn/w5kTEQZDx6cJ9s6w6xNpz+8t9x/OQLks0bDDLPa2/d5vLLjOHBQ4xp7d5idIqxAd47MAYJE5piTNRbI+hkuGKGeof3DhvFyNPNO1AB8jG2HOPsBiyH6NazyMYtguWQeuMa212HW44pjMdXOWHaI7CGbPd5rA3wdU2sDf29q/Q2N1kuZhy8/4jVrR3+y//mv+fz994j2hzw1fv/L8O33qYfVvzy8yPqcsTVzFH2dvGzC0Znx3zwfskbb69RzJSQhO3rL7Gyfp17H/wJH/7s39DMJwRf/SXVbMKVGy/Q6a1R1w3n99/jg8t75OMhQRQjQF0WiGsgjMAatGmoZ0NMmAAty62mQ7BRGzIII9RVAATS3YThPt6GkK0gywnqGmTrJmuvvsK88gRpgrWWMO0iaQ8bxgRpv2WPUYwHLh/f5eTeh1hRgrSLzyec78/52QfrWInYsoYffO9V/rd/9r/gpKGoHbVYfvv3/wGbC4g6G3TXOhyeXVDXhjov0aIg856f/eT/5tG9jzFqoPEshqcExjIbnT/lIUrSWeX0+ISqWOKKBcaGBFkHvKcpFq0P5hp8lSNiqGcT0AY8bUsFEVoXeLG4lSsEEnVh/QbqtDWvliOCfAzreyy6O4yOjoj/9rOs33yB6XhKEEaAtFuoKk2ZU4zPWV4eosai3mOTLmGnj7ia5WRMPjrmwd884fhkzPj8CEkyOjvXydIex+cLDvefkGaedGsTji+ZLpXZYkmGMl1UnBzsU44vCUwATUUUZ4TZgMWixFcVYZoRZH3s5IIw62ODiGp6Ab5CnsZZDB6ngqsq8A6T9lrvvbOCRj0kDpl99TeEO8/RW90i0HwMrsauhMjpXehswuSUcG2d/OFDwqs7DO1r9J59kfFfvdtasjbEVUvK+SWuymmKJa5cYsKEIE6BBjGCLyrykwf4fMnei78O0RZ++RW+ypk3FZvPv0WxKPj5z97l9MGHTx2IADvYY/fatzg9fsTx4X1CG6FNSV1MqadDTBBSLybgG1wxR13NpKkozh63KYk4ax0N7wGwSUaUZXR6fbprW0wko5CYejalVEM8GFDffx9Zf4bB7dcpz48JyEeQDPDDfTSIMStXcV7h+DGyeo1iWbB/MiXaugK+wXuHrwuq5ZQ6n7ftZENAWh5QG6SxNP6Splig3tO/8hLq4fKLd/GuQkixEmJtTDk8pqrmuKpCqdFc+em//Rds7f6C2eUhF48/Ik1XSaI+0/O7iKtpihm+LFBVxBhMuURkg7CzQjUfQVMTxhkShTTLnDiK+M4/+qc0Ktw/OGF873P89BANE8LOgLicsShyNu68ChdP2IrAigTvaDFJTdKDvW+JP/wEUy9RGyNJQtXEUC9hMSK//wmuLqhmQ3xVtlPJCIIB1dbudM1TE8sRpT2SlV18UzA7+px6McJYi6LEvXVMEBFKQV0taaoSdTUuX+CXc5x3VPMJbjGnmg6xQUwAlKMzqEvwrRn/K79L5Ol27J7q09ZSFzmr27vc+s0/YDG84OHBCUd/8Uf4+7/AXx7Q3Xseu7pJ7AqC7gBVYXeQyO4zN4sAEYwqcu3b+DCFbA0tx2BD/KOP6b35AxaP9zFRgxgHKq3XC1gbtCa/gnMN3jdPmWOMWEvT1DA+aem4bzBBiCtyrI1a3pBfUibbFHlJMTxpT413BGFMMxsh6hHf4OuC2ZMvybprBFFCMZ4gaKse1NKC5qL1oKPeKmGvj6sKtrZu8rf+4A8ZOcMXH35IHEaE/U3CwQraWSXcvU69XDIvawYbV0jqnCpO+PrhI6wxwTvE3VR7W+jkSIjSdm+KUvAePz4l7qR4E2MWQwLftD1spOUFmNa0UgcIVizYAHU1WhXU+RRfFaAO7+qnWohg44SqWFLXDWGSUo0vceWyFY1cjZYlrljgygXGOwxKs5y1waen00VVW97hXLsxByFJb4BNO/S6PW69+T3myYCyrCFMGH36c+qyYOW5b+FcQ3N+gD+8y+b15yibhrwsEUR6naQINO4gvU3EWJgcIat7oA4t2miIny6ZfvSE+MoNor3X6S5PqEeHVIs2YOOa8qn65QiSGCsBHg8o9XLW7iM2oHEVYgy+qZFyTnF5RNhdoSmW1JNTmrpq1TOvrQxpCrSpWqLWVLhyiTQNVb5oU1smwDcV2BCx7a4TRFErHajQf+YFzpwlXS7Z/+AnjD/8CXWR03vr98glhHJONbokvvYS57OcOl+y0e+SRDGnTx5iJeq8I0gqQdwq5N6BCSAfIyt76OwUaXLcdEQ5G+JtRNhbxRcz8DU2SNr13QbtKBe+Wd+9KiIGGyUEcRsvi5IOItJaFYBB8XWFNbZ9HTziHaKKEVpMamqaZYs1dTFvpUdjkCBspVBribIu3jmcjXnhzissZkvS3WtUVc3wvT/DFzM2Xv0ukq1QLKdUQUpvbYtmuaCqa9Ikptfrcvz1lzK992ERmChpk4vR8xgj+GLeBukuHyKr1xDn8NNTpLOGDTdZPvwU3btF/2/9Q/j6ryhPHqOq2LD1tH1Voq7CP/3iEkUEadZqxwh40KrAhgFhFLcriAigGDF473FVSWgtQdqh018hBwKButOnn6W4IGZ0dEBoWn3IRhHJ2jbxygbf/+HfY350wP3DT1mLE+aPfkncXyO7/Ra7N25x90//T5yJya49jxBgk4zEWBJXcHH3Q4rzo/ZGKsCvYp3qCXdu45YT/Nk9qItWg60LBFAbYQY7+O4G4/sfY2/9Ln76b9DJ51ivyNO7jioSRFhoT0rYJrBEDE2xxIYRBLY9DarYKG7JYrEgybp0917C9DeZXpwRX32W8WhCJ81YW9vARDH9asLZP/9fMbe+hd2+gU0yOldv8sbtGzRa8f6nX/KdH/w+f/Uv/hmBCPEzL+O8JyznrFy9xXRyiY6OyG2AFkus90ymFy2GZYN22tre9lCEVcQoxkrw7Hep5mM4+wpB0XQVvfgKCTuYnRehzlsEGR8jG7dI3/g9msOvcJ//iKzbRVBcU2GjpMUfaVmytQEmCH7VPJg4wXuwotisR7q2g0t76No1qqZh8tFf0Bx8hnqHiRKUNnOsYUJqhfzoHpIOCO78XaJun67xWJSj8wk3N7qUpw8IjfL83/k9xqMRWbfD/skZw9Nz6v1Pyc8ft0lVQMME011D4o7aMBKtypEYkaFN+6tiIvXzC2HnRbS3hdYFnHyBdLfQetnKDf0r6PBBC7YikE+Ir76MfOvvU+1/gszOCIOAsJpAXbRJcBGqMke9J0ozbJy2oWaF1e09/NouM43pbV9hXivDLz/Cf/hvcctJ24qtdPLN45tr08bERCzq6/ZvUY/bv/H7DA8fsrm2Qra5x2hRkl8eMj9+TNJfYzqdUTmHTbLWQ5qPMb01NEzRcq7GO/HL8UiMDYYmTFbpbCqTQ5Gt59HeFhQzNB/D9Azibvvm5QLqHEUQa7Ebz0Hag+EjzPVv09QOY2w7Qpsa8TWJWxAHYOIu3lWYMAARbrxwh+nqTQ5PznGNw4YWnY2Y/8W/RKscbNCmnL4px3/+aKe+oK4m6q6iYcLG5g63vvMbPLqcI2cPaDprTA7us3z4Cd3n36S5OKScnGHCtL2xUdrKmk3VFjpOVcpcwI8CxEBTtmnw7OU2CR6m7YeLUlRr8K6lU9USjAHvMWs30bQPxRw3OSM4+gLT3UbrvL17QQw2Yp7uUFPRtzVx0kONZXVnl3zzeY4OT4hcwWy+oFIPjz5qUxY2AN+yWkXbnUfkm5KI0GIZyuazL1P6kM4Lb+CjLp/ff0xUL8gvTolMRH3yiK3v/QOW508oJ+cYG6JNe8LzA1oXAAACKklEQVTE+9a3FlrjzVWosa3ih6qqAr0tNZ01jZJM+2tbKr5WcbVKmKrQqMjTNOxTmqHTC+X0vurkpL0eHqpkAxVQPf1KzcUDNds31MzPtNp4QYd2S4Peug72ruv6zRf1ZDxVX8y1xmh3Y1P7G1vK4lIVFBVFG1VfK75RCcJWjFSvok5Rr1Gc6vO/9n11TnV6capFo6qjQ/WXT/T8k5+q7Q603P9Sd2+9pNWTzzV/9JkaMYqqYmif2qg2leK9qqpqECtBhHqvVkz4P4OPcZXYuCtqA0kGW1LNRqLVUiRMRepSqHPBNYIYQb1IlIpJVwRtRGwguEpkORaKhWjaFZpKECMShsL8QvzKM7KsGumEKr0sk8KJ9NbW5crutkRBKNOzIym+/ki0LgRFOhu7km3syc7NF6XyVpz3YtOu2LgrEsaSrm5KvH1Tjn/5rmzvXZNutyvT/a9kfnks4hspZlPp93riu+ty8fXnIq4QNUb0P4an2qSMIIKKeCdaFqJNBd43gTHmQgGZnNauzYYwudhvnQLvUWtRG6CVe9pGT40qFfxiBPUCGexBuoLOzvB1gVnda32bfAKvfB//yY+QckkpCSa7jnUV64MN0ijg688+poo6FI+/RJcjEEvaHZCubFPkM47vfUq1mGCCEN9YftX603zG6u4Nrr/9O0hgGR/cI0k7LI8f4lXRakx1/Q7JYJNs9ybFxWH7zyJPV5e23/U/IruCiKg6F2L8xf8PEhJSrNKCnwMAAAAOZVhJZk1NACoAAAAIAAAAAAAAANJTkwAAAABJRU5ErkJggg=='; /* image d'artefact du jeu, embarquée : son serveur refuse la copie dans une capture */
+    /* 1.2.324 (DeftFr) : image des records, même dessin que l'image du bilan. */
+    function recordsLines() {
+        let rec = {}; try { rec = window.ogGains?.records?.() || {}; } catch (e) { rec = {}; }
+        const dt = d => /^\d{4}-\d\d-\d\d$/.test(d || '') ? d.split('-').reverse().join('/') : '';
+        const name = document.querySelector('meta[name="ogame-player-name"]')?.content || '', srv = document.querySelector('meta[name="ogame-universe-name"]')?.content || location.hostname.split('.')[0];
+        const rows = list => list.filter(([k]) => rec[k]).map(([k, l, u]) => [l, fmtUnitTxt(rec[k].v) + (u ? ` ${u}` : ''), dt(rec[k].d)]);
+        const ships = pre => Object.keys(rec).filter(k => k.startsWith(pre) && /^\d+$/.test(k.slice(pre.length))).map(k => Number(k.slice(pre.length))).sort((a, b) => a - b).map(id => [pre + id, SHIP_NAMES[id] || `Vaisseau ${id}`]);
+        const LF = { 1: 'Humains', 2: 'Rock’tal', 3: 'Mécas', 4: 'Kaelesh' };
+        const out = { title: `OGNova · Records${name ? ` · ${name}` : ''} · ${srv} · ${new Date().toLocaleDateString('fr-FR')}`, blocks: [] };
+        const push = (title, first, list) => { const rw = rows(list); if (rw.length) out.blocks.push({ title, head: [first, 'Record', 'Date'], rows: rw }); };
+        push('Expéditions', 'Trouvaille', [['exM', 'Métal'], ['exC', 'Cristal'], ['exD', 'Deutérium'], ['exDM', 'Antimatière']]);
+        push('Vaisseaux en expédition', 'Vaisseau', ships('exS'));
+        push('Anomalies', 'Récompense', [['anRes', 'Plus grosse anomalie', 'MSU'], ['anM', 'Métal'], ['anC', 'Cristal'], ['anD', 'Deutérium'], ['anLi', 'Lithium'], ['anDM', 'Antimatière'], ['anArt', 'Artefacts'], ...[1, 2, 3, 4].map(i => ['anXp' + i, `Expérience ${LF[i]}`, 'XP']), ['anXp0', 'Expérience FdV', 'XP']]);
+        push('Vaisseaux en anomalie', 'Vaisseau', ships('anS'));
+        push('Formes de vie', 'Découverte', [['fdvArt', 'Artefacts'], ...[1, 2, 3, 4].map(i => ['fdvXp' + i, `Expérience ${LF[i]}`, 'XP'])]);
+        return out;
+    }
+    function shareRecordsImage() { const b = recordsLines(); if (!b.blocks.length) { shortcutToast('Aucun record à afficher'); return Promise.resolve(false); } return shareCanvas(blocksImage(b), `ognova_records_${location.host.split('.')[0]}_${new Date().toISOString().slice(0, 10)}.png`, 'Image des records'); }
+    /* 1.2.314 (ApO Strophe, DeftFr) : la plus grosse trouvaille de chaque sorte, avec sa date. */
+    function empRecords() {
+        let rec = {}; try { rec = window.ogGains?.records?.() || {}; } catch (e) { rec = {}; }
+        const dt = d => /^\d{4}-\d\d-\d\d$/.test(d || '') ? d.split('-').reverse().join('/') : '';
+        const img = u => `<img src="${u}" alt="">`;
+        const top = sh => { const e = Object.entries(sh || {}).sort((a, b) => b[1] - a[1])[0]; return e ? Number(e[0]) : 0; };
+        const shTip = sh => Object.entries(sh || {}).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${SHIP_NAMES[id] || id} : ${fmt(n)}`).join(' · ');
+        const tile = (k, label, icon, unit, tip) => { const o = rec[k]; return `<div class="${NS}-eRec${o ? '' : ` ${NS}-eRecNone`}"${o && tip ? ` title="${esc(tip(o))}"` : ''}><i>${icon(o)}</i><span>${label}</span><b>${o ? (unit === 'full' ? Math.round(o.v).toLocaleString('fr-FR') : fmtUnit(o.v) + (unit ? ` <small>${unit}</small>` : '')) : '–'}</b><em>${o ? dt(o.d) : 'aucune trouvaille lue'}</em></div>`; };
+        const shipIcon = o => { const id = top(o?.x) || 203; return SHIP_IMG[id] ? img(SHIP_IMG[id]) : '🚀'; };
+        const grp = (title, tiles) => `<div class="${NS}-eRecGrp"><h4>${title}</h4><div class="${NS}-eRecs">${tiles.join('')}</div></div>`;
+        const LF_REC = { 1: 'Humains', 2: 'Rock’tal', 3: 'Mécas', 4: 'Kaelesh' };
+        const artIcon = () => img(REC_ART_IMG), lfI = i => () => i ? `<u>${lfIcon(i)}</u>` : '🧬';
+        const row = tiles => tiles.length ? `<div class="${NS}-eRecs">${tiles.join('')}</div>` : '';
+        const grp2 = (title, a) => `<div class="${NS}-eRecGrp"><h4>${title}</h4>${row(a)}</div>`;
+        const opt = (k, ...args) => rec[k] ? [tile(k, ...args)] : [];
+        /* 1.2.318 (DeftFr) : une bulle par source (expéditions, anomalies) avec tous ses vaisseaux dedans. */
+        const bubble = (pre, tot) => {
+            const ids = Object.keys(rec).map(k => k.startsWith(pre) && /^\d+$/.test(k.slice(pre.length)) ? Number(k.slice(pre.length)) : 0).filter(Boolean).sort((x, y) => x - y);
+            return `<div class="${NS}-eRecBub"><h5>Vaisseaux</h5>${ids.length ? `<div>${ids.map(id => `<span title="${esc(`${SHIP_NAMES[id] || id} · ${dt(rec[pre + id].d)}`)}"><i>${SHIP_IMG[id] ? img(SHIP_IMG[id]) : '🚀'}</i><b>${fmtUnit(rec[pre + id].v)}</b></span>`).join('')}</div>` : `<em>aucune trouvaille lue</em>`}</div>`;
+        };
+        const grp3 = (title, a, pre, tot) => `<div class="${NS}-eRecGrp"><h4>${title}</h4>${row(a)}${bubble(pre, tot)}</div>`;
+        return `<div class="${NS}-eRecAll">` + grp3('Expéditions', [
+            tile('exM', 'Métal', () => img(RES_IMG.m)), tile('exC', 'Cristal', () => img(RES_IMG.c)), tile('exD', 'Deutérium', () => img(RES_IMG.d)),
+            tile('exDM', 'Antimatière', () => img(RES_IMG.dm)),
+        ], 'exS', 'exShips') + grp3('Anomalies', [
+            tile('anRes', 'Plus grosse anomalie', () => '🎁', 'MSU', o => [o.x?.type, o.x?.kind ? o.x.kind.toUpperCase() : ''].filter(Boolean).join(' · ')),
+            tile('anM', 'Métal', () => img(RES_IMG.m)), tile('anC', 'Cristal', () => img(RES_IMG.c)), tile('anD', 'Deutérium', () => img(RES_IMG.d)),
+            ...opt('anLi', 'Lithium', () => '🔋'), ...opt('anDM', 'Antimatière', () => img(RES_IMG.dm)),
+            ...opt('anArt', 'Artefacts', artIcon, 'full'), ...[1, 2, 3, 4, 0].flatMap(i => opt('anXp' + i, i ? `Expérience ${LF_REC[i]}` : 'Expérience FdV', lfI(i), 'XP')),
+        ], 'anS', 'anShips') + grp2('Formes de vie', [tile('fdvArt', 'Artefacts', artIcon, 'full'), ...[1, 2, 3, 4].map(i => tile('fdvXp' + i, `Expérience ${LF_REC[i]}`, lfI(i), 'XP'))])
+            + `</div>`
+            + `<div class="${NS}-eRecImp"><button type="button" class="${NS}-pillBtn" data-rec-image title="Image des records, à coller dans Discord">Image</button><button type="button" class="${NS}-pillBtn" data-rec-import title="Reprend les records d’expédition et de formes de vie d’un export d’OGame Tracker (fichier .json). Le fichier est lu sur cet appareil.">Importer OGame Tracker</button><input type="file" accept=".json,application/json" data-rec-file hidden>${empRecords.msg ? `<span class="${empRecords.bad ? NS + '-eRecBad' : ''}">${esc(empRecords.msg)}</span>` : ''}</div>`;
+    }
     function renderEmpireView(st) {
         const data = empBodies();
+        if (st.tab === 'records') return empTabs(st) + empRecords();
         if (!data.rows.length && st.tab !== 'empire') return empTabs(st) + `<div class="${NS}-empty"><b>Niveaux inconnus.</b> Lance « Actualiser » sur la vue générale ou ouvre ${empireLinks()}.</div>`;
         const content = st.tab === 'empire' ? empSummary(data) : st.tab === 'production' ? empProduction(data) : empGrid(data, st);
         return empTabs(st) + content;
@@ -7288,6 +7930,13 @@
             overlay.innerHTML = `<div class="${NS}-modalBox ${NS}-eBox"><div class="${NS}-modalHead"><h3>Empire</h3><button type="button" class="${NS}-close" title="Fermer">✕</button></div><div class="${NS}-modalBody">${html}</div></div>`;
             overlay.querySelector(`.${NS}-close`).addEventListener('click', closeGains);
             overlay.querySelectorAll('[data-etab]').forEach(b => b.addEventListener('click', () => { setEmpState({ tab: b.dataset.etab }); draw(); }));
+            overlay.querySelector('[data-rec-image]')?.addEventListener('click', () => { shareShot(overlay.querySelector(`.${NS}-eRecAll`), `ognova_records_${location.host.split('.')[0]}_${new Date().toISOString().slice(0, 10)}.png`, 'Image des records', shareRecordsImage, shotTitle('Records')).catch(e => logError('records:image', e)); });
+            /* 1.2.321 : import des records d'OGame Tracker */
+            { const fi = overlay.querySelector('[data-rec-file]'); overlay.querySelector('[data-rec-import]')?.addEventListener('click', () => fi?.click());
+                fi?.addEventListener('change', () => { const f = fi.files?.[0]; if (!f) return; const rd = new FileReader();
+                    rd.onload = () => { let res = null; try { res = window.ogGains?.importRecords?.(String(rd.result)); } catch (e) { logError('records:import', e); }
+                        empRecords.bad = !res?.ok; empRecords.msg = !res ? 'Import impossible.' : !res.ok ? res.why : `${fmt(res.read)} trouvailles lues${res.name ? ` (${res.name})` : ''} · ${res.changed ? `${res.changed} record${res.changed > 1 ? 's' : ''} mis à jour` : 'aucun record battu'}`; draw(); };
+                    rd.onerror = () => { empRecords.bad = true; empRecords.msg = 'Fichier illisible.'; draw(); }; rd.readAsText(f); }); }
             overlay.querySelectorAll('[data-esub]').forEach(b => b.addEventListener('click', () => { setEmpState({ sub: b.dataset.esub }); draw(); }));
             adoptTitles(overlay);
             empHighlightMax(overlay);
@@ -7300,6 +7949,13 @@
     const EMPIRE_CSS = `
     .${NS}-eBox{width:min(1180px,98vw)}
     .${NS}-eTabs{display:flex;gap:4px;margin:0 0 10px;flex-wrap:wrap}
+    .${NS}-eRecGrp{margin:0 0 14px}.${NS}-eRecShips{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px}.${NS}-eRecShip{display:grid;grid-template-columns:30px 1fr;grid-template-areas:"i a" "i b";column-gap:7px;align-items:center;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-rs);padding:5px 7px}.${NS}-eRecShip i{grid-area:i;font-style:normal;text-align:center}.${NS}-eRecShip i img{width:30px;height:30px;border-radius:5px;display:block}.${NS}-eRecShip i em{font-style:normal;font-size:18px;color:var(--ob-muted)}
+    .${NS}-eRecShip span{display:flex;justify-content:space-between;gap:6px;font-size:11px;white-space:nowrap}.${NS}-eRecShip small{color:var(--ob-muted);font-size:9.5px}.${NS}-eRecShip b{color:var(--ob-accent)}.${NS}-eRecShip b.${NS}-eRecNo{color:var(--ob-muted);font-weight:400}
+    .${NS}-eRecBub{margin-top:8px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:8px 11px 9px}.${NS}-eRecBub h5{margin:0 0 6px!important;font-size:11px!important;color:var(--ob-muted)}.${NS}-eRecBub h5 b{color:var(--ob-accent);font-size:13px;margin-left:4px}.${NS}-eRecBub>div{display:flex;flex-wrap:wrap;gap:6px 8px}.${NS}-eRecBub span{display:flex;flex-direction:column;align-items:center;gap:2px;width:44px}.${NS}-eRecBub i{font-style:normal}.${NS}-eRecBub i img{width:36px;height:36px;border-radius:6px;display:block}.${NS}-eRecBub span b{font-size:11px;color:var(--ob-accent);white-space:nowrap}.${NS}-eRecBub>em{font-style:normal;font-size:10px;color:var(--ob-muted)}
+    .${NS}-eRec i u{display:inline-block;text-decoration:none;transform:scale(1.5);transform-origin:center}.${NS}-eRecImp{display:flex;align-items:center;gap:10px;margin-top:4px;font-size:11px;color:var(--ob-accent)}.${NS}-eRecImp .${NS}-eRecBad{color:#e67e22}
+    .${NS}-eRecGrp h5{margin:8px 0 5px;font-size:10px;color:var(--ob-muted);font-weight:400}.${NS}-eRecGrp h4{margin:0 0 6px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ob-muted);font-weight:600}.${NS}-eRecs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+    .${NS}-eRec{display:grid;grid-template-columns:38px 1fr;grid-template-areas:"i l" "i v" "i d";column-gap:10px;align-items:center;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:9px 11px}.${NS}-eRec i{grid-area:i;font-style:normal;font-size:26px;line-height:1;text-align:center}.${NS}-eRec i img{width:38px;height:38px;border-radius:6px;display:block;object-fit:cover}
+    .${NS}-eRec span{grid-area:l;font-size:11px;color:var(--ob-muted)}.${NS}-eRec b{grid-area:v;font-size:17px;color:var(--ob-accent);white-space:nowrap}.${NS}-eRec b small{font-size:10px;font-weight:400;color:var(--ob-muted)}.${NS}-eRec em{grid-area:d;font-style:normal;font-size:10px;color:var(--ob-muted)}.${NS}-eRecNone{opacity:.5}.${NS}-eRecNone b{color:var(--ob-muted)}
     .${NS}-eTabs button{background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-muted);border-radius:999px;padding:5px 14px;font:600 11px var(--ob-font);cursor:pointer;transition:border-color .15s,color .15s}
     .${NS}-eTabs button:hover{border-color:var(--ob-accent-dim);color:var(--ob-text)}
     .${NS}-eTabs button.${NS}-on{background:color-mix(in srgb,var(--ob-accent) 16%,var(--ob-bg2));border-color:var(--ob-accent);color:var(--ob-text)}
@@ -7328,7 +7984,7 @@
     .${NS}-trCell{display:flex;flex-direction:column;gap:3px;min-width:0}.${NS}-trCell>span{font-size:10.5px;display:flex;align-items:center;gap:4px;white-space:nowrap}.${NS}-trCell .${NS}-resIcon{width:14px;height:14px}
     .${NS}-trCell input{width:100%;box-sizing:border-box;text-align:right;font-weight:700}
     .${NS}-trEq{margin-top:6px;font-size:10.5px;color:var(--ob-muted)}.${NS}-trEq span{font-weight:600}
-    .${NS}-trSide .${NS}-eChips{margin-top:6px}
+    .${NS}-trSide .${NS}-eChips{margin-top:6px}.${NS}-eChips.${NS}-eChips2{grid-template-columns:1fr 1fr}.${NS}-eChips2+.${NS}-eChips{margin-top:4px}
     .${NS}-trSwap{display:flex;gap:5px;justify-content:center;margin-top:8px;flex-wrap:wrap}
     .${NS}-trBal{margin-top:10px;padding:8px 10px;border-radius:var(--ob-rs);background:var(--ob-bg0);border:1px solid var(--ob-line);font-size:12px;text-align:center}.${NS}-trBal b{font-size:13px}.${NS}-trBal small{display:block;color:var(--ob-muted);margin-top:2px}
     .${NS}-trOk{border-color:var(--ob-accent-dim);color:var(--ob-accent)}.${NS}-trWarn b{color:#e67e22}
@@ -7405,13 +8061,30 @@
             ['settings', 'settings', 'Paramètres du Bilan'],
             ['scan', 'sync', 'Relire le compte en arrière-plan (niveaux, production, ressources et files de toutes les planètes, mouvements, classement, lithium, messages)'],
             ['ghost', 'ghost', 'Mode ghost'],
-            ['auction', 'gavel', 'Commissaire-priseur'],
+        ];
+        /* 1.2.306 (DeftFr) : les évènements du jeu (Import/Export, Commissaire, Orion) ont leur bandeau à côté du compteur de planètes. */
+        const evItems = [
             ['trader', 'package_2', 'Import/Export : offre du jour chez le Marchand'],
+            ['auction', 'gavel', 'Commissaire-priseur'],
+            ['orion', 'orion', 'Orion : missions d’anomalie'],
         ];
         // « gavel » manque dans la police Material Icons du jeu (glyphe vide) : marteau en SVG (Material Design, Apache 2.0).
         const GAVEL_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 21h12v2H1zM5.245 8.07l2.83-2.827 14.14 14.142-2.828 2.828zM12.317 1l5.657 5.656-2.83 2.83-5.654-5.66zM3.825 9.485l5.657 5.657-2.828 2.828-5.657-5.657z"/></svg>';
         const GHOST_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 2a8 8 0 0 0-8 8v11l3-2 2.5 2L12 19l2.5 2 2.5-2 3 2V10a8 8 0 0 0-8-8zm-3 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>';
-        const svgOf = { gavel: GAVEL_SVG, ghost: GHOST_SVG, rocket: envoisIconSvg() };
+        const ORION_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14a7 7 0 0 0 0-14zm0 2a5 5 0 1 1 0 10a5 5 0 0 1 0-10z"/><circle cx="12" cy="12" r="2.3"/><circle cx="20.2" cy="5.2" r="1.7"/><circle cx="3.8" cy="18.8" r="1.7"/></svg>';
+        const svgOf = { gavel: GAVEL_SVG, ghost: GHOST_SVG, rocket: envoisIconSvg(), orion: ORION_SVG };
+        document.getElementById(`${NS}-evbar`)?.remove();
+        const ev = document.createElement('div'); ev.id = `${NS}-evbar`;
+        ev.innerHTML = evItems.map(([k, g, t]) => `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : 'material-icons'}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`).join('');
+        ev.addEventListener('click', e => { const k = e.target.closest('[data-tb]')?.dataset.tb; if (k === 'trader') location.href = IE_URL; else if (k === 'auction') location.href = AUCTION_URL; else if (k === 'orion') location.href = '/game/index.php?page=ingame&component=orion&tab=missions'; });
+        const cc = document.querySelector('#countColonies');
+        /* 1.2.312 (DeftFr) : une seule barre sur toute la largeur, le nombre de planètes du jeu repris à gauche, icônes à la taille de la barre du dessous. */
+        if (cc) {
+            const c = cc.cloneNode(true); c.querySelector(`#${NS}-evbar`)?.remove();
+            const txt = (c.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt) { const sp = document.createElement('span'); sp.className = `${NS}-evCount`; sp.textContent = txt; sp.title = 'Planètes colonisées / maximum permis par le niveau d’astrophysique'; ev.prepend(sp); }
+            ev.classList.add(`${NS}-evSide`); cc.classList.add(`${NS}-ccBar`); cc.appendChild(ev);
+        } else list.parentNode.insertBefore(ev, list);
         bar.innerHTML = items.map(([k, g, t]) => `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : 'material-icons'}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`).join('');
         bar.addEventListener('click', e => {
             const b = e.target.closest('[data-tb]');
@@ -7440,6 +8113,16 @@
         /* 1.2.276 : la barre peut être reposée (liste des planètes refaite par le jeu) : ses minuteurs ne partent qu'une fois. */
         if (!installTopbar.timers) { installTopbar.timers = true; setInterval(paintImportExport, 30000); setInterval(paintAuction, 15000); }
         paintGhostButton();
+        safe('orion : logo', paintOrion);
+    }
+    /* Logo Orion : bleu = mission en cours, vert = récompense finale à collecter (cartes déjà lues, aucune requête). */
+    function paintOrion() {
+        const b = document.querySelector(`#${NS}-evbar [data-tb="orion"]`); if (!b) return;
+        const ms = pmLoad(MISSIONS_KEY, { time: 0, list: [] }), now = Date.now();
+        const ready = anomRewardReady().length;
+        const running = (ms.list || []).filter(x => !x.done && (x.endAt ? num(x.endAt) > now : now - num(ms.time) < 12 * 3600e3)).length;
+        b.classList.toggle(`${NS}-orReady`, ready > 0); b.classList.toggle(`${NS}-orOn`, !ready && running > 0);
+        b.title = ready ? `Orion : ${ready} récompense${ready > 1 ? 's' : ''} d’anomalie à collecter` : running ? `Orion : ${running} mission${running > 1 ? 's' : ''} d’anomalie en cours` : 'Orion : aucune mission en cours';
     }
     // ---------------------------------------------------------------- Commissaire-priseur (notre « Heure du commissaire » 1.4.x, marteau seul)
     // Aucun timer sur la page : seule la couleur du marteau dit où en est la vente. Source : le flux que la page du Commissaire
@@ -7529,7 +8212,7 @@
     }
     function aucPopHide(delay = 250) { clearTimeout(aucPopShow.t); aucPopShow.t = setTimeout(() => { const pop = document.getElementById(`${NS}-aucPop`); if (pop) pop.style.display = 'none'; }, delay); }
     function paintAuction() {
-        const b = document.querySelector(`#${NS}-topbar [data-tb="auction"]`); if (!b) return;
+        const b = document.querySelector(`#${NS}-evbar [data-tb="auction"]`); if (!b) return;
         const st = auctionState();
         ['green', 'yellow', 'orange', 'none', 'blue'].forEach(l => b.classList.toggle(`${NS}-auc-${l}`, st.level === l));
         if (b.title) b.removeAttribute('title'); delete b.dataset.tip;
@@ -7613,7 +8296,7 @@
         return { level: 'off', text: `Import/Export : offre déjà utilisée${at}. Prochaine à ${pmTime(renew)}.` };
     }
     function paintImportExport() {
-        const b = document.querySelector(`#${NS}-topbar [data-tb="trader"]`);
+        const b = document.querySelector(`#${NS}-evbar [data-tb="trader"]`);
         if (!b) return;
         const st = importExportState();
         b.classList.toggle(`${NS}-ieOn`, st.level === 'on');
@@ -7667,6 +8350,14 @@
         return null;
     }
     function gotoBody(id) { if (id) location.href = bodyUrl(id); }
+    function navSel() { const l = settings().navSel; return Array.isArray(l) ? l.map(String) : []; }
+    function navSelRun(dir) {
+        const sel = new Set(navSel());
+        const all = [...document.querySelectorAll('#planetList .smallplanet')].flatMap(r => ['.planetlink', '.moonlink'].map(q => { const a = r.querySelector(q); return a ? new URLSearchParams((a.getAttribute('href') || '').split('#')[0].split('?')[1] || '').get('cp') : null; })).filter(Boolean);
+        const cur = String(document.querySelector('meta[name="ogame-planet-id"]')?.content || ''); const n = all.length; const at = all.indexOf(cur);
+        for (let k = 1; k <= n; k++) { const id = all[(((at < 0 ? (dir > 0 ? -1 : 0) : at) + dir * k) % n + n) % n]; if (sel.has(id) && id !== cur) { gotoBody(id); return; } }
+        shortcutToast('Aucun autre astre sélectionné'); return false;
+    }
     function bodyUrl(id) {
         const p = new URLSearchParams(location.search);
         const keep = new URLSearchParams();
@@ -7685,6 +8376,8 @@
             { id: 'menuLayout', on: ['overview'], kid: 'menuLayout', key: kb('menuLayout', 'v'), icon: '▦', label: 'Affichage du menu des planètes', run: () => { shortcutToast(`Menu : ${cycleMenuLayout()}`); return false; } },
             { id: 'prevPlanet', kid: 'prevPlanet', key: kb('prevPlanet', 'i'), icon: '↑', label: 'Planète précédente', run: () => gotoBody(siblingBody(-1)) },
             { id: 'nextPlanet', kid: 'nextPlanet', key: kb('nextPlanet', 'o'), icon: '↓', label: 'Planète suivante', run: () => gotoBody(siblingBody(1)) },
+            /* 1.2.337 (DeftFr, ApO Strophe) : saut d'astre sélectionné en astre sélectionné, sans envoi ; absent tant qu'aucun astre n'est coché. */
+            ...(navSel().length ? [{ id: 'prevSel', kid: 'prevSel', key: kb('prevSel', 'j'), icon: '⇡', label: 'Astre sélectionné précédent', run: () => navSelRun(-1) }, { id: 'nextSel', kid: 'nextSel', key: kb('nextSel', 'k'), icon: '⇣', label: 'Astre sélectionné suivant', run: () => navSelRun(1) }] : []),
             { id: 'marks', on: ['overview', 'galaxy'], kid: 'marks', key: kb('marks', 'm'), icon: '⌖', label: comp === 'galaxy' ? 'Position marquée suivante' : 'Positions marquées', run: () => { if (comp === 'galaxy' && (nextPlayerPosition() || nextMarkedPosition())) return false; openMarks(); return false; } },
             { id: 'quickRaid', on: ['overview', 'galaxy', 'messages', 'fleetdispatch'], step: 'fleet1', kid: 'quickRaid', key: kb('quickRaid', 't'), icon: '⚔', color: '#e67e22', label: 'Raid rapide : prochaine cible inactive', run: () => quickRaid() },
             { id: 'distrib', on: ['overview', 'fleetdispatch'], kid: 'distrib', key: kb('distrib', 'd'), icon: '📦', label: 'Distribution : transporteurs de la banque vers chaque planète, en Stationner (pendant une distribution : planète suivante)', run: () => { distribKey(); return false; } },
@@ -7924,6 +8617,7 @@
         }, { capture: true });
         document.addEventListener('keyup', () => { shortcutLocked = false; });
     }
+    window.addEventListener('ogGains:landings', () => safe('menu : arrivées reçues', () => renderPlanetMenu()));
     window.addEventListener('ogGains:settingsReceived', () => { try { shortcutToast('Réglages et todolists reçus de ton autre appareil : recharge la page'); } catch { /* rien */ } });
     function shortcutToast(txt) {
         let t = document.getElementById(`${NS}-keyToast`);
@@ -7936,12 +8630,16 @@
     const TOPBAR_CSS = `
     #${NS}-topbar{display:flex;justify-content:space-evenly;align-items:center;height:32px;margin:0 0 4px;border-radius:999px;background:var(--ob-bg0);border:1px solid var(--ob-line);box-shadow:0 6px 18px rgba(0,0,0,.35);position:relative;z-index:11;overflow:hidden}
     #${NS}-topbar:before{content:"";position:absolute;left:16px;right:16px;top:0;height:2px;background:var(--ob-aurora);opacity:.9}
-    #${NS}-topbar button{background:none;border:0;color:var(--ob-muted);font-size:17px!important;line-height:1!important;cursor:pointer;padding:2px 0;transition:color .12s,transform .12s}
-    #${NS}-topbar button:hover{color:var(--ob-accent);transform:translateY(-1px)}
-    #${NS}-topbar button.${NS}-ieOn{color:#2ecc71;filter:drop-shadow(0 0 3px #2ecc71)}#${NS}-topbar button.${NS}-ieUnknown{color:#3498db;filter:drop-shadow(0 0 3px #3498db)}#${NS}-topbar button.${NS}-ieReady{color:#f1c40f;filter:drop-shadow(0 0 3px #f1c40f)}#${NS}-topbar button.${NS}-ieOff{opacity:.45}
-    #${NS}-topbar button.${NS}-tbSvg{display:inline-flex;align-items:center;justify-content:center;padding:0}#${NS}-topbar button.${NS}-tbSvg svg{fill:currentColor;display:block}
-    #${NS}-topbar button.${NS}-tbOn{color:#fff;filter:drop-shadow(0 0 3px rgba(255,255,255,.7))}#${NS}-topbar button.${NS}-tbOff{opacity:.45}
-    #${NS}-topbar button.${NS}-auc-green{color:#2ecc71;filter:drop-shadow(0 0 3px #2ecc71)}#${NS}-topbar button.${NS}-auc-yellow{color:#f1c40f;filter:drop-shadow(0 0 3px #f1c40f)}#${NS}-topbar button.${NS}-auc-orange{color:#e67e22;filter:drop-shadow(0 0 3px #e67e22)}#${NS}-topbar button.${NS}-auc-blue{color:#3498db;filter:drop-shadow(0 0 3px #3498db)}#${NS}-topbar button.${NS}-auc-none{opacity:.45}
+    #${NS}-evbar{display:flex;justify-content:space-evenly;align-items:center;height:28px;margin:0 0 4px;border-radius:999px;background:var(--ob-bg0);border:1px solid var(--ob-line);box-shadow:0 6px 18px rgba(0,0,0,.35);position:relative;z-index:11;overflow:hidden}#${NS}-evbar:before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;background:var(--ob-aurora);opacity:.9}#${NS}-evbar.${NS}-evSide{position:absolute;left:0;top:-3px;width:290px;height:32px;margin:0;visibility:visible;justify-content:flex-end;padding:0 10px;box-sizing:border-box;gap:6px}#countColonies.${NS}-ccBar{visibility:hidden}
+    #${NS}-evbar .${NS}-evCount{flex:1;text-align:left;padding-left:4px;font:600 11px/1 Verdana,Arial,sans-serif;color:var(--ob-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#${NS}-evbar.${NS}-evSide button{width:34px;height:30px;font-size:21px!important}#${NS}-evbar.${NS}-evSide button.${NS}-tbSvg svg{width:21px;height:21px}
+    @media (hover:none){#${NS}-evbar.${NS}-evSide{width:231px;padding:0 6px;gap:2px}#${NS}-evbar.${NS}-evSide button{min-width:32px;min-height:32px}}
+    #${NS}-evbar button.${NS}-orOn{color:#3498db;filter:drop-shadow(0 0 3px #3498db)}#${NS}-evbar button.${NS}-orReady{color:#2ecc71;filter:drop-shadow(0 0 3px #2ecc71)}
+    :is(#${NS}-topbar,#${NS}-evbar) button{background:none;border:0;color:var(--ob-muted);font-size:17px!important;line-height:1!important;cursor:pointer;padding:2px 0;transition:color .12s,transform .12s}
+    :is(#${NS}-topbar,#${NS}-evbar) button:hover{color:var(--ob-accent);transform:translateY(-1px)}
+    :is(#${NS}-topbar,#${NS}-evbar) button.${NS}-ieOn{color:#2ecc71;filter:drop-shadow(0 0 3px #2ecc71)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-ieUnknown{color:#3498db;filter:drop-shadow(0 0 3px #3498db)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-ieReady{color:#f1c40f;filter:drop-shadow(0 0 3px #f1c40f)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-ieOff{opacity:.45}
+    :is(#${NS}-topbar,#${NS}-evbar) button.${NS}-tbSvg{display:inline-flex;align-items:center;justify-content:center;padding:0}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-tbSvg svg{fill:currentColor;display:block}
+    :is(#${NS}-topbar,#${NS}-evbar) button.${NS}-tbOn{color:#fff;filter:drop-shadow(0 0 3px rgba(255,255,255,.7))}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-tbOff{opacity:.45}
+    :is(#${NS}-topbar,#${NS}-evbar) button.${NS}-auc-green{color:#2ecc71;filter:drop-shadow(0 0 3px #2ecc71)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-auc-yellow{color:#f1c40f;filter:drop-shadow(0 0 3px #f1c40f)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-auc-orange{color:#e67e22;filter:drop-shadow(0 0 3px #e67e22)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-auc-blue{color:#3498db;filter:drop-shadow(0 0 3px #3498db)}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-auc-none{opacity:.45}
     #${NS}-aucPop{display:none;position:fixed;z-index:1000004;width:330px;padding:10px 12px;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:var(--ob-r);box-shadow:0 8px 24px rgba(0,0,0,.5);font:12px var(--ob-font);color:var(--ob-text)}#${NS}-aucPop:before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;border-radius:var(--ob-r) 0 0 var(--ob-r);background:var(--ob-aurora)}
     .${NS}-aucPopHead{font-weight:700;color:var(--ob-text);margin-bottom:8px}.${NS}-aucPopRow{display:grid;grid-template-columns:12px 48px 1fr;gap:8px;align-items:start;padding:4px 6px;border-radius:var(--ob-rx);color:var(--ob-text2)}.${NS}-aucPopRow i{width:10px;height:10px;border-radius:50%;margin-top:3px;box-shadow:0 0 5px currentColor}.${NS}-aucPopRow b{color:var(--ob-text)}.${NS}-aucPopCur{background:var(--ob-bg2);outline:1px solid var(--ob-line2)}.${NS}-aucPopFoot{margin-top:8px;color:var(--ob-muted);font-size:11px;line-height:1.4}
     #${NS}-topbar .${NS}-tbSpin{animation:${NS}-spin 1s linear infinite}
@@ -8279,8 +8977,27 @@
     function recordActiveItems() {
         if ((new URLSearchParams(location.search)).get('component') !== 'overview') return;
         const ids = [...document.querySelectorAll('#buffBar [data-uuid]')].map(e => e.dataset.uuid).filter(Boolean);
-        pmSave(ITEMS_KEY, { time: Date.now(), ids });
+        /* 1.2.397 (suggestion d'un joueur, forme de DeftFr) : image, nom et fin de chaque item, par astre, pour Empire › Production. Lu sur la page seulement. */
+        const prev = pmLoad(ITEMS_KEY, {}), by = prev.by || {}, pid = document.querySelector('meta[name="ogame-planet-id"]')?.content, now = Date.now();
+        const old = pid ? (by[pid]?.list || []) : []; /* 1.2.399 : une lecture vide ne doit pas effacer une durée déjà connue */
+        if (pid) by[pid] = { t: now, list: [...document.querySelectorAll('#buffBar [data-uuid]')].filter(e => e.dataset.uuid).map(e => { const img = e.querySelector('img'), dEl = e.querySelector('.js_duration'), left = itemLeftSec(dEl?.textContent); return { u: e.dataset.uuid, n: (img?.alt || '').replace(/`/g, '’'), img: img?.getAttribute('src') || '', end: left ? now + left * 1000 : dEl ? (old.find(o => o.u === e.dataset.uuid && o.end > now)?.end || -1) : 0 }; }) }; /* end : 0 = permanent, -1 = durée pas encore écrite par le jeu */
+        pmSave(ITEMS_KEY, { time: now, ids, by, last: pid || prev.last });
+        /* 1.2.398 : le jeu écrit les durées après le chargement → relecture de la page un peu plus tard. */
+        if (!recordActiveItems.again) { recordActiveItems.again = true; [300, 800, 1500, 4000].forEach(ms => setTimeout(() => safe('objets actifs', recordActiveItems), ms)); }
     }
+    /* Durée affichée par le jeu (« 3j 12h », « 1s 23h » = semaine + heures, « 5m 30s ») → secondes. */
+    function itemLeftSec(txt) {
+        const tk = [...String(txt || '').matchAll(/(\d+)\s*([a-zA-Z])/g)].map(m => [Number(m[1]), m[2].toLowerCase()]);
+        return tk.reduce((t, [v, u], i) => t + v * (u === 'w' || (u === 's' && i === 0 && tk.length > 1) ? 604800 : u === 'j' || u === 'd' || u === 't' ? 86400 : u === 'h' ? 3600 : u === 'm' ? 60 : 1), 0);
+    }
+    const ITEM_PLANET_RE = /m[ée]tal|crista|crystal|deut|[ée]nerg|extension|field/i;
+    const itemLeftTxt = (end, short) => { const s = Math.max(0, (end - Date.now()) / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? (short ? `${d}j` : `${d}j ${h}h`) : h ? (short ? `${h}h` : `${h}h ${m}m`) : `${m}m`; };
+    /* Items d'un astre (planet = true : liés à l'astre ; false : ceux du compte), encore actifs. */
+    function itemsOf(pid, planet) {
+        const rec = pmLoad(ITEMS_KEY, {}).by?.[pid]; if (!rec) return null;
+        return rec.list.filter(x => (x.end <= 0 || x.end > Date.now()) && (ITEM_PLANET_RE.test(x.n) && !/exp[ée]dition|orion/i.test(x.n)) === planet);
+    }
+    const itemChip = (x, short) => `<span class="${NS}-itm${short && x.end > 0 && x.end - Date.now() < 86400e3 ? ` ${NS}-itmEnd` : ''}" title="${esc(x.n)}${x.end > 0 ? ` · reste ${itemLeftTxt(x.end)}` : x.end ? '' : ' · permanent'}">${x.img ? `<img src="${esc(x.img)}" alt="">` : '◆'}${x.end > 0 && !short ? `<small${x.end - Date.now() < 86400e3 ? ` class="${NS}-itmSoon"` : ''}>${itemLeftTxt(x.end, short)}</small>` : ''}</span>`;
     function expeditionMax() {
         const sv = serverData();
         const th = EXPE_THRESHOLDS.find(t => t.topScore >= (sv.topScore || 0)) || EXPE_THRESHOLDS[EXPE_THRESHOLDS.length - 1];
@@ -8321,7 +9038,7 @@
     // du jeu sur la cible (mission et carburant inconnus → soute à 0), et rien n'empêchait d'envoyer entre-temps. Maintenant on attend
     // cette réponse, on vérifie que la soute est remplie, et Entrée / « Envoyer » sont retenus pendant ce court instant (6 s au plus).
     const cargoSum = f => ['cargoMetal', 'cargoCrystal', 'cargoDeuterium', 'cargoFood'].reduce((t, k) => t + (Number.isFinite(f[k]) ? num(f[k]) : 0), 0);
-    let loadJob = null, targetAsks = 0, targetAnswers = 0;
+    let loadJob = null, loadKeep = null, targetAsks = 0, targetAnswers = 0;
     // 1.2.85 (DeftFr, Hubble : page noire et trois cercles après « Envoyer ») : le Ghost interroge plusieurs fois le jeu sur la cible
     // (checkTarget) et chaque réponse renouvelle le jeton. Un envoi parti entre deux part avec un jeton périmé : on le retient.
     let ghostJob = null, askHold = 0;
@@ -8338,7 +9055,22 @@
     function loadStep(f, job) {
         const k = loadAllNow(f); if (k === 1) job.empty ||= Date.now();
         if (!(k === 2 || (k === 1 && Date.now() - job.empty > 500))) return false;
-        clearInterval(job.t); if (loadJob === job) loadJob = null; return true;
+        clearInterval(job.t); if (loadJob === job) loadJob = null;
+        try { loadKeep = { conso: Math.ceil(Number(f.getConsumption?.())) || 0 }; } catch { loadKeep = null; }
+        return true;
+    }
+    /* 1.2.332 (DeftFr : flotte principale, vol à 38 M, 38 M de deutérium restés sur place au lieu des 500k du limiteur) : après un
+       « charger un maximum », si le coût du vol change (vitesse, cible, ligne de Ghost), la soute est rechargée au maximum.
+       Un geste du joueur sur les ressources de l'étape d'envoi arrête ce suivi. */
+    function loadKeepTick() {
+        if (!loadKeep) return; const f = fd();
+        if (!f || f.currentPage !== 'fleet2') { loadKeep = null; return; }
+        if (loadJob || ghostJob || f.fetchTargetPlayerDataTimeout || targetAsks > 0) return;
+        let c = NaN; try { c = Math.ceil(Number(f.getConsumption?.())); } catch { c = NaN; }
+        if (!Number.isFinite(c) || c === loadKeep.conso) return;
+        loadKeep.conso = c;
+        try { limFuelTick(); } catch { /* limiteur absent */ }
+        try { f.selectMaxAll?.(); } catch { /* API du jeu */ } cargoSanitize(f); try { f.refresh?.(); } catch { /* rien */ }
     }
     function selectMaxAllSafe() {
         if (!fd()) return;
@@ -8374,6 +9106,8 @@
     }
     function installLoadGuard() {
         if (installLoadGuard.done) return; installLoadGuard.done = true;
+        setInterval(() => safe('rechargement', loadKeepTick), 400);
+        ['pointerdown', 'input'].forEach(t => document.addEventListener(t, e => { if (e.isTrusted && e.target.closest?.('#fleet2 #resources, #fleet2 #loadAllResources')) loadKeep = null; }, true));
         const isAsk = o => /checkTarget/i.test(String(o?.url || ''));
         try { window.$?.(document).on('ajaxSend', (e, x, o) => { if (isAsk(o)) { if (!targetAsks) askHold = 0; targetAsks++; } else if (/sendFleet/i.test(String(o?.url || ''))) ghostJob = null; }).on('ajaxComplete', (e, x, o) => { if (isAsk(o)) setTimeout(() => { targetAsks = Math.max(0, targetAsks - 1); targetAnswers++; }, 80); }); } catch { /* sans jQuery */ } // 80 ms : la mission est remise 50 ms après la réponse
         const stop = e => { e.preventDefault(); e.stopImmediatePropagation(); };
@@ -8413,7 +9147,7 @@
         expeAsked = true;
         /* 1.2.192 (DeftFr) : premier L hors série → une relecture de la liste des flottes (une requête, une fois par page), pour que le
            compte par astre de la série parte des expéditions réellement en vol. */
-        try { if (!exchState().active && !selectExpedition.read) { selectExpedition.read = true; refreshEvents(true).then(() => { const lim = exchLimit(curPlanetId()), out = exchOutHere(); if (lim && out >= lim && !exchState().active) shortcutToast(`${out} expédition${out > 1 ? 's' : ''} de cet astre encore en vol pour ${lim} voulue${lim > 1 ? 's' : ''} : déjà au complet`); }).catch(e => logError('série expé : flottes', e)); } } catch (e) { logError('série expé : flottes', e); }
+        exchReread();
         f.resetShips?.(); f.resetCargo?.();
         const exp = expeditionMax();
         const factor = { 202: 1, 203: 3, 219: 5.75 }[shipId] || 1;
@@ -8501,7 +9235,21 @@
         return FRET_SHIPS().filter(id => shipCapacity(id) > 0).map(id => { const n = shipsForResources(id); const have = shipsOnPlanet(id); return `<div class="${NS}-fReqItem${have < n ? ` ${NS}-fLack` : ''}" data-harvest="${id}" title="${esc(`${SHIP_NAMES[id] || id} : ${fmtFull(n)} pour emporter ${fmtFull(total)} (${fmtFull(have)} présents)`)}">${shipIcon(id)}<b>${fmtUnit(n)}</b></div>`; }).join('');
     }
     function renderReqShips() {
-        const ul = document.querySelector('#civilships #civil') || document.querySelector('#civil'); if (!ul || !fd()?.shipsOnPlanet) return;
+        if (!fd()?.shipsOnPlanet) return;
+        const ul = document.querySelector('#civilships #civil') || document.querySelector('#civil');
+        /* 1.2.344 (Ponycorn) : aucun vaisseau sur l'astre → le jeu n'affiche pas la grille ; le fret nécessaire va dans notre panneau. */
+        if (!ul) {
+            /* 1.2.345 (DeftFr) : dans le cadre du jeu, sous « Il n'y a aucun vaisseau », centré ; à défaut, dans notre panneau. */
+            const comp = document.querySelector('#fleetdispatchcomponent') || document;
+            const warn = comp.querySelector('#warning') || comp.querySelector('.icon_warning')?.closest('div');
+            const host = warn || document.getElementById(`${NS}-fleet`); if (!host) return;
+            let box = document.querySelector(`.${NS}-fReqLone`);
+            if (box && box.parentNode !== host) { box.remove(); box = null; }
+            if (!box) { box = document.createElement('div'); box.className = `${NS}-fReqLone`; if (warn) host.appendChild(box); else host.prepend(box); }
+            const html = `<div class="${NS}-fReqHead"><b>Fret nécessaire</b><small>${fmtUnit(resourcesOnPlanet())} au sol</small></div><div class="${NS}-fReqList" title="Vaisseaux de fret qu’il faudrait pour emporter les ressources au sol">${reqShipsHtml().replace(/data-harvest=/g, 'data-req=')}</div>`; /* pas de clic : rien à sélectionner ici */
+            if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
+            return;
+        }
         let li = ul.querySelector(`.${NS}-fReq`);
         // Un <div>, pas un <li> : refreshShips() du jeu parcourt chaque li de #technologies et attend un champ de saisie.
         if (!li) { li = document.createElement('div'); li.className = `${NS}-fReq`; ul.appendChild(li); li.addEventListener('click', e => { const b = e.target.closest('[data-harvest]'); if (!b) return; e.preventDefault(); e.stopPropagation(); selectHarvest(Number(b.dataset.harvest), false); setTimeout(() => updateCapacity(document.getElementById(`${NS}-fleet`)), 50); }); }
@@ -8635,6 +9383,7 @@
     .${NS}-fReqItem .${NS}-shipIcon{width:26px;height:17px;border-radius:var(--ob-rx);box-shadow:0 0 0 1px #000}
     .${NS}-fReqItem:hover .${NS}-shipIcon{box-shadow:0 0 0 2px var(--bi-accent,var(--ob-head))}
     .${NS}-fReqItem.${NS}-fLack{opacity:.45}
+    .${NS}-fReqLone{display:flex;flex-direction:column;align-items:center;gap:8px;width:max-content;max-width:calc(100% - 24px);margin:14px auto 12px;padding:10px 18px;border:1px solid var(--ob-line);border-radius:var(--ob-r);background:var(--ob-bg1);box-sizing:border-box;text-align:center;font:12px var(--ob-font);color:var(--ob-text2)}.${NS}-fReqHead{display:flex;align-items:baseline;justify-content:center;gap:8px}.${NS}-fReqHead b{color:var(--ob-text);font-weight:600}.${NS}-fReqHead small{color:var(--ob-muted)}.${NS}-fReqList{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 14px}.${NS}-fReqLone .${NS}-fReqItem{cursor:default;opacity:1;font-size:12px}
     /* boutons style jeu dans la rangée ≫ / réinitialiser */
     .secondcol .${NS}-fBar{display:inline-flex;align-items:center;gap:4px;margin:0 0 0 2px;float:none;flex-wrap:wrap}
     .${NS}-fsRow .${NS}-fTxt{font-size:12px}
@@ -9051,21 +9800,25 @@
         return `<span class="${NS}-pActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="${NS}-pAct overlay" title="Demande d’ami">+☺</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" class="${NS}-pAct" title="Ignorer">⊘</a></span>`;
     }
     // Infobulle joueur au survol du rang (OGL getPlayerTooltip) : rang, statut, alliance, scores connus, drapeau et actions ; clic = fiche complète.
-    const TIP_SCORES = [[0, '👑', '#f0b44c'], [1, '💎', '#8fd3f4'], [2, '⚗', '#3fd6a7'], [8, '🧬', '#e88fc4'], [3, '🚀', '#ff8ac8'], [6, '💥', '#e8647c'], [7, '🛡', '#f0a040']];
+    const TIP_SCORES = [[0, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M4 18h16l1-10-5 4-4-7-4 7-5-4z"/></svg>', '#f0b44c', 'Total'], [1, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M6 4h12l4 5-10 11L2 9z"/></svg>', '#8fd3f4', 'Éco.'], [2, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3h5M10.5 3v6l-5 9.5a1.5 1.5 0 0 0 1.3 2.2h10.4a1.5 1.5 0 0 0 1.3-2.2L13.5 9V3M7.5 15h9"/></svg>', '#3fd6a7', 'Rech.'], [8, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3c0 6 10 6 10 12s-10 3-10 6M17 3c0 6-10 6-10 12s10 3 10 6M8.5 7h7M8.5 17h7"/></svg>', '#c58af0', 'FdV'], [3, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2c3 3 4 6.5 4 10l3 3v4l-4.5-1.5L13 21h-2l-1.5-3.5L5 19v-4l3-3c0-3.5 1-7 4-10z"/></svg>', '#ff8ac8', 'Flotte'], ['d', '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/></svg>', '#f0a040', 'Défense']];
+    const SHEET_IC = { mail: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17v12h-17zM4 6.5l8 6.5 8-6.5"/></svg>', ami: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.4"/><path d="M3 19.5c.6-3.6 3.1-5.5 6.500-5.500s5.900 1.900 6.500 5.500M18.500 6.500v6M15.500 9.500h6"/></svg>', ign: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></svg>', rank: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18" opacity=".55"/><path d="M6.5 16l5-5 3.500 3 6-6.500"/><path d="M16.500 7.500H21V12"/></svg>', mmo: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#10206b"/><path fill="#f28a1a" d="M4 17V8.500h3.200v1.100C7.900 8.700 8.900 8.200 10 8.200c1.200 0 2.100.5 2.600 1.500.8-1 1.900-1.500 3.200-1.500 2.200 0 3.700 1.400 3.700 3.800V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500s-1.300.6-1.300 1.500V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500S7.300 11.700 7.300 12.600V17z"/></svg>', date: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>' };
     // Fiche joueur commune (OGL pinDetail) : ligne de drapeaux (clic = épingler), actions, points colorés par catégorie,
     // planètes avec marque rapide, planètes d'un même système reliées par un crochet. mode 'tip' (galaxie) ou 'card' (volet).
     function playerSheetHtml(uid, p, mode, loading) {
         uid = Number(uid);
+        setTimeout(() => { try { markSpied(); } catch { /* rien */ } }, 0); /* 1.2.363 : cases espionnées repeintes après chaque dessin */
         const api = p.api; const card = mode === 'card';
         const hsHist = pmLoad(HS_HIST_KEY, {});
         const scoreOf = t => { const live = hsHist[t]?.[uid]; const a = api?.scores?.[t]; if (live && (!a || live.time > (api.serverTime || api.time || 0))) return { rank: live.rank, score: live.score, ships: a?.ships, src: `classement du ${new Date(live.time).toLocaleString('fr-FR')}` }; return a ? { ...a, src: `API du ${new Date(api.serverTime || api.time).toLocaleString('fr-FR')}` } : null; };
         const cur = pinFlagOf(uid);
         const flags = `<div class="${NS}-pFlags">${Object.entries(PIN_FLAGS).map(([k, f]) => `<i class="${NS}-pFlagDot${cur === k ? ` ${NS}-on` : ''}" data-pin-set="${uid}|${k}" style="--c:${f[1]}" title="${esc(f[2])}${cur === k ? ' · clic : retirer' : ''}"><b>${f[0]}</b><span>${esc(f[2].split(' / ')[0])}</span></i>`).join('')}</div>`;
-        const chat = document.querySelector('#chatBar') ? `<a href="#" class="js_openChat" data-playerid="${uid}" title="Écrire">✉</a>` : `<a href="/game/index.php?page=ingame&component=chat&playerId=${uid}" title="Écrire">✉</a>`;
-        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">+☺</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">⊘</a>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Fiche complète" style="color:#fff">${CARD_ICON}</a>`}${ptreKey() ? `<a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">◈</a>` : ''}<a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)" style="color:#fff">${MMO_ICON}</a><a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">→</a></div>`;
-        const any = TIP_SCORES.some(([t]) => scoreOf(t));
+        const chat = document.querySelector('#chatBar') ? `<a href="#" class="js_openChat" data-playerid="${uid}" title="Écrire">${SHEET_IC.mail}</a>` : `<a href="/game/index.php?page=ingame&component=chat&playerId=${uid}" title="Écrire">${SHEET_IC.mail}</a>`;
+        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">${SHEET_IC.ami}</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">${SHEET_IC.ign}</a><s></s>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Ouvrir la fiche sur le côté">${CARD_ICON}</a>`}<a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">${SHEET_IC.rank}</a><s></s>${ptreKey() ? `<a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">${PTRE_ICON}</a>` : ''}<a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)">${SHEET_IC.mmo}</a></div>`;
+        /* 1.2.350 (DeftFr, comme OGL) : défense = militaire − (total − économie − recherche − FdV) ; flotte = militaire − défense. */
+        const fd = (() => { const v = t => scoreOf(t)?.score; const mil = scoreOf(3); if (!mil || v(0) == null || v(1) == null || v(2) == null) return null; const def = Math.max(mil.score - (v(0) - v(1) - v(2) - (v(8) || 0)), 0); return { def, fleet: mil.score - def, mil }; })();
+        const any = TIP_SCORES.some(([t]) => t !== 'd' && scoreOf(t));
         const scores = any
-            ? `<div class="${NS}-pSheetScores">${TIP_SCORES.map(([t, ic, col]) => { const sc = scoreOf(t); return sc ? `<div title="${SCORE_TYPES[t]} · rang ${fmtFull(sc.rank)}${t === 3 && sc.ships ? ` · ${fmtFull(sc.ships)} vaisseaux` : ''} · ${esc(sc.src)}" style="--sc:${col}"><i>${ic}</i><b>${fmtFull(sc.score)}</b></div>` : ''; }).join('')}${api?.time ? `<div title="date des données"><i>🕓</i><b class="${NS}-pDate">${new Date(api.serverTime || api.time).toLocaleDateString('fr-FR')}</b></div>` : ''}</div>`
+            ? `<div class="${NS}-pSheetScores">${TIP_SCORES.map(([t, ic, col, lb]) => { if (t === 'd') return fd ? `<div title="Défense, déduite des autres scores" style="--sc:${col}"><i>${ic}</i><span>${lb}</span><b>${fmtFull(fd.def)}</b></div>` : ''; if (t === 3 && fd) return `<div title="Flotte, déduite des autres scores · militaire ${fmtFull(fd.mil.score)} · rang ${fmtFull(fd.mil.rank)}${fd.mil.ships ? ` · ${fmtFull(fd.mil.ships)} vaisseaux` : ''}" style="--sc:${col}"><i>${ic}</i><span>${lb}</span><b>${fmtFull(fd.fleet)}</b></div>`; const sc = scoreOf(t); return sc ? `<div title="${SCORE_TYPES[t]} · rang ${fmtFull(sc.rank)}${t === 3 && sc.ships ? ` · ${fmtFull(sc.ships)} vaisseaux` : ''} · ${esc(sc.src)}" style="--sc:${col}"><i>${ic}</i><span>${lb}</span><b>${fmtFull(sc.score)}</b></div>` : ''; }).join('')}${api?.time ? `<div title="date des données"><i>${SHEET_IC.date}</i><span>Relevé</span><b class="${NS}-pDate">${new Date(api.serverTime || api.time).toLocaleDateString('fr-FR')}</b></div>` : ''}</div>`
             : `<div class="${NS}-pSheetScores"><div><small>${loading ? 'chargement…' : 'scores inconnus'}</small></div></div>`;
         const known = p.planets || {};
         const gone = p.gone || {};
@@ -9087,8 +9840,8 @@
             const state = !hasMoon ? 'pas de lune' : v === '*' ? 'activité < 15 min' : v === 60 ? 'aucune activité' : v ? `${v} min` : 'activité inconnue';
             // Valeur en texte, pas de logo (DeftFr) : « * » rouge, minutes ambre, 60 vert, « ? » ambre si inconnue.
             const inner = `<i>${i ? '☾' : '●'}</i>${!hasMoon ? '' : v === '*' ? `<b class="${NS}-act15">*</b>` : v === 60 ? `<b class="${NS}-act60">60</b>` : v ? `<b class="${NS}-actMin">${v}</b>` : `<b class="${NS}-actMin">?</b>`}`;
-            return i ? `<span class="${NS}-act ${cls}" title="Lune : ${state}">${inner}</span>`
-                : `<a class="${NS}-act ${NS}-actP ${cls}" href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${sy}"${onGalaxy ? ` data-pl-go="${g}:${sy}"` : ''} title="Planète : ${state} · clic : galaxie">${inner}</a>`;
+            return i ? `<span class="${NS}-act ${cls}" data-spy-coords="${g}:${sy}:${pl.coords.split(':')[2]}:3" title="Lune : ${state}">${inner}</span>`
+                : `<a class="${NS}-act ${NS}-actP ${cls}" data-spy-coords="${g}:${sy}:${pl.coords.split(':')[2]}:1" href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${sy}"${onGalaxy ? ` data-pl-go="${g}:${sy}"` : ''} title="Planète : ${state} · clic : galaxie">${inner}</a>`;
         };
         const sysOf = c => c.split(':').slice(0, 2).join(':');
         const rows = list.map((pl, i) => {
@@ -9098,7 +9851,7 @@
             const btns = '';
             // Tout à droite : âge de la dernière lecture de ce système en galaxie (DeftFr), compact.
             const seenAge = t => { if (!t) return '–'; const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} j`; };
-            const seen = `<span class="${NS}-pSeen${k?.seen && Date.now() - k.seen < 3600e3 ? ` ${NS}-pSeenHot` : ''}" title="Dernière lecture en galaxie : ${k?.seen ? ago(k.seen) : 'jamais'}">${seenAge(k?.seen)}</span>`;
+            const seen = `<span class="${NS}-pSeen${k?.seen && Date.now() - k.seen < 3600e3 ? ` ${NS}-pSeenHot` : ''}" title="${k?.src === 'ptre' ? 'Dernière lecture par ton équipe (PTRE)' : 'Dernière lecture en galaxie'} : ${k?.seen ? ago(k.seen) : 'jamais'}">${seenAge(k?.seen)}</span>`;
             const extra = (card ? `<span class="${NS}-pDeb${k?.deb >= debrisThreshold() ? ` ${NS}-pDebHi` : ''}" title="Champ de débris">${k?.seen ? (k.deb ? fmtUnit(k.deb) : '–') : ''}</span>` : '') + `${actCell(k, 0, pl, g, sy)}${actCell(k, 1, pl, g, sy)}` + seen;
             return `<div class="${NS}-pSheetRow${here ? ` ${NS}-pHere` : ''}${link ? ` ${link}` : ''}" title="${esc(pl.name || '')}" data-pl-coords="${esc(pl.coords)}"><small>${i + 1}</small><i>${pl.coords === home ? '⌂' : ''}</i><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${sy}&position=${po}"${onGalaxy ? ` data-pl-go="${g}:${sy}"` : ''} class="${NS}-pSheetCo">${esc(pl.coords)}</a>${tagButton(pl.coords)}${btns}${extra}</div>`;
         }).join('');
@@ -9111,8 +9864,8 @@
         /* 1.2.162 (haribo, DeftFr) : planètes connues / possibles. Astrophysique n : 1 + ⌈n/2⌉ planètes. */
         const astro = num(p.astro?.lvl), maxPl = astro ? 1 + Math.ceil(astro / 2) : 0, missing = maxPl - list.length;
         const slots = !list.length ? '' : maxPl
-            ? `<div class="${NS}-pSlots${missing > 0 ? ` ${NS}-pSlotsWarn` : ''}" title="Astrophysique ${astro}, lue dans un rapport d’espionnage du ${new Date(p.astro.time).toLocaleDateString('fr-FR')}. Elle a pu monter depuis.${missing > 0 ? ` ${missing} planète${missing > 1 ? 's' : ''} possible${missing > 1 ? 's' : ''} non connue${missing > 1 ? 's' : ''}.` : ''}">Planètes : <b>${list.length} / ${maxPl}</b>${missing > 0 ? ` <em>· ${missing} non connue${missing > 1 ? 's' : ''}</em>` : ''}</div>`
-            : `<div class="${NS}-pSlots" title="Le maximum vient du niveau d’astrophysique, visible seulement dans un rapport d’espionnage qui montre les recherches du joueur.">Planètes : <b>${list.length} / Max ?</b></div>`;
+            ? `<div class="${NS}-pSlots${missing > 0 ? ` ${NS}-pSlotsWarn` : ''}" title="Astrophysique ${astro}, ${p.astro.src === 'ptre' ? 'connue de PTRE au' : 'lue dans un rapport d’espionnage du'} ${new Date(p.astro.time).toLocaleDateString('fr-FR')}. Elle a pu monter depuis.${missing > 0 ? ` ${missing} planète${missing > 1 ? 's' : ''} possible${missing > 1 ? 's' : ''} non connue${missing > 1 ? 's' : ''}.` : ''}">Planètes : <b>${list.length} / ${maxPl}</b>${missing > 0 ? ` <em>· ${missing} non connue${missing > 1 ? 's' : ''}</em>` : ''}</div>`
+            : `<div class="${NS}-pSlots" title="Le maximum vient du niveau d’astrophysique, visible dans un rapport d’espionnage qui montre les recherches du joueur, ou connu de ton équipe PTRE.">Planètes : <b>${list.length} / Max ?</b></div>`;
         return `<div class="${NS}-pSheet ${NS}-pSheet-${mode}">${head}${flags}<div class="${NS}-pSheetCols"><div class="${NS}-pSheetLeft">${acts}${scores}${slots}</div>${planets}</div>${note}${foot}</div>`;
     }
     function playerTipHtml(uid, p, loading) { return playerSheetHtml(uid, p, 'tip', loading); }
@@ -9128,7 +9881,7 @@
     function installPlayerTips() {
         let box = null, timer = 0, forEl = null;
         // 1.2.8 (DeftFr, comme OGL) : la petite fiche s'ouvre aussi depuis le pseudo du classement ; survol sur PC, appui sur téléphone.
-        const TIP_SEL = `.${NS}-gRank[data-uid], .${NS}-gName[data-uid], #ranks td.name .playername`;
+        const TIP_SEL = `.${NS}-gRank[data-uid], .${NS}-gName[data-uid]`; /* 1.2.353 (DeftFr) : pas de petite fiche au classement */
         const tipUid = el => { if (el.dataset.uid) return Number(el.dataset.uid); const tr = el.closest('tr'); return num((tr?.id || '').replace(/\D/g, '')) || num(tr?.querySelector('[data-playerid]')?.dataset?.playerid); };
         const hide = () => { clearTimeout(timer); if (box) box.style.display = 'none'; forEl = null; };
         const show = el => {
@@ -9157,6 +9910,12 @@
         if (!TOUCH) document.addEventListener('click', e => {
             const el = e.target.closest?.(`.${NS}-gName[data-uid]`); if (!el || e.shiftKey || e.ctrlKey || e.metaKey) return;
             e.preventDefault(); e.stopPropagation(); hide(); openPlayerCard(Number(el.dataset.uid));
+        }, true);
+        /* 1.2.349 (DeftFr) : au classement aussi, clic sur le pseudo = fiche sur le côté. */
+        document.addEventListener('click', e => {
+            const el = e.target.closest?.('#ranks td.name .playername'); if (!el || e.shiftKey || e.ctrlKey || e.metaKey) return;
+            const uid = tipUid(el); if (!uid) return;
+            e.preventDefault(); e.stopPropagation(); hide(); openPlayerCard(uid);
         }, true);
         if (!TOUCH) document.addEventListener('mouseover', e => {
             const el = e.target.closest?.(TIP_SEL);
@@ -9197,8 +9956,12 @@
     [1500, 4000].forEach(ms => setTimeout(() => safe('pub', installAdClose), ms));
     /* 1.2.161 : « planètes colonisées / maximum » (texte du jeu #countColonies) recopié dans la barre du haut, comme OGLight. */
     function installColonyCount() {
+        /* 1.2.311 (DeftFr) : retiré, doublon avec le compteur du menu des planètes. */
+        if (true) { document.getElementById(`${NS}-colonies`)?.remove(); return; }
         const src = document.querySelector('#countColonies'), clock = document.querySelector('#bar .OGameClock');
-        const txt = (src?.textContent || '').replace(/\s+/g, ' ').trim();
+        /* 1.2.310 : sans le bandeau des évènements posé dans ce bloc (le nom de l'icône « package_2 » était recopié). */
+        let txt = '';
+        if (src) { const c = src.cloneNode(true); c.querySelector(`#${NS}-evbar`)?.remove(); txt = (c.textContent || '').replace(/\s+/g, ' ').trim(); }
         if (!clock || !txt) return;
         let li = document.getElementById(`${NS}-colonies`);
         if (!li) { li = document.createElement('li'); li.id = `${NS}-colonies`; li.title = 'Planètes colonisées / maximum permis par le niveau d’astrophysique'; clock.before(li); }
@@ -9210,7 +9973,9 @@
     function playerCardHtml(uid, p, loading, err) {
         return playerSheetHtml(uid, p, 'card', loading) + (err ? `<small class="${NS}-pAge">API indisponible : ${esc(err)}</small>` : '') + (loading && !p.api ? `<small class="${NS}-pLoad">chargement de l’API joueur…</small>` : '');
     }
-    function openPlayerCard(uid) {
+    /* 1.2.396 (DeftFr) : from = 'marks' quand la fiche est ouverte depuis la liste Marques (flèche de retour), 'keep' pour une réouverture automatique. */
+    function openPlayerCard(uid, from) {
+        { const s0 = uiState(); if (from === 'marks') s0.sideCardFrom = 'marks'; else if (from !== 'keep') delete s0.sideCardFrom; localStorage.setItem(UI_KEY, JSON.stringify(s0)); }
         const db = playersDb();
         const p = db[uid] || { planets: {} };
         openModal(`Joueur`, playerCardHtml(uid, p, true), true);
@@ -9221,7 +9986,30 @@
         document.getElementById(MODAL_ID)?.setAttribute('data-player-card', uid);
         refreshApiStatus(false).then(ch => { if (ch) playerCardTitle(uid, playersDb()[uid] || p); }).catch(() => {});
         fetchPlayerApi(uid).then(np => { const body = document.getElementById(MODAL_ID)?.querySelector(`.${NS}-modalBody`); if (body) { body.innerHTML = playerCardHtml(uid, np, false); adoptTitles(body); playerCardTitle(uid, np); } })
-            .catch(e => { logError('joueur:api', e); const body = document.getElementById(MODAL_ID)?.querySelector(`.${NS}-modalBody`); if (body) body.innerHTML = playerCardHtml(uid, p, false, String(e?.message || e)); });
+            .catch(e => { logError('joueur:api', e); const body = document.getElementById(MODAL_ID)?.querySelector(`.${NS}-modalBody`); if (body) body.innerHTML = playerCardHtml(uid, p, false, String(e?.message || e)); })
+            .then(() => ptrePlayerSync(uid)).then(ch => { const box = document.getElementById(MODAL_ID); const body = box?.getAttribute('data-player-card') === String(uid) ? box.querySelector(`.${NS}-modalBody`) : null; if (ch && body) { body.innerHTML = playerCardHtml(uid, playersDb()[uid] || p, false); adoptTitles(body); } }).catch(() => {});
+    }
+    /* 1.2.351 (DeftFr, comme OGL getPlayerPositions) : à l'ouverture de la fiche, positions et astrophysique connues de PTRE,
+       au plus une lecture par heure et par joueur. Renvoie true si la fiche doit être redessinée. */
+    const ptreSyncBusy = new Set();
+    function ptrePlayerSync(uid) {
+        uid = Number(uid); if (!uid || !ptreKey() || ptreSyncBusy.has(uid)) return Promise.resolve(false);
+        const p0 = playersDb()[uid]; if (p0 && Date.now() - num(p0.ptreAt) < 900e3) return Promise.resolve(false); /* 1.2.360 (DeftFr) : 15 min au lieu d'1 h */
+        ptreSyncBusy.add(uid);
+        return ptreRequest('api_galaxy_get_infos.php', { player_id: uid }).then(d => {
+            if (d?.code != 1) return false;
+            const db = playersDb(); const p = db[uid] ||= { planets: {} }; p.planets ||= {}; p.ptreAt = Date.now(); let ch = false;
+            const lvl = num(d.last_astro_level_seen), at = num(d.last_astro_level_seen_timestamp) * 1000;
+            if (lvl > 0 && at > num(p.astro?.time)) { p.astro = { lvl, time: at, src: 'ptre' }; ch = true; }
+            for (const pl of Array.isArray(d.galaxy_array) ? d.galaxy_array : []) {
+                const c = String(pl?.coords || ''), ts = num(pl?.timestamp_ig) * 1000; if (!/^\d+:\d+:\d+$/.test(c) || !ts || Number(pl.player_id) !== uid) continue;
+                const k = p.planets[c] || {}; if (num(k.seen) >= ts) continue;
+                const nk = { ...k, pid: num(pl.id) || k.pid || 1, mid: num(pl.moon?.id) || -1, seen: ts, src: 'ptre' }; delete nk.act; delete nk.deb; p.planets[c] = nk;
+                if (p.gone && num(p.gone[c]) < ts) delete p.gone[c];
+                ch = true;
+            }
+            savePlayersDb(db); return ch;
+        }).catch(() => false).finally(() => ptreSyncBusy.delete(uid));
     }
     // Pas de surlignage de la ligne après un saut (DeftFr : il suivait mal la position) ; le bandeau donne la position.
     function galaxyJump() { /* volontairement vide */ }
@@ -9234,7 +10022,8 @@
         // Le pseudo prend la couleur de l'état du compte (comme dans la galaxie) ; l'état en clair reste en infobulle.
         const stKeys = (p.status && p.status !== 'n') ? [p.status] : apiStatusOf(uid).filter(k => k !== 'a');
         const stTxt = stKeys.map(k => STATUS_LABEL[k] || k).join(', ') || 'actif';
-        h.innerHTML = `<b class="${NS}-pName-${stKeys[0] || 'n'}" title="${esc(stTxt)}">${esc(p.name || api?.name || `joueur ${uid}`)}</b><a class="${NS}-pRank" href="/game/index.php?page=ingame&component=highscore&site=${page}&category=1&searchRelId=${uid}" title="Classement général">#${esc(String(rank))}</a>${ally ? `<span class="${NS}-pAlly">[${esc(ally)}]</span>` : ''}`;
+        if (!h.dataset.pcBackBound) { h.dataset.pcBackBound = '1'; h.addEventListener('click', e => { if (!e.target.closest('[data-pc-back]')) return; e.preventDefault(); const s1 = uiState(); delete s1.sideCard; delete s1.sideCardBack; delete s1.sideCardFrom; localStorage.setItem(UI_KEY, JSON.stringify(s1)); const m = document.getElementById(MODAL_ID); if (m) delete m.dataset.playerCard; openMarks(); }); }
+        h.innerHTML = `${uiState().sideCardFrom === 'marks' ? `<button type="button" class="${NS}-pBack" data-pc-back title="Revenir à la liste des marques">‹</button>` : ''}<b class="${NS}-pName-${stKeys[0] || 'n'}" title="${esc(stTxt)}">${esc(p.name || api?.name || `joueur ${uid}`)}</b><a class="${NS}-pRank" href="/game/index.php?page=ingame&component=highscore&site=${page}&category=1&searchRelId=${uid}" title="Classement général">#${esc(String(rank))}</a>${ally ? `<span class="${NS}-pAlly">[${esc(ally)}]</span>` : ''}`;
     }
     function refreshPlayerCard() {
         const side = document.getElementById(MODAL_ID); const uid = Number(side?.dataset.playerCard); if (!uid) return;
@@ -9244,7 +10033,7 @@
     function restorePlayerCard() {
         const st0 = uiState(), uid = Number(st0.sideCard) || (!SIDE_PANELS[st0.sidePanel] || TOUCH ? Number(st0.sideCardBack) : 0); if (!uid || document.getElementById(MODAL_ID)) return;
         /* 1.2.269 (DeftFr) : la fiche joueur reste épinglée d'une page à l'autre sur téléphone aussi, jusqu'à la croix (les autres volets ne se rouvrent toujours pas seuls sur écran tactile). */
-        openPlayerCard(uid);
+        openPlayerCard(uid, 'keep');
     }
     document.addEventListener('click', e => {
         const a = e.target.closest?.('[data-pl-go]'); if (!a) return;
@@ -9310,7 +10099,7 @@
     #planetList .smallplanet[data-oglbilan-group]{box-shadow:inset 3px 0 0 var(--grp)}
     #planetList .smallplanet[data-oglbilan-group="1"]{--grp:#3f51b5}#planetList .smallplanet[data-oglbilan-group="2"]{--grp:#2196f3}#planetList .smallplanet[data-oglbilan-group="3"]{--grp:#009688}
     #planetList .smallplanet[data-oglbilan-group="4"]{--grp:#43a047}#planetList .smallplanet[data-oglbilan-group="5"]{--grp:#b06ad8}#planetList .smallplanet[data-oglbilan-group="6"]{--grp:#e67e22}
-    [data-oglbilan-spied="recent"]{outline:2px solid #f0b44c;outline-offset:-1px;border-radius:var(--ob-rx);opacity:.6}
+    [data-oglbilan-spied="recent"]{outline:2px solid #f0b44c;outline-offset:-1px;border-radius:var(--ob-rx);opacity:.6}[data-oglbilan-spied="fail"]{outline:2px solid #e04f4f!important;outline-offset:-1px;border-radius:var(--ob-rx);opacity:1}.${NS}-act[data-oglbilan-spied="recent"]{opacity:1}
     #fleet2 #arrivalTime{color:var(--ob-accent)!important}#fleet2 #returnTime{color:var(--ob-accent2)!important}
     body.${NS}-noReturn #fleet2 li:has(#returnTime){opacity:.35}body.${NS}-noReturn #fleet2 #returnTime{color:var(--ob-muted)!important;text-decoration:line-through}
     .${NS}-spiedTag{position:absolute;right:1px;bottom:1px;z-index:3;padding:0 3px;border-radius:7px;background:#f0b44c;color:#14100a;font:700 9px/12px var(--ob-font);white-space:nowrap;box-shadow:0 0 0 1px #0b1012}
@@ -9387,14 +10176,13 @@
     .${NS}-pSheet{font:12px var(--ob-font);color:var(--ob-text2)}
     .${NS}-pFlags{display:flex;gap:5px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--ob-line)}
     .${NS}-pFlags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-    .${NS}-pFlagDot{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;font-style:normal;cursor:pointer;color:var(--c);background:transparent;border:1.5px solid color-mix(in srgb,var(--c) 55%,transparent);transition:transform .12s,border-color .12s}
-    .${NS}-pFlagDot b{display:block;width:100%;height:100%;box-sizing:border-box;text-align:center;font-weight:700;font-size:17px;line-height:27px;font-family:'Segoe UI Symbol','Segoe UI',Arial,'Noto Sans Symbols2',sans-serif;text-shadow:0 0 6px color-mix(in srgb,var(--c) 70%,transparent),0 1px 0 #000}.${NS}-pFlagDot span{display:none}
 
-    .${NS}-pFlagDot:hover{transform:scale(1.1);border-color:var(--c)}.${NS}-pFlagDot.${NS}-on{background:var(--c);color:#0c1113;border-color:var(--c);box-shadow:0 0 0 2px var(--ob-bg0),0 0 0 3px var(--c)}.${NS}-pFlagDot.${NS}-on b{text-shadow:none}
+    .${NS}-pFlagDot{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;font-style:normal;cursor:pointer;color:var(--c);opacity:.5;border:1px solid transparent;transition:transform .12s,opacity .12s}.${NS}-pFlagDot b{display:flex;font-size:21px;line-height:1}.${NS}-pFlagDot b svg{vertical-align:0!important}.${NS}-pFlagDot span{display:none}
+    .${NS}-pFlagDot:hover{transform:scale(1.1);opacity:1}.${NS}-pFlagDot.${NS}-on{opacity:1;border-color:var(--ob-line2);background:var(--ob-bg2);filter:drop-shadow(0 0 4px color-mix(in srgb,var(--c) 70%,transparent))}
     .${NS}-pSheetCols{display:flex;gap:10px;margin-top:8px;align-items:flex-start}.${NS}-pSheetLeft{min-width:150px;display:grid;gap:6px}
-    .${NS}-pSheetActs{display:flex;gap:4px}.${NS}-pSheetActs a{flex:1;display:inline-block;height:22px;line-height:22px;text-align:center;border-radius:var(--ob-rx);background:var(--ob-bg1);border:1px solid var(--ob-line2);color:var(--ob-text2)!important;text-decoration:none!important;font-size:12px}.${NS}-pSheetActs a:hover{border-color:var(--ob-accent);color:#fff!important}
-    .${NS}-pSheetScores{display:grid;gap:3px}.${NS}-pSheetScores>div{display:grid;grid-template-columns:18px 1fr;align-items:center;gap:6px;line-height:20px;padding:0 6px;border-radius:var(--ob-rx);background:var(--ob-bg1);box-shadow:inset 2px 0 0 var(--sc,var(--ob-line2))}
-    .${NS}-pSheetScores i{font-style:normal;text-align:center;font-size:13px}.${NS}-pSheetScores b{text-align:right;color:var(--sc,var(--ob-text));font-size:13px;font-variant-numeric:tabular-nums}.${NS}-pSheetScores b.${NS}-pDate{color:var(--ob-text2);font-weight:normal;font-size:11px}.${NS}-pSheetScores small{color:var(--ob-dim)}
+    .${NS}-pSheetActs{display:flex;gap:4px}.${NS}-pSheetActs s{flex:0 0 1px;background:var(--ob-line2);margin:2px 1px}.${NS}-pSheetActs a svg{width:15px;height:15px;vertical-align:-3px!important}.${NS}-pSheetActs a{flex:1;display:inline-block;height:24px;line-height:24px;text-align:center;border-radius:var(--ob-rx);background:var(--ob-bg1);border:1px solid var(--ob-line2);color:var(--ob-text2)!important;text-decoration:none!important;font-size:12px}.${NS}-pSheetActs a:hover{border-color:var(--ob-accent);color:#fff!important}
+    .${NS}-pSheetScores{display:grid;gap:3px}.${NS}-pSheetScores>div{display:grid;grid-template-columns:18px auto 1fr;align-items:center;gap:6px;line-height:20px;padding:0 6px;border-radius:var(--ob-rx);background:var(--ob-bg1);box-shadow:inset 2px 0 0 var(--sc,var(--ob-line2))}
+    .${NS}-pSheetScores i{font-style:normal;text-align:center;font-size:14px;color:var(--sc,var(--ob-text2));line-height:1}.${NS}-pSheetScores span{color:var(--ob-dim);font-size:10.5px}.${NS}-pSheetScores b{text-align:right;color:var(--sc,var(--ob-text));font-size:13px;font-variant-numeric:tabular-nums}.${NS}-pSheetScores b.${NS}-pDate{color:var(--ob-text2);font-weight:normal;font-size:11px}.${NS}-pSheetScores small{color:var(--ob-dim)}
     .${NS}-pSheetList{display:grid;gap:2px;max-height:340px;overflow:auto;padding:4px 4px 4px 10px;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);min-width:170px}.${NS}-pSheetList>small{color:var(--ob-dim)}
     .${NS}-pSheetRow{display:grid;grid-template-columns:16px 10px 1fr 14px 44px 44px 40px;align-items:center;gap:5px;line-height:22px;white-space:nowrap;position:relative;padding:1px 6px;border-radius:var(--ob-rx);background:var(--ob-bg1);border:1px solid var(--ob-line)}.${NS}-pSheetRow:hover{background:var(--ob-bg2);border-color:var(--ob-line2)}
     .${NS}-pSheetList{gap:3px;padding:4px 4px 4px 10px;overflow:hidden auto;background:var(--ob-bg0)}.${NS}-pSheetRow .${NS}-pSheetBtns a,.${NS}-pSheetRow .${NS}-pSheetBtns em{width:18px;height:18px;line-height:18px;border-radius:50%;background:var(--ob-bg2)}
@@ -9405,7 +10193,7 @@
     .${NS}-pLinkT:before,.${NS}-pLinkM:before,.${NS}-pLinkB:before{content:"";position:absolute;left:-7px;width:4px;border:2px solid #4d79af;border-right:0}
     .${NS}-pLinkT:before{top:50%;bottom:-1px;border-bottom:0;border-radius:3px 0 0 0}.${NS}-pLinkM:before{top:-1px;bottom:-1px;border-top:0;border-bottom:0}.${NS}-pLinkB:before{top:-1px;bottom:50%;border-top:0;border-radius:0 0 0 3px}
     .${NS}-pSheet-card .${NS}-pSheetCols{flex-direction:column}.${NS}-pSheet-card .${NS}-pSheetLeft{width:100%}.${NS}-pSheet-card .${NS}-pSheetScores{grid-template-columns:1fr 1fr}.${NS}-pSheet-card .${NS}-pSheetList{max-height:none;width:100%;box-sizing:border-box}
-    .${NS}-pSheet-card{font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{line-height:25px;gap:7px;padding:1px 8px}.${NS}-pSheet-card .${NS}-pSheetCo{font-size:13px;min-width:60px}.${NS}-pSheet-card .${NS}-pSheetRow>small{font-size:11px;width:16px}.${NS}-pSheet-card .${NS}-pSheetRow .${NS}-tag{width:12px;height:12px}.${NS}-pSheet-card .${NS}-pSheetBtns a,.${NS}-pSheet-card .${NS}-pSheetBtns em{width:24px;height:24px;line-height:24px;font-size:14px}.${NS}-pSheet-card .${NS}-pSheetScores>div{line-height:23px;grid-template-columns:20px 1fr}.${NS}-pSheet-card .${NS}-pSheetScores i,.${NS}-pSheet-card .${NS}-pSheetScores b{font-size:13px}.${NS}-pSheet-card .${NS}-pSheetActs a{height:25px;line-height:25px;font-size:13px}.${NS}-pSheet-card .${NS}-pFlagDot{width:27px;height:27px}.${NS}-pSheet-card .${NS}-pFlagDot b{font-size:16px;line-height:26px}.${NS}-pSheet-card .${NS}-pSheetBtns{margin-left:4px}.${NS}-pSheet-card .${NS}-act{font-size:12px;line-height:20px}.${NS}-pSheet-card .${NS}-pDeb{min-width:0;line-height:20px;font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{grid-template-columns:16px 10px 1fr 12px 46px 42px 42px 40px;gap:4px;padding:1px 6px;min-width:0}.${NS}-pSheet-card .${NS}-pSheetCo{min-width:0}
+    .${NS}-pSheet-card{font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{line-height:25px;gap:7px;padding:1px 8px}.${NS}-pSheet-card .${NS}-pSheetCo{font-size:13px;min-width:60px}.${NS}-pSheet-card .${NS}-pSheetRow>small{font-size:11px;width:16px}.${NS}-pSheet-card .${NS}-pSheetRow .${NS}-tag{width:12px;height:12px}.${NS}-pSheet-card .${NS}-pSheetBtns a,.${NS}-pSheet-card .${NS}-pSheetBtns em{width:24px;height:24px;line-height:24px;font-size:14px}.${NS}-pSheet-card .${NS}-pSheetScores>div{line-height:23px;grid-template-columns:20px auto 1fr}.${NS}-pSheet-card .${NS}-pSheetScores b{font-size:13px}.${NS}-pSheet-card .${NS}-pSheetActs a{height:25px;line-height:25px;font-size:13px}.${NS}-pSheet-card .${NS}-pSheetBtns{margin-left:4px}.${NS}-pSheet-card .${NS}-act{font-size:12px;line-height:20px}.${NS}-pSheet-card .${NS}-pDeb{min-width:0;line-height:20px;font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{grid-template-columns:16px 10px 1fr 12px 46px 42px 42px 40px;gap:4px;padding:1px 6px;min-width:0}.${NS}-pSheet-card .${NS}-pSheetCo{min-width:0}
     .${NS}-plTipHead{display:flex;align-items:center;gap:4px;padding-bottom:6px;border-bottom:1px solid var(--ob-line)}.${NS}-plTipSt{margin-left:auto;font-size:10px}
     .${NS}-plTipCols{display:flex;gap:12px;margin-top:6px;align-items:flex-start}.${NS}-plTipLeft{min-width:120px}
     .${NS}-plTipRow{display:flex;align-items:center;gap:6px;line-height:18px}.${NS}-plTipRow i{font-style:normal;width:16px;text-align:center}.${NS}-plTipRow b{font-variant-numeric:tabular-nums;color:var(--ob-text)}
@@ -9458,13 +10246,23 @@
         db[`${num(g)}:${num(s)}:${num(p)}:${num(t) || 1}`] = now;
         pmSave(SPIED_KEY, db); markSpied();
     }
+    /* 1.2.363 (DeftFr, comme OGL data-spy) : envois de sondes refusés par le jeu, gardés 5 min en mémoire de la page. */
+    const spyFails = {};
+    const spyFailOf = c => { const f = spyFails[c]; return f && Date.now() - f.at < 300e3 ? f : null; };
     function markSpied() {
         const db = spiedDb(); const now = Date.now(), delay = spiedDelay();
+        document.querySelectorAll('[data-spy-coords]').forEach(e => {
+            const c = e.dataset.spyCoords, f = spyFailOf(c), recent = !f && now - (db[c] || 0) < delay;
+            if (e.dataset.spyTitle == null) e.dataset.spyTitle = e.getAttribute('title') || '';
+            if (f) { e.setAttribute('data-oglbilan-spied', 'fail'); e.title = `Sondes non envoyées${f.msg ? ` : ${f.msg}` : ''}`; }
+            else if (recent) { const min = Math.max(0, Math.floor((now - db[c]) / 60e3)); e.setAttribute('data-oglbilan-spied', 'recent'); e.title = `${e.dataset.spyTitle ? `${e.dataset.spyTitle} · e` : 'E'}spionnée il y a ${min < 1 ? 'moins d’une minute' : `${min} min`}`; }
+            else if (e.hasAttribute('data-oglbilan-spied')) { e.removeAttribute('data-oglbilan-spied'); e.title = e.dataset.spyTitle; }
+        });
         document.querySelectorAll('[onclick*="sendShips"]').forEach(e => {
             let c = e.dataset.oglbilanCoords;
             if (!c) { const m = (e.getAttribute('onclick') || '').match(/\d+/g) || []; if (m.length < 5) return; c = `${m[1]}:${m[2]}:${m[3]}:${m[4]}`; e.dataset.oglbilanCoords = c; }
-            const recent = now - (db[c] || 0) < delay;
-            if (recent) e.setAttribute('data-oglbilan-spied', 'recent'); else e.removeAttribute('data-oglbilan-spied');
+            const fail = spyFailOf(c), recent = !fail && now - (db[c] || 0) < delay;
+            if (fail) { e.setAttribute('data-oglbilan-spied', 'fail'); if (fail.msg) e.setAttribute('data-oglbilan-failmsg', fail.msg); } else if (recent) e.setAttribute('data-oglbilan-spied', 'recent'); else e.removeAttribute('data-oglbilan-spied');
             const row = e.closest('.galaxyRow'); if (!row) return;
             const moon = c.endsWith(':3');
             const min = recent ? Math.max(0, Math.floor((now - db[c]) / 60e3)) : 0;
@@ -9480,11 +10278,24 @@
             tag.title = tip;
         });
     }
+    const spyClicks = {};
     function installSpiedMarks() {
         document.addEventListener('click', e => {
             const b = e.target.closest?.('[onclick*="sendShips"]'); if (!b) return;
-            const m = (b.getAttribute('onclick') || '').match(/\d+/g) || []; if (m.length >= 5 && num(m[0]) === 6) recordSpied(m[1], m[2], m[3], m[4]);
+            const m = (b.getAttribute('onclick') || '').match(/\d+/g) || []; if (m.length >= 5 && num(m[0]) === 6) { const c = `${num(m[1])}:${num(m[2])}:${num(m[3])}:${num(m[4]) || 1}`; delete spyFails[c]; spyClicks[c] = Date.now(); setTimeout(() => { if (spyClicks[c] && !spyFailOf(c)) { delete spyClicks[c]; recordSpied(m[1], m[2], m[3], m[4]); } }, 4000); /* repli si la réponse du jeu n'est pas vue */ }
         }, true);
+        /* Réponse du jeu à l'envoi (action=miniFleet, comme OGL) : response.success décide ; lecture seule, aucune requête de notre part. */
+        const hookMini = () => { try { window.$(document).on('ajaxSuccess', (ev, xhr, st) => {
+            if (!/action=miniFleet/.test(String(st?.url || ''))) return;
+            let j = xhr?.responseJSON; if (!j) { try { j = JSON.parse(String(xhr?.responseText || '')); } catch { return; } }
+            const q = typeof st.data === 'string' ? new URLSearchParams(st.data) : new URLSearchParams(Object.entries(st.data || {}).map(([k, v]) => [k, String(v)]));
+            if (num(q.get('mission')) !== 6) return;
+            const g = q.get('galaxy'), sy = q.get('system'), po = q.get('position'), t = num(q.get('type')) || 1; if (!(num(g) && num(sy) && num(po))) return;
+            const c = `${num(g)}:${num(sy)}:${num(po)}:${t}`; delete spyClicks[c];
+            if (j?.response?.success) { delete spyFails[c]; recordSpied(g, sy, po, t); }
+            else { spyFails[c] = { at: Date.now(), msg: String(j?.response?.message || '').replace(/<[^>]+>/g, '').slice(0, 160) }; const db = spiedDb(); if (db[c] && Date.now() - db[c] < 10e3) { delete db[c]; pmSave(SPIED_KEY, db); } markSpied(); }
+        }); return true; } catch { return false; } };
+        if (!hookMini()) { let n = 0; const t = setInterval(() => { if (hookMini() || ++n > 20) clearInterval(t); }, 500); }
         // Sonde système (lien .spysystemlink, touche r) : la réponse liste les planètes réellement sondées.
         // Réponse (vérifié sur le PTS, initSpySystem) : JSON en chaîne { spaceObjects:[{position,type}], newAjaxToken } ; galaxie/système = les champs de la page.
         const hook = () => { try { window.$(document).on('ajaxSuccess', (ev, xhr, st) => { const txt = String(xhr?.responseText || ''); if (!/spaceObjects|"planets"/.test(txt)) return; try { let j = JSON.parse(txt); if (typeof j === 'string') j = JSON.parse(j); const g = document.querySelector('#galaxy_input')?.value, sy = document.querySelector('#system_input')?.value; (j?.spaceObjects || []).forEach(q => recordSpied(q.galaxy || g, q.system || sy, q.position, q.type)); (j?.planets || []).forEach(q => recordSpied(q.galaxy || g, q.system || sy, q.position, q.type)); } catch { /* pas du JSON */ } }); return true; } catch { return false; } };
@@ -9583,7 +10394,7 @@
     document.addEventListener('focusin', e => { const i = e.target; if (i instanceof HTMLInputElement && i.dataset.cfg === 'ptreKey') { try { i.select(); } catch { /* rien */ } } }, true);
     (() => { const st = document.createElement('style'); st.textContent = `input[data-cfg="ptreKey"]:not(:focus):not(:placeholder-shown){-webkit-text-security:disc}`; document.head.appendChild(st); })();
     Object.assign(window.oglBilan ||= {}, { ptreRequest, ptrePostSpyReport, ptreGalaxy: (...a) => ptreGalaxy(...a) });
-    (function installPtreCss() { const st = document.createElement('style'); st.textContent = `.${NS}-ptreDot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ob-line2);margin-left:6px;vertical-align:middle}.${NS}-ptreOk{background:var(--ob-accent)}.${NS}-ptreKo{background:#e67e22}.${NS}-sActions a.${NS}-sPtre,.${NS}-mActs a.${NS}-mPtre{font-size:9px;font-weight:700;letter-spacing:.04em}`; document.head.appendChild(st); })();
+    (function installPtreCss() { const st = document.createElement('style'); st.textContent = `.${NS}-ptreDot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ob-line2);margin-left:6px;vertical-align:middle}.${NS}-ptreOk{background:var(--ob-accent)}.${NS}-ptreKo{background:#e67e22}.${NS}-mActs a.${NS}-mPtre{font-size:9px;font-weight:700;letter-spacing:.04em}`; document.head.appendChild(st); })();
     const SPY_KEY = `${STORE_KEY}:spy`;
     const SPY_TTL = 24 * 3600e3;
     // Suppression de messages (OGLight deleteMessageList) : même requête que le jeu (flagDeleted) avec son jeton ; le jeton renvoyé remplace l'ancien.
@@ -9767,14 +10578,14 @@
                 <td title="${r.type === 3 ? 'Lune' : 'Planète'}"><i class="${NS}-sType ${NS}-sType${r.type === 3 ? 'M' : 'P'}"></i></td>
                 <td class="${NS}-sCoordCell"><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">${esc(r.coords)}</a>${tagButton(r.coords)}</td>
                 <td class="${NS}-sName"><a href="#" data-spy-player="${r.uid}" class="status_abbr_${esc(r.status || 'active')}">${esc(r.name)}</a>${r.uid ? pinFlagButton(r.uid) : ''}</td>
-                <td class="${NS}-sLoot" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${spyAttackHref(r, ships)}" title="Page Flotte préremplie : ${ships ? fmtFull(ships) + ' ' + (SHIP_NAMES[num(settings().defaultShip) || 203] || '') : 'cible et mission Attaquer'}">${fmtUnit(val(r))}</a></td>
+                <td class="${NS}-sLoot" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}">${fmtUnit(val(r))}</a></td>
                 <td class="${r.fleet > 0 ? NS + '-sWarn' : ''}">${hidden(r.fleet)}</td>
                 <td class="${r.def > 0 ? NS + '-sWarn' : ''}">${hidden(r.def)}</td>
-                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}<a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}" title="Ouvrir le rapport (« Plus de détails »)">▤</a>${r.api ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">PTRE</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
+                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
             </tr>${wavesHtml}`;
         }).join('');
         return `<div class="${NS}-spy"><table class="${NS}-table ${NS}-spyTable"><thead><tr>${th('n', '#', 'ordre')}${th('time', 'âge')}${th('activity', '*', 'activité')}<th>type</th>${th('coords', 'coord.')}${th('name', 'joueur')}${th('loot', useMsu ? 'MSU' : 'ress.', 'butin de la première vague (clic sur le total : MSU / ressources)')}${th('fleet', 'flotte')}${th('def', 'déf.')}<th></th></tr></thead>
-            <tbody>${rows}</tbody><tfoot><tr><td colspan="6">${sum.n} rapport${sum.n > 1 ? 's' : ''} · ${resIcon('m')} ${fmtUnit(sum.m)} ${resIcon('c')} ${fmtUnit(sum.c)} ${resIcon('d')} ${fmtUnit(sum.d)} · <a href="#" data-spy-del-all title="Supprimer tous les rapports listés (deux clics)">tout supprimer</a>${` · <a href="#" data-spy-ptre-all title="Envoyer tous les rapports listés à PTRE">tout → PTRE</a>`} · <a href="#" data-spy-rules title="Ignorer ou mettre en valeur des rapports selon un seuil">règles${spyRules().length ? ` (${spyRules().length})` : ''}</a>${ignored ? ` · <a href="#" data-spy-ignored>${showIgnored ? 'masquer' : 'afficher'} ${ignored} ignoré${ignored > 1 ? 's' : ''}</a>` : ''}</td><td class="${NS}-sLoot"><b data-spy-msu title="${useMsu ? 'Afficher les ressources' : 'Afficher les MSU'}">${fmtUnit(sum.loot)}</b></td><td colspan="3"></td></tr></tfoot></table></div>`;
+            <tbody>${rows}</tbody><tfoot><tr><td colspan="6"><span data-spy-sum>${sum.n} rapport${sum.n > 1 ? 's' : ''} · ${resIcon('m')} ${fmtUnit(sum.m)} ${resIcon('c')} ${fmtUnit(sum.c)} ${resIcon('d')} ${fmtUnit(sum.d)}</span><span data-spy-sumsep> · </span><a href="#" data-spy-del-all title="Supprimer tous les rapports listés (deux clics)">tout supprimer</a>${` · <a href="#" data-spy-ptre-all title="Envoyer tous les rapports listés à PTRE">tout → PTRE</a>`} · <a href="#" data-spy-rules title="Ignorer ou mettre en valeur des rapports selon un seuil">règles${spyRules().length ? ` (${spyRules().length})` : ''}</a>${ignored ? ` · <a href="#" data-spy-ignored>${showIgnored ? 'masquer' : 'afficher'} ${ignored} ignoré${ignored > 1 ? 's' : ''}</a>` : ''}</td><td class="${NS}-sLoot"><b data-spy-msu title="${useMsu ? 'Afficher les ressources' : 'Afficher les MSU'}">${fmtUnit(sum.loot)}</b></td><td colspan="3"></td></tr></tfoot></table></div>`;
     }
     // Capacité du vaisseau de fret par défaut : relevée sur la page Flotte (fleetDispatcher), sinon valeurs de base.
     const CARGO_BASE = { 202: 5000, 203: 25000, 209: 20000, 210: 5, 219: 10000 };
@@ -9788,6 +10599,7 @@
         const holder = content?.querySelector('#messages .messagesHolder, .messagesHolder');
         const anchor = holder || content?.querySelector('.messageContent, .msgContent, .messages');
         document.querySelector(`.${NS}-spy`)?.remove();
+        document.querySelectorAll(`.${NS}-spySum`).forEach(e => e.remove());
         if (!content || !isSpyTab() || document.querySelector(`#${NS}-msgNews`)) return;
         const html = spyTableHtml();
         if (!html) return;
@@ -9795,6 +10607,8 @@
         box.innerHTML = html;
         const table = box.firstElementChild;
         if (anchor) anchor.parentNode.insertBefore(table, anchor); else content.prepend(table);
+        /* 1.2.362 (DeftFr) : le résumé va dans la barre du jeu, entre « effacer… » et « Filtre ». */
+        { const sumEl = table.querySelector('[data-spy-sum]'), before = document.querySelector('.tabsWrapperSubMenu .messagesExtraBtns'); if (sumEl && before) { const d = document.createElement('div'); d.className = `${NS}-spySum`; d.innerHTML = sumEl.innerHTML; before.parentNode.insertBefore(d, before); sumEl.remove(); table.querySelector('[data-spy-sumsep]')?.remove(); } }
         table.addEventListener('click', e => {
             const s = e.target.closest('[data-spy-sort]');
             if (s) { const cur = spySort(); const st = uiState(); st.spySort = { field: s.dataset.spySort, dir: cur.field === s.dataset.spySort ? -cur.dir : -1 }; localStorage.setItem(UI_KEY, JSON.stringify(st)); renderSpyTable(); return; }
@@ -10148,8 +10962,8 @@
     .${NS}-spyTable td.${NS}-sAct1{color:#ff665b!important;font-weight:bold;font-size:15px}.${NS}-spyTable td.${NS}-sAct2{color:#ff9f1a!important;font-weight:bold}.${NS}-spyTable td.${NS}-sAct3{color:#f0d24c!important}
     .${NS}-sWarn{color:#e67e22}
     .${NS}-sAttacked td{opacity:.6}
-    .${NS}-sActions a,.${NS}-sActions i{display:inline-block;margin:0 3px;color:var(--ob-muted);text-decoration:none;font-style:normal;font-size:13px}
-    .${NS}-sActions a:hover{color:#fff}.${NS}-sActions a.${NS}-on{color:var(--ob-accent)}
+    .${NS}-sActions a,.${NS}-sActions i{display:inline-block;margin:0 4px;color:var(--ob-muted);text-decoration:none;font-style:normal;font-size:16px;line-height:1;vertical-align:middle}
+    .${NS}-sActions a:hover{color:#fff}.${NS}-spySum{flex:0 0 auto;white-space:nowrap;margin:0 8px;color:var(--ob-text2);font:11px var(--ob-font);font-variant-numeric:tabular-nums}.${NS}-sActions a.${NS}-on{color:var(--ob-accent)}
     .${NS}-sWaves>td{padding:0 4px 6px!important;text-align:left!important}.${NS}-sWaves>td>div{border:1px solid var(--ob-line);border-radius:var(--ob-rs);background:var(--ob-bg0);padding:3px 6px}
     .${NS}-sWave{display:grid;grid-template-columns:56px;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;align-items:center;padding:2px 0;border-bottom:1px solid var(--ob-line)}.${NS}-sWave:last-child{border-bottom:0}.${NS}-sWave>b{color:#f0b44c;font-variant-numeric:tabular-nums}
     .${NS}-sWave a{display:inline-flex;align-items:center;gap:5px;text-decoration:none;color:var(--ob-text2);font-variant-numeric:tabular-nums}.${NS}-sWave a:hover{color:#fff}.${NS}-sWave a .${NS}-shipIcon{width:26px;height:16px;border-radius:3px;background-size:cover;background-position:center;flex:none}
@@ -10264,7 +11078,11 @@
         row.classList.toggle(`${NS}-${cls}Buddy`, !f && isBuddy(uid));
         row.classList.toggle(`${NS}-${cls}Ally`, !f && !isBuddy(uid) && !!allyOwn);
     }
-    const PIN_FLAGS = { ami: ['☺', '#5cb85c', 'Ami'], cible: ['◎', '#e67e22', 'Cible'], danger: ['⚠', '#f0b44c', 'Danger'], inactif: ['☠', '#8e9aaf', 'Inactif / farm'], frigo: ['❄', '#4dafa6', 'Frigo'], favori: ['★', '#b06ad8', 'Favori'], commerce: ['⇄', '#4d79af', 'Commerce'], riche: ['$', '#e88fc4', 'Riche'] };
+    /* 1.2.341 (DeftFr) : la punaise = ouvrir la fiche joueur sur le côté (1.2.342) ; le drapeau ⚑ reste le choix de catégorie. */
+    const PIN_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" style="vertical-align:-.14em" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>';
+    /* 1.2.347 (DeftFr) : icône du bouton « Profil PTRE ». */
+    const PTRE_ICON = '<svg viewBox="40 28 290 300" width="1.2em" height="1.25em" style="vertical-align:-.22em" fill="#d9761a" aria-hidden="true"><path d="M90 150 123 33l62 40 62-25 38 102z"/><rect x="55" y="145" width="260" height="13" rx="6.5"/><path d="M100 182h66a5 5 0 0 1 0 10h-1a22 22 0 0 1-42 0h-23a5 5 0 0 1 0-10zM204 182h66a5 5 0 0 1 0 10h-3a22 22 0 0 1-42 0h-21a5 5 0 0 1 0-10z"/><path d="M45 218l140 40 140-40v105H45z"/></svg>';
+    const PIN_FLAGS = { ami: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M2 8l4-3 4 1 2 1 2-1 4-1 4 3v7l-3 1-5 4a2 2 0 0 1-2.500 0L6 16l-4-1zm6.500 1.500L6 12l1.500 1.500 2-1.500 1.500 1.500 2-1.500 3 3 1.500-1.500L13 9z"/></svg>', '#ff4fa3', 'Ami'], cible: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M14 2L5 13.500h5.500L9 22l10-12.500h-6z"/></svg>', '#3db4ff', 'Cible'], danger: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2.500L1.500 21h21zM11 9h2v6h-2zm0 7.500h2v2h-2z"/></svg>', '#f0a030', 'Danger'], inactif: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2c5 0 9 3.500 9 8.500 0 3-1.500 5-3.500 6.200V20a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3.300C4.500 15.500 3 13.500 3 10.500 3 5.500 7 2 12 2zM8.500 9a2.200 2.200 0 1 0 0 4.400A2.200 2.200 0 0 0 8.500 9zm7 0a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400zM12 14l-1.500 2.500h3z"/></svg>', '#e6e9ee', 'Inactif / farm'], frigo: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M6 2h12a2 2 0 0 1 2 2v6H4V4a2 2 0 0 1 2-2zm1.500 3v3h2V5zM4 11.500h16V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM7.500 14v4h2v-4z"/></svg>', '#5b8cff', 'Frigo'], favori: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2l3 6.500 7 .900-5.200 4.800 1.400 7L12 17.700 5.800 21.200l1.400-7L2 9.400l7-.900z"/></svg>', '#ffd21f', 'Favori'], commerce: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M5 3h9a1 1 0 0 1 1 1v7h1.500a2 2 0 0 1 2 2v4a1 1 0 0 0 2 0V9l-2.500-2.500L19.400 5 22.500 8v9a3 3 0 0 1-6 0v-4H15v8H4V4a1 1 0 0 1 1-1zm1.500 2.500V10h6V5.500z"/></svg>', '#2fc45a', 'Commerce'], riche: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M15 3c2.200 0 4 .700 5.500 2l-1.900 2.300A5.300 5.300 0 0 0 15 6c-2.300 0-4.200 1.300-5.100 3.500H16l-.700 2H9.400a7 7 0 0 0 0 1H15l-.700 2h-4.400c.900 2.200 2.800 3.500 5.100 3.500 1.400 0 2.600-.500 3.600-1.300l1.900 2.300A8.300 8.300 0 0 1 15 21c-4 0-7.300-2.500-8.400-6.500H4l.700-2h1.500a8 8 0 0 1 0-1H4l.700-2h1.900C7.700 5.500 11 3 15 3z"/></svg>', '#c9853a', 'Riche'] };
     const PIN_FLAG_KEY = `${STORE_KEY}:pinFlags`;
     const pinFlags = () => pmLoad(PIN_FLAG_KEY, {});
     const pinFlagOf = uid => pinFlags()[Number(uid)] || '';
@@ -10279,12 +11097,12 @@
     }
     function paintPinFlag(el, flag) {
         const f = PIN_FLAGS[flag];
-        el.textContent = f ? f[0] : '⚑'; el.style.color = f ? f[1] : ''; el.classList.toggle(`${NS}-pinOn`, !!f);
+        el.innerHTML = f ? f[0] : PIN_SVG; el.style.color = f ? f[1] : ''; el.classList.toggle(`${NS}-pinOn`, !!f);
         el.title = f ? `${f[2]} · clic : changer · maj-clic : retirer` : 'Épingler ce joueur (clic : choisir, maj-clic : dernier drapeau)';
     }
     function pinFlagButton(uid) {
         const f = PIN_FLAGS[pinFlagOf(uid)];
-        return `<i class="${NS}-pinFlag${f ? ` ${NS}-pinOn` : ''}" data-pin-flag="${Number(uid)}" style="${f ? `color:${f[1]}` : ''}" title="${f ? `${f[2]} · clic : changer · maj-clic : retirer` : 'Épingler ce joueur (clic : choisir, maj-clic : dernier drapeau)'}">${f ? f[0] : '⚑'}</i>`;
+        return `<i class="${NS}-pinFlag${f ? ` ${NS}-pinOn` : ''}" data-pin-flag="${Number(uid)}" style="${f ? `color:${f[1]}` : ''}" title="${f ? `${f[2]} · clic : changer · maj-clic : retirer` : 'Épingler ce joueur (clic : choisir, maj-clic : dernier drapeau)'}">${f ? f[0] : PIN_SVG}</i>`;
     }
     function openPinPicker(el) {
         document.querySelector(`.${NS}-tagPick`)?.remove();
@@ -10357,13 +11175,13 @@
         const html = `<div class="${NS}-eTabs"><button type="button" data-mk-tab="tags" class="${cur === 'tags' ? NS + '-on' : ''}">Planètes marquées <small>${tags.length}</small></button><button type="button" data-mk-tab="pins" class="${cur === 'pins' ? NS + '-on' : ''}">Joueurs épinglés <small>${allPins.length}</small></button><button type="button" data-mk-tab="notes" class="${cur === 'notes' ? NS + '-on' : ''}">Notes <small>${noteCount}</small></button></div>` +
             (cur === 'notes' ? (noteRows ? `<table class="${NS}-table ${NS}-mkTable ${NS}-noteTable"><thead><tr><th>Qui / où</th><th>Note</th><th></th></tr></thead><tbody>${noteRows}</tbody></table>` : `<div class="${NS}-empty">Aucune note. Fiche joueur : zone « Note » ; galaxie : ✎ à côté du drapeau.</div>`)
             : cur === 'tags' ? (tags.length ? `<table class="${NS}-table ${NS}-mkTable"><thead><tr><th></th><th>Coord.</th><th>Joueur</th><th>Lune</th><th></th></tr></thead><tbody>${tagRows}</tbody></table>` : `<div class="${NS}-empty">Aucune position marquée. Dans la galaxie, les rapports d’espionnage ou une fiche joueur : clic sur le point à côté des coordonnées.</div>`)
-                : flagTabs + (pins.length ? `<div class="${NS}-pinWrap"><table class="${NS}-table ${NS}-mkTable ${NS}-pinTable"><thead><tr><th></th><th>Joueur</th><th>Rang</th><th>Statut</th><th>Planètes</th><th>Vu</th><th></th></tr></thead><tbody>${pinRows}</tbody></table></div>` : `<div class="${NS}-empty">Aucun joueur épinglé. Dans la galaxie ou une fiche joueur : clic sur le drapeau ⚑.</div>`));
+                : flagTabs + (pins.length ? `<div class="${NS}-pinWrap"><table class="${NS}-table ${NS}-mkTable ${NS}-pinTable"><thead><tr><th></th><th>Joueur</th><th>Rang</th><th>Statut</th><th>Planètes</th><th>Vu</th><th></th></tr></thead><tbody>${pinRows}</tbody></table></div>` : `<div class="${NS}-empty">Aucun joueur épinglé. Dans la galaxie, le classement ou une fiche joueur : clic sur le drapeau ⚑.</div>`));
         openModal('Marques', html, true); sideKeep('marks');
         const box = document.getElementById(MODAL_ID);
         box?.querySelector(`.${NS}-modalBox`)?.classList.add(`${NS}-pBox`);
         box?.addEventListener('click', e => {
             const t = e.target.closest('[data-mk-tab]'); if (t) { openMarks(t.dataset.mkTab); return; }
-            const pl = e.target.closest('[data-mk-player]'); if (pl) { e.preventDefault(); openPlayerCard(Number(pl.dataset.mkPlayer)); return; }
+            const pl = e.target.closest('[data-mk-player]'); if (pl) { e.preventDefault(); openPlayerCard(Number(pl.dataset.mkPlayer), 'marks'); return; }
             const fl = e.target.closest('[data-mk-flag]'); if (fl) { const st2 = uiState(); st2.pinTab = fl.dataset.mkFlag; localStorage.setItem(UI_KEY, JSON.stringify(st2)); openMarks('pins'); return; }
             const un = e.target.closest('[data-mk-unpin]'); if (un) { e.preventDefault(); setPinFlag(un.dataset.mkUnpin, ''); openMarks('pins'); }
             const nd = e.target.closest('[data-mk-note-del]'); if (nd) { e.preventDefault(); const [k, key] = nd.dataset.mkNoteDel.split('|'); setNote(k, key, ''); openMarks('notes'); }
@@ -10546,7 +11364,7 @@
         const was = hvPickOn();
         if (on === undefined) on = !was;
         document.body.classList.toggle(`${NS}-hvPick`, on);
-        document.body.classList.toggle(`${NS}-hvQuiet`, !!(on && harvestPick.quiet)); /* 1.2.285 : choix lancé depuis « Mes envois », sans la barre du bas */
+        document.body.classList.toggle(`${NS}-hvQuiet`, !!(on && harvestPick.quiet)); sideShiftSoon(); /* 1.2.285 : choix lancé depuis « Mes envois », sans la barre du bas */
         clearInterval(hvPickTimer); hvPickTimer = null;
         document.getElementById(`${NS}-hvBar`)?.remove();
         if (!on) { document.querySelectorAll(`.${NS}-hvDot,.${NS}-seDot,.${NS}-dsDot`).forEach(d => d.remove()); return; }
@@ -10561,8 +11379,8 @@
         bar.querySelector('[data-hv-min]').addEventListener('change', saveOpts);
         // Deux catégories distinctes (DeftFr) : un bouton pour définir les banques, un pour les planètes d'expédition ; un seul curseur visible à la fois.
         const setMode = m => {
-            hvMode = m === 'ex' ? 'ex' : m === 'dist' ? 'dist' : m === 'fsp' ? 'fsp' : serCustom(m) ? m : 'bank';
-            document.body.classList.toggle(`${NS}-hvModeEx`, hvMode === 'ex'); document.body.classList.toggle(`${NS}-hvModeBank`, hvMode === 'bank'); document.body.classList.toggle(`${NS}-hvModeSer`, hvMode.startsWith('c:')); document.body.classList.toggle(`${NS}-hvModeDist`, hvMode === 'dist' || hvMode === 'fsp');
+            hvMode = m === 'ex' ? 'ex' : m === 'dist' ? 'dist' : m === 'nav' ? 'nav' : m === 'fsp' ? 'fsp' : serCustom(m) ? m : 'bank';
+            document.body.classList.toggle(`${NS}-hvModeEx`, hvMode === 'ex'); document.body.classList.toggle(`${NS}-hvModeBank`, hvMode === 'bank'); document.body.classList.toggle(`${NS}-hvModeSer`, hvMode.startsWith('c:')); document.body.classList.toggle(`${NS}-hvModeDist`, hvMode === 'dist' || hvMode === 'fsp' || hvMode === 'nav');
             bar.querySelectorAll('[data-hv-mode]').forEach(b => b.classList.toggle(`${NS}-on`, b.dataset.hvMode === hvMode));
             { const sc = serCustom(hvMode), ttl = bar.querySelector('b'), go = bar.querySelector('[data-hv-go]'); if (ttl) ttl.textContent = sc ? `${sc.icon || '★'} Série ${sc.name || ''}` : '🚚 Collecte'; if (go) go.innerHTML = sc ? 'Lancer' : `Lancer <kbd>${esc(kb('harvest', 'q'))}</kbd>`; }
             bar.querySelector('[data-hv-hint]').textContent = hvMode.startsWith('c:') ? 'touche les astres de la série' : hvMode === 'ex' ? 'touche les planètes d’expédition' : 'touche les banques';
@@ -10694,13 +11512,13 @@
     const distTo = () => (Array.isArray(settings().distribTo) ? settings().distribTo : []).map(Number).filter(Boolean);
     function distSave(ids) { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), distribTo: ids })); }
     function distDots() {
-        if (hvMode !== 'dist') return; const to = distTo();
+        if (hvMode !== 'dist' && hvMode !== 'nav') return; const isNav = hvMode === 'nav'; const to = isNav ? navSel().map(Number) : distTo();
         document.querySelectorAll('#planetList .smallplanet .planetlink, #planetList .smallplanet .moonlink').forEach(a => {
             const id = Number(new URLSearchParams((a.getAttribute('href') || '').split('#')[0].split('?')[1] || '').get('cp')); if (!id) return;
             let dot = a.querySelector(`.${NS}-dsDot`);
             if (!dot) { dot = document.createElement('i'); dot.className = `${NS}-seDot ${NS}-dsDot`; dot.dataset.dsDot = id; a.appendChild(dot); }
-            const on = to.includes(id); dot.classList.toggle(`${NS}-seDotOn`, on); dot.textContent = on ? '📦' : '○';
-            dot.title = on ? 'Reçoit les transporteurs (clic : retirer)' : 'Clic : y faire stationner les transporteurs';
+            const on = to.includes(id); dot.classList.toggle(`${NS}-seDotOn`, on); dot.textContent = on ? (isNav ? '⛓' : '📦') : '○';
+            dot.title = isNav ? (on ? 'Astre sélectionné (clic : retirer)' : 'Clic : sélectionner cet astre') : on ? 'Reçoit les transporteurs (clic : retirer)' : 'Clic : y faire stationner les transporteurs';
         });
     }
     if (!document[`${NS}DsDotBound`]) {
@@ -10708,7 +11526,7 @@
         document.addEventListener('click', e => {
             const dot = e.target.closest?.(`.${NS}-dsDot`); if (!dot || dot.dataset.fspDot) return;
             e.preventDefault(); e.stopImmediatePropagation();
-            const id = Number(dot.dataset.dsDot), to = distTo(); distSave(to.includes(id) ? to.filter(x => x !== id) : [...to, id]); distDots();
+            const id = Number(dot.dataset.dsDot); if (hvMode === 'nav') { const cur = navSel(); const k = String(id); keysStore({ navSel: cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k] }); distDots(); document.querySelectorAll(`#${MODAL_ID} [data-keysel-n], #${MODAL_ID} [data-envp-n]`).forEach(x => { x.textContent = navSel().length; }); return; } const to = distTo(); distSave(to.includes(id) ? to.filter(x => x !== id) : [...to, id]); distDots();
         }, true);
     }
     /* 1.2.295 (DeftFr) : astres auxquels s'applique le réglage de fleet save en cours de saisie (choix dans le menu). */
@@ -10847,8 +11665,8 @@
     .${NS}-tagPick{position:absolute;z-index:1000005;display:flex;gap:5px;padding:6px;border-radius:var(--ob-r);background:var(--ob-bg1);border:1px solid var(--ob-line2);box-shadow:0 8px 24px rgba(0,0,0,.6)}
     .${NS}-tagPick b{display:inline-block;width:18px;height:18px;border-radius:50%;cursor:pointer;color:var(--ob-text2);font:12px/18px var(--ob-font);text-align:center}
     .${NS}-tagPick b:hover{outline:2px solid #fff}
-    .${NS}-pinFlag{display:inline-block;margin-left:4px;font-size:11px;line-height:1;color:#51627a;cursor:pointer;font-style:normal;vertical-align:middle}
-    .${NS}-pinFlag:hover{color:#fff}
+    .${NS}-pinFlag{display:inline-block;margin-left:4px;font-size:13px;line-height:1;color:#51627a;cursor:pointer;font-style:normal;vertical-align:middle}
+    .${NS}-pinFlag:hover{color:#fff}#ranks td.sendmsg,#ranks th.sendmsg{width:46px!important;min-width:46px!important}#ranks td.sendmsg .sendmsg_content{width:auto!important;display:flex!important;align-items:center;justify-content:flex-end;gap:4px}#ranks td.sendmsg .${NS}-pinFlag{order:-1;font-size:15px;margin:0!important;color:#8fa3b5}
     .${NS}-pinPick b{width:22px;height:22px;font-size:14px;line-height:22px;border-radius:var(--ob-rs);background:var(--ob-bg2)}
     .${NS}-gPinned .cellPlayerName{box-shadow:inset 3px 0 0 var(--pin)}
     #galaxyContent .galaxyRow.${NS}-gAlly .galaxyCell{background-color:color-mix(in srgb,var(--ob-accent2) 14%,transparent)!important}
@@ -11186,7 +12004,7 @@
             const gameLook = settings().hsGameLook !== false;
             document.querySelector('#ranks')?.classList.toggle(`${NS}-hsGame`, gameLook);
             document.querySelector('#ranks')?.classList.toggle(`${NS}-hsTable`, !gameLook);
-            document.querySelector('#ranks')?.classList.toggle(`${NS}-hsCompact`, !gameLook && settings().hsCompact !== false);
+            document.querySelector('#ranks')?.classList.toggle(`${NS}-hsCompact`, !gameLook);
             const rows = [...document.querySelectorAll('#ranks tbody tr')].filter(tr => !tr.querySelector(`.${NS}-hs`));
             if (!rows.length) return;
             rows.forEach(tr => {
@@ -11226,7 +12044,9 @@
                 const sepDots = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
                 if (delta != null && delta !== 0) { tag.innerHTML = `<em class="${delta > 0 ? NS + '-hsUp' : NS + '-hsDown'}" title="${dTip}">${delta > 0 ? '+' : '−'}${gameLook ? sepDots(Math.abs(delta)) : fmtUnit(Math.abs(delta))}</em>`; }
                 else if (gameLook && delta === 0) tag.innerHTML = `<em class="${NS}-hsZero" title="${dTip}">0</em>`;
-                tag.insertAdjacentHTML('beforeend', `<a href="#" data-hs-player="${uid}" title="Fiche joueur">▤</a><a href="#" data-hs-home="${uid}" title="Planète mère en galaxie">⌖</a>${uid !== Number(playerId) ? pinFlagButton(uid) : ''}`);
+                /* 1.2.352 (DeftFr, comme OGL) : l'épingle va à côté des boutons du jeu ; plus de raccourci vers la planète mère. */
+                tr.querySelectorAll(`td.sendmsg .${NS}-pinFlag`).forEach(e => e.remove());
+                if (uid !== Number(playerId)) { const cell = tr.querySelector('td.sendmsg .sendmsg_content') || tr.querySelector('td.sendmsg'); if (cell) cell.insertAdjacentHTML('beforeend', pinFlagButton(uid)); else tag.insertAdjacentHTML('beforeend', pinFlagButton(uid)); }
                 scoreEl.appendChild(tag);
                 if (!old || old.score !== score || old.rank !== rank || old.day !== hsToday) { hist[type][uid] = { score, rank, time: now, day: hsToday, ...(ref != null ? { ref, refTime } : {}) }; changedHist = true; }
                 const name = nameEl.textContent.trim();
@@ -11369,6 +12189,8 @@
     #ranks.${NS}-hsTable td.name .honorScore{color:var(--ob-dim)!important;font-size:10px!important;margin-left:6px}
     /* Classement compact (DeftFr) : une ligne par joueur — avatar et titre du jeu masqués, points d'honneur à la suite du pseudo.
        Structure du jeu : td.name > .highscoreNameFieldWrapper > profile-picture 55 px + .highscoreNameAndTitleHolder > .highscoreNameHolder / .highscoreTitleHolder / .honorScore */
+    /* 1.2.355 (DeftFr) : présentation du jeu, lignes de 37 px. */
+    #ranks.${NS}-hsGame tbody tr,#ranks.${NS}-hsGame tbody tr>td{height:auto!important}#ranks.${NS}-hsGame tbody tr>td{padding-top:2px!important;padding-bottom:2px!important}#ranks.${NS}-hsGame td.name .highscoreNameFieldWrapper{height:auto!important;min-height:0!important;align-items:center}#ranks.${NS}-hsGame td.name profile-picture[sq44]{zoom:.68}#ranks.${NS}-hsGame td.name profile-picture[sq55]{zoom:.545}#ranks.${NS}-hsGame td.name profile-picture{flex:0 0 auto!important;margin-right:6px!important}#ranks.${NS}-hsGame td.name .highscoreNameAndTitleHolder{height:auto!important;min-height:0!important;justify-content:center}#ranks.${NS}-hsGame td.name .highscoreTitleHolder{display:none!important}#ranks.${NS}-hsGame td.name .playername{font-size:11px!important;font-weight:400!important}#ranks.${NS}-hsGame td.position .highscorePositionIcon{zoom:.6}
     #ranks.${NS}-hsCompact tbody tr{height:auto!important}#ranks.${NS}-hsCompact tbody tr>td{padding:2px 8px!important;height:auto!important}
     #ranks.${NS}-hsCompact td.score{white-space:nowrap}#ranks.${NS}-hsCompact td.score .${NS}-hs{display:inline-flex!important;vertical-align:middle}
     #ranks.${NS}-hsCompact td.sendmsg .sendmsg_content,#ranks.${NS}-hsCompact td.sendmsg .sendmsg_content>a{height:16px!important;line-height:16px!important}
@@ -11437,12 +12259,12 @@
         if (ms.time && Date.now() - ms.time < 12 * 3600e3 && ms.list.length) {
             const now = Date.now();
             const mlink = `/game/index.php?page=ingame&component=orion&tab=missions`;
-            const toCollect = ms.list.filter(x => x.collect);
+            const toCollect = ms.list.filter(x => x.collect || (x.endAt && x.endAt < now && now - x.endAt < 3600e3));
             const rows = ms.list.map(x => {
                 const bits = [`${esc(x.name)} ${esc(x.coords)}`, x.waves ? `vague ${x.wave}/${x.waves}` : ''];
                 if (x.collect) bits.push(`<b>récompense à collecter${x.pendingMsu ? ` (${fmtUnit(x.pendingMsu)})` : ''}</b>`);
                 else if (x.nextAt) bits.push(x.nextAt > now ? `prochaine vague dans ${durText(Math.round((x.nextAt - now) / 1000))}` : 'vague arrivée');
-                if (x.endAt && x.endAt < now) bits.push('<b>mission expirée</b>');
+                if (x.endAt && x.endAt < now && !x.collect) bits.push(now - x.endAt < 3600e3 ? `<b>récompense finale à collecter</b> (encore ${durText(Math.round((x.endAt + 3600e3 - now) / 1000))})` : '<b>mission expirée</b>');
                 return `<a href="${mlink}">${bits.filter(Boolean).join(' · ')}</a>`;
             });
             out.push({ id: 'missions', level: toCollect.length ? 2 : 1, title: toCollect.length ? `${toCollect.length} récompense${toCollect.length > 1 ? 's' : ''} d’anomalie à collecter` : `${ms.list.length} mission${ms.list.length > 1 ? 's' : ''} d’anomalie en cours`, body: rows.join('<br>') });
@@ -12022,19 +12844,30 @@
     function exchDoneHere() { const st = exchState(); if (!st.active) return false; const lim = exchLimit(curPlanetId()); return !!lim && exchHere(st) + exchBase(st) >= lim; }
     /* 1.2.191 (ApO Strophe, DeftFr « X - retard ») : expéditions de CE corps encore en vol, lues dans la liste d'événements déjà connue
        (lignes de retour d'expédition dont ce corps est le départ ; aucune requête). Liste trop ancienne (15 min) : 0, comme avant. */
-    function exchOutHere() {
+    /* 1.2.339 (ApO Strophe : nombre voulu dépassé) : la liste n'est plus ignorée après 15 min (un retour encore à venir reste vrai), et les
+       expéditions envoyées depuis cet appareil après le relevé de la liste s'y ajoutent (carnet EXCH_OUT_KEY, noté à la réussite de l'envoi). */
+    const EXCH_OUT_KEY = `${STORE_KEY}:expeOut`;
+    function exchOutCount(ev, book, body, coords, moon, now) {
+        const fresh = now - num(ev?.time) <= 24 * 3600e3;
+        const listed = fresh ? (ev.list || []).filter(l => { if (num(l.mission) !== 15 || !l.isBack || num(l.arrival) <= now) return false; const o = /:16$/.test(l.from?.coords || '') ? l.to : l.from; return o?.coords === coords && !!o?.moon === moon; }).length : 0;
+        const since = fresh ? num(ev.time) : 0;
+        return listed + (book || []).filter(b => String(b.body) === String(body) && num(b.back) > now && num(b.at) > since).length;
+    }
+    function exchOutHere(skipJustSent) { /* skipJustSent : l'envoi en train d'être compté par la série (noté à l'instant) n'entre pas dans le relevé de départ */
         try {
-            const ev = pmLoad(PM_EVENTS_KEY, { time: 0, list: [] }); if (Date.now() - num(ev.time) > 15 * 60e3) return 0;
             const coords = (document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '').trim(); if (!coords) return 0;
-            const moon = document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon'; const now = Date.now();
-            return (ev.list || []).filter(l => { if (num(l.mission) !== 15 || !l.isBack || num(l.arrival) <= now) return false; const o = /:16$/.test(l.from?.coords || '') ? l.to : l.from; return o?.coords === coords && !!o?.moon === moon; }).length;
+            const moon = document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon';
+            const now = Date.now(); return exchOutCount(pmLoad(PM_EVENTS_KEY, { time: 0, list: [] }), pmLoad(EXCH_OUT_KEY, []).filter(b => !skipJustSent || now - num(b.at) > 3000), curPlanetId(), coords, moon, now);
         } catch { return 0; }
+    }
+    function exchOutNote() { /* appelé à la réussite d'un envoi (rememberFleet) */
+        try { const f = fd(); if (!f || num(f.mission) !== 15) return; const now = Date.now(); const d = num(f.getDuration?.()) * 1000; pmSave(EXCH_OUT_KEY, [...pmLoad(EXCH_OUT_KEY, []).filter(b => num(b.back) > now), { body: String(curPlanetId()), at: now, back: now + (d ? 2 * d : 3600e3) + (num(f.expeditionTime) || 1) * 3600e3 }].slice(-200)); } catch (e) { logError('carnet des expéditions', e); }
     }
     /* Relevé une fois à l'arrivée de la série sur le corps, avant tout envoi d'ici : les envois de la série s'y ajoutent (exchHere). */
     function exchBase(st) {
         const here = String(curPlanetId());
         if (st.base && String(st.base.body) === here) return num(st.base.n);
-        const n = num(st.here) > 0 && String(st.hereBody) === here ? 0 : exchOutHere();
+        const n = num(st.here) > 0 && String(st.hereBody) === here ? 0 : exchOutHere(true);
         exchSave({ base: { body: here, n } }); st.base = { body: here, n };
         return n;
     }
@@ -12084,9 +12917,27 @@
         if (msg) shortcutToast(msg); const p = document.getElementById(`${NS}-fleet`); if (p) exchRender(p);
     }
     // Une étape : créneaux restants ? assez de vaisseaux ici ? sinon planète suivante de la liste.
+    /* 1.2.340 (DeftFr : « un appui sur L ou autre bouton lance une vérification des flottes en cours ») : une relecture de la liste des
+       flottes par page (au plus une requête), à l'appui sur L/S/F et à l'arrivée de la série sur un astre ; le relevé de départ de l'astre
+       est refait avec la liste fraîche (elle contient déjà les envois de la série faits d'ici, qu'on retire). */
+    function exchReread() {
+        if (exchReread.done) return; exchReread.done = true;
+        try {
+            refreshEvents(true).then(() => {
+                const here = String(curPlanetId()); const lim = exchLimit(here); if (!lim) return;
+                const st = exchState();
+                if (!st.active) { const out = exchOutHere(); if (out >= lim) shortcutToast(`${out} expédition${out > 1 ? 's' : ''} de cet astre encore en vol pour ${lim} voulue${lim > 1 ? 's' : ''} : déjà au complet`); return; }
+                if (st.paused) return;
+                exchSave({ base: { body: here, n: Math.max(0, exchOutHere() - exchHere(st)) } });
+                const live = document.getElementById(`${NS}-fleet`); if (live) exchRender(live);
+                if (exchDoneHere()) exchStep();
+            }).catch(e => logError('série expé : flottes', e));
+        } catch (e) { logError('série expé : flottes', e); }
+    }
     function exchStep() {
         if (exchResume()) return;
         const st = exchState(); if (!st.active) return;
+        exchReread();
         if (st.pending) exchSave({ pending: false });
         const f = fd(); if (!fdReady()) return;
         const plural = n => n > 1 ? 's' : '';
@@ -12600,6 +13451,7 @@
         if (nextSec > 0 && !m.dataset.oglbilanImpact) m.dataset.oglbilanImpact = String(Date.now() + nextSec * 1000);
         if (endSec > 0 && !m.dataset.oglbilanEnd) m.dataset.oglbilanEnd = String(Date.now() + endSec * 1000);
         // Relevé pour la Chronologie : impact de la prochaine vague, fin de mission, vague n / N, coût, type.
+        if (mid) safe('anomalies : alerte de fin', () => anomEndNotif(m, mid));
         if (mid) try { const st = pmLoad(ANOM_TIMES_KEY, {}); const coords = (m.querySelector('.missionRouteLabels .nodeCoords')?.textContent || '').trim(); st[mid] = { impact: num(m.dataset.oglbilanImpact), end: num(m.dataset.oglbilanEnd), wave: num(wv?.[1]), waves: num(wv?.[2]), cost, type, coords, seen: Date.now() }; for (const [k, v] of Object.entries(st)) if (Date.now() - num(v.seen) > 7 * 86400e3) delete st[k]; pmSave(ANOM_TIMES_KEY, st); } catch (e) { logError('chrono : missions', e); }
         // Heure affichée sous les libellés du trajet du jeu (DeftFr : « je vois pas l'heure d'impact ») : vague → impact, cible → fin de mission.
         const nodeAt = (anchor, at, label) => { if (!anchor || !at) return; let s = anchor.parentElement.querySelector(`.${NS}-anNodeAt`); if (!s) { s = document.createElement('span'); s.className = `${NS}-anNodeAt`; anchor.insertAdjacentElement('afterend', s); } const txt = `${label} ${clockOf(at)}`; if (s.textContent !== txt) s.textContent = txt; s.title = 'heure du PC'; };
@@ -12662,6 +13514,47 @@
         line.innerHTML = `<span>Valeur</span><b>${fmtUnit(rep.msu)}</b><span>MSU / Li</span><b>${rep.rate ? fmt1(rep.rate) + '×' : '–'}</b><span>Gain net</span><b>${anomNet(rep.net)}</b>`;
     }
     // Missions en cours mémorisées pour les alertes de la vue générale : prochaine vague, fin, récompense à collecter.
+    /* 1.2.303 (DeftFr) : l'heure de la récompense finale (fin de mission, compteur du jeu) est retenue et une alerte est programmée
+       toute seule ; aucune requête, l'heure vient de la carte affichée. Jouée seulement dans l'heure qui suit (récompense perdue après). */
+    function anomEndNotif(m, mid) {
+        if (settings().anomNotify === false) return;
+        const at = num(m.dataset.oglbilanEnd); if (!(at > Date.now())) return;
+        const key = `${STORE_KEY}:notifs`, id = `anomEnd-${mid}`, l = pmLoad(key, {}), old = l[id];
+        if (old && Math.abs(num(old.at) - at) < 5000) return;
+        const name = m.querySelector('.missionNameText')?.textContent.trim() || '', coords = (m.querySelector('.missionRouteLabels .nodeCoords')?.textContent || '').trim();
+        l[id] = { id, at, msg: `Anomalie ${name} ${coords} : récompense finale disponible, à collecter dans l’heure`.replace(/\s+/g, ' '), created: Date.now(), max: 3600e3, auto: 1 };
+        /* 1.2.305 : dernier rappel 15 min avant la perte des récompenses (une heure après la fin). */
+        l[`anomExp-${mid}`] = { id: `anomExp-${mid}`, at: at + 45 * 60000, msg: `Anomalie ${name} ${coords} : récompenses à collecter, elles disparaissent dans 15 min`.replace(/\s+/g, ' '), created: Date.now(), max: 15 * 60000, auto: 1 };
+        pmSave(key, l);
+    }
+    /* 1.2.304 (DeftFr « permanent ») : bandeau sous la barre d'icônes tant qu'une récompense finale attend. Données : cartes déjà
+       lues (MISSIONS_KEY) et horloge locale, aucune requête. */
+    function anomRewardReady() {
+        const ms = pmLoad(MISSIONS_KEY, { time: 0, list: [] }), now = Date.now(), out = [];
+        for (const x of ms.list || []) {
+            const exp = num(x.expAt) || (x.endAt ? num(x.endAt) + 3600e3 : 0);
+            if (x.done ? (exp ? exp > now : now - num(ms.time) < 3600e3) : (x.endAt && num(x.endAt) <= now && exp > now)) out.push({ x, exp: exp || num(ms.time) + 3600e3 });
+        }
+        return out.sort((a, b) => a.exp - b.exp);
+    }
+    function anomRewardBanner() {
+        const id = `${NS}-anomBan`; let el = document.getElementById(id);
+        const ready = settings().anomNotify === false ? [] : anomRewardReady();
+        const bar = document.getElementById(`${NS}-topbar`), list = document.querySelector('#planetList');
+        if (!ready.length || (!bar && !list)) { el?.remove(); safe('orion : logo', paintOrion); return; }
+        if (!el) { el = document.createElement('a'); el.id = id; el.href = '/game/index.php?page=ingame&component=orion&tab=missions'; el.style.cssText = 'display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 0 5px;padding:4px 6px;border:1px solid var(--ob-accent,#3fd6a7);border-radius:6px;background:rgba(63,214,167,.12);color:var(--ob-accent,#3fd6a7);font-size:11px;line-height:1.3;text-align:center;text-decoration:none;font-weight:600'; }
+        const left = Math.max(0, Math.round((ready[0].exp - Date.now()) / 60000));
+        const txt = `🎁 ${ready.length} récompense${ready.length > 1 ? 's' : ''} d’anomalie à collecter · ${left >= 60 ? `${Math.floor(left / 60)} h ${String(left % 60).padStart(2, '0')}` : `${left} min`}`;
+        safe('orion : logo', paintOrion);
+        if (el.textContent !== txt) el.textContent = txt;
+        el.title = ready.map(r => `${r.x.name || ''} ${r.x.coords || ''}`.trim()).join(' · ');
+        if (bar) { if (bar.previousElementSibling !== el) bar.insertAdjacentElement('beforebegin', el); } /* 1.2.307 (DeftFr) : entre le bandeau des évènements et la barre */ else if (list.firstElementChild !== el) list.insertBefore(el, list.firstChild);
+    }
+    function anomEndNotifClean(ids) {
+        const key = `${STORE_KEY}:notifs`, l = pmLoad(key, {}); let changed = false;
+        for (const k of Object.keys(l)) if (/^anom(End|Exp)-/.test(k) && (settings().anomNotify === false || !ids.includes(k.slice(8)))) { delete l[k]; changed = true; }
+        if (changed) pmSave(key, l);
+    }
     function anomRememberMissions() {
         const cards = [...document.querySelectorAll('.anomalyMission')];
         if (!cards.length && !document.querySelector('#orioncomponent, .missionsOverview, .anomalyMissionsEmpty')) return;
@@ -12671,9 +13564,27 @@
             const sec = sel => { const el = m.querySelector(sel); return el ? num(el.dataset.seconds) : null; };
             const wv = /(\d+)\s*\/\s*(\d+)/.exec(m.querySelector('.nodeWave')?.textContent || '');
             const collect = m.querySelector('.collectRewards'); const pending = anomReadRewards(m.querySelectorAll('.rewardsCell .rewardLine'));
-            return { id, name: m.querySelector('.missionNameText')?.textContent.trim() || '', type: [...m.querySelectorAll('.titleTypeIcon')].map(n => n.textContent.trim()).find(t => t && !/^pv[ep]$/i.test(t)) || '', kind: m.classList.contains('pvp') ? 'pvp' : 'pve', coords: m.querySelector('.nodeCoords')?.textContent.trim() || '', wave: wv ? num(wv[1]) : 0, waves: wv ? num(wv[2]) : 0, nextAt: sec(`#npcTimer_${id}`) != null ? now + sec(`#npcTimer_${id}`) * 1000 : null, endAt: sec(`#missionTimer_${id}`) != null ? now + sec(`#missionTimer_${id}`) * 1000 : null, collect: !!collect && !collect.disabled, pendingMsu: pending.msu };
+            return { id, name: m.querySelector('.missionNameText')?.textContent.trim() || '', type: [...m.querySelectorAll('.titleTypeIcon')].map(n => n.textContent.trim()).find(t => t && !/^pv[ep]$/i.test(t)) || '', kind: m.classList.contains('pvp') ? 'pvp' : 'pve', coords: m.querySelector('.nodeCoords')?.textContent.trim() || '', wave: wv ? num(wv[1]) : 0, waves: wv ? num(wv[2]) : 0, nextAt: sec(`#npcTimer_${id}`) != null ? now + sec(`#npcTimer_${id}`) * 1000 : null, endAt: sec(`#missionTimer_${id}`) != null ? now + sec(`#missionTimer_${id}`) * 1000 : null, collect: !!collect && !collect.disabled, pendingMsu: pending.msu, done: !!m.querySelector('.missionCompleted'), expAt: (() => { const el = m.querySelector('.missionCompletedTimer'); const sc = el ? num(el.dataset.seconds) : 0; return sc > 0 ? now + sc * 1000 : 0; })() };
         });
         pmSave(MISSIONS_KEY, { time: now, list });
+        if (/tab=missions/.test(location.search) || cards.length) safe('anomalies : alertes de fin', () => anomEndNotifClean(list.map(x => String(x.id))));
+        safe('anomalies : rappels', () => anomExpNotif(list, now));
+        safe('anomalies : bandeau', anomRewardBanner);
+    }
+    /* Carte terminée : le rappel des 15 dernières minutes suit le compte à rebours exact de la carte. */
+    function anomExpNotif(list, now) {
+        if (settings().anomNotify === false) return;
+        const key = `${STORE_KEY}:notifs`, l = pmLoad(key, {}); let changed = false;
+        for (const x of list) {
+            if (!x.done || !x.id || !(num(x.expAt) > now)) continue;
+            const id = `anomExp-${x.id}`, at = num(x.expAt) - 15 * 60000, old = l[id];
+            if (at <= now) { if (old) { delete l[id]; changed = true; } continue; }
+            if (old && Math.abs(num(old.at) - at) < 5000) continue;
+            l[id] = { id, at, msg: `Anomalie ${x.name || ''} ${x.coords || ''} : récompenses à collecter, elles disparaissent dans 15 min`.replace(/\s+/g, ' '), created: now, max: 15 * 60000, auto: 1 };
+            if (l[`anomEnd-${x.id}`]) delete l[`anomEnd-${x.id}`];
+            changed = true;
+        }
+        if (changed) pmSave(key, l);
     }
     function anomRefresh() {
         safe('anomalies : scanner', anomScanner);
@@ -13467,6 +14378,7 @@
         const f = fd(); if (!f) return;
         try {
             const t = f.targetPlanet || f.realTarget || {}, time = Date.now();
+            exchOutNote();
             if (num(f.mission) === 15) pmSave(`${STORE_KEY}:expeMem`, { body: curPlanetId(), galaxy: num(t.galaxy), system: num(t.system), speed: num(f.speedPercent) || 10, hours: num(f.expeditionTime) || 1, ships: (f.shipsToSend || []).map(s => ({ id: Number(s.id), n: num(s.number) })).filter(s => s.n > 0), manual: expeSig(f) !== expeAuto, time });
             pmSave(LAST_FLEET_KEY, { time, ships: (f.shipsToSend || []).map(s => ({ id: Number(s.id), n: num(s.number) })), speed: f.speedPercent, target: JSON.parse(JSON.stringify(f.targetPlanet || f.realTarget || {})), mission: num(f.mission), expeTime: num(f.expeditionTime), hold: num(f.holdingTime), cargo: [num(f.cargoMetal), num(f.cargoCrystal), num(f.cargoDeuterium), num(f.cargoFood)] });
         } catch (e) { logError('mémoriser la flotte', e); }
@@ -14098,7 +15010,7 @@
         if (d.loadResources) selectMaxAllSafe();
         try { f.refresh?.(); f.focusSubmitFleet1?.(); } catch { /* API du jeu */ }
         fsAsked = d.redirect ? tgtKey() : '';
-        serAsked = custom && serOf(custom).order.includes(String(curPlanetId())) ? { cid: String(custom.id), key: tgtKey() } : null;
+        serAsked = custom && custom.cfg?.chain !== false && serOf(custom).order.includes(String(curPlanetId())) ? { cid: String(custom.id), key: tgtKey(), mission: num(d.mission), pos: num(d.position) } : null;
         return true;
     }
     const fsTypeGlyph = { 1: '●', 2: '◌', 3: '☾' };
@@ -14137,6 +15049,7 @@
             refreshSkipMap().then(ch => { if (ch) ghostInline(); }).catch(err => logError('ghost : systèmes ignorés', err));
         });
         ghBox.querySelector('[data-ghost-fold]').addEventListener('click', () => {
+            if (ghBox.dataset.exFold === '1') { ghBox.dataset.exFold = '0'; ghBox.classList.remove(`${NS}-ghClosed`); ghostInline(); return; } /* replié pour une expédition : simple dépliage */
             if (ghBox.dataset.hvFold) { delete ghBox.dataset.hvFold; ghBox.classList.remove(`${NS}-ghClosed`); ghostInline(); return; } // replié par la Collecte : simple dépliage, choix du joueur gardé
             const st = uiState(); st.ghostFold = !st.ghostFold; localStorage.setItem(UI_KEY, JSON.stringify(st)); ghBox.classList.toggle(`${NS}-ghClosed`, !!st.ghostFold); if (!st.ghostFold) ghostInline(); });
         // DeftFr 22 déc. : le bloc est dans l'étape d'envoi, sous le Briefing. Le clavier n'en sort pas : Entrée y enverrait la flotte.
@@ -14147,7 +15060,10 @@
         ghostInline();
         let ghSeen = '';
         /* 1.2.178 (ApO Strophe) : une vérification de cible en cours ne remet plus la clé à zéro, sinon chaque vérification relançait le calcul. */
-        setInterval(() => { const f = fd(); if (f?.currentPage !== 'fleet2') { ghSeen = ''; return; } if (f.fetchTargetPlayerDataTimeout) return; const k = `${(f.shipsToSend || []).map(x => `${x.id}x${x.number}`).join()}|${Math.floor(Date.now() / 60e3)}`; if (k !== ghSeen) safe('ghost', ghostInline); ghSeen = k; }, 400);
+        /* 1.2.346 (ApO Strophe : expéditions parties en Voyage vers une autre galaxie) : expédition préparée par L/S/F ou la série → bloc replié
+           une fois à l'arrivée sur l'étape d'envoi ; rouvert par le joueur, il le reste. */
+        const expeFold = () => { const f = fd(); const on = f?.currentPage === 'fleet2' && num(f.mission) === 15 && (expeAsked || exchState().active); if (!on) { if (ghBox.dataset.exFold === '1') ghBox.classList.remove(`${NS}-ghClosed`); delete ghBox.dataset.exFold; return; } if (!ghBox.dataset.exFold) { if (ghBox.classList.contains(`${NS}-ghClosed`)) ghBox.dataset.exFold = '0'; else { ghBox.dataset.exFold = '1'; ghBox.classList.add(`${NS}-ghClosed`); } } };
+        setInterval(() => { safe('ghost : expédition', expeFold); const f = fd(); if (f?.currentPage !== 'fleet2') { ghSeen = ''; return; } if (f.fetchTargetPlayerDataTimeout) return; const k = `${(f.shipsToSend || []).map(x => `${x.id}x${x.number}`).join()}|${Math.floor(Date.now() / 60e3)}`; if (k !== ghSeen) safe('ghost', ghostInline); ghSeen = k; }, 400);
         const backInp = row.querySelector('[data-fleet-back]');
         const goBack = () => {
             const r = speedForReturn(backInp.value);
@@ -14172,7 +15088,8 @@
                     try { const r = JSON.parse(xhr.responseText || '{}'); if (r.success === false) return; } catch { /* réponse non JSON */ }
                     rememberFleet(); safe('raid', markRaided);
                     const fsMine = fsAsked && fsAsked === tgtKey(); fsAsked = '';
-                    const serMine = serAsked && serAsked.key === tgtKey() ? serAsked : null; serAsked = null;
+                    /* 1.2.331 (DeftFr) : un Ghost choisi après la touche déplace la cible de quelques systèmes ; même mission vers la même position = toujours l'envoi du raccourci. */
+                    const serT = fd()?.targetPlanet || {}; const serMine = serAsked && (serAsked.key === tgtKey() || (serAsked.mission && num(fd()?.mission) === serAsked.mission && num(serT.position) === serAsked.pos)) ? serAsked : null; serAsked = null;
                     if (serMine) { const next = serNextUrl(serMine.cid); if (next) setTimeout(() => { location.href = next; }, 400); }
                     if (fsMine) { const next = fsNextBody(); if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&bilan=fs&cp=${next}`; }, 400); }
                     // Enchaînement d'expéditions (option expeditionRedirect d'OGLight) : après un envoi en mission 15, page Flotte
@@ -14339,20 +15256,20 @@
     const KEY_DEFS = [
         ['fleetSave', 'Flotte : fleet save', 'e'], ['galaxySpy', 'Galaxie : espionner le système (alliance Guerriers)', 'r'], ['galaxyDiscovery', 'Galaxie : mission de découverte', 'u'], ['backFirst', 'Mouvements : rappeler la première flotte', 'f'], ['backLast', 'Mouvements : rappeler la dernière flotte', 'l'],
         ['harvest', 'Collecte : rapatrier vers les banques / vider la planète (page Flotte)', 'q'], ['distrib', 'Distribution : envoyer les transporteurs de la banque stationner sur chaque planète', 'd'], ['anomGt', 'Anomalies : préparer l’envoi des GT de la vague (livraison)', 'g'],
-        ['prevPlanet', 'Planète précédente', 'i'], ['nextPlanet', 'Planète suivante', 'o'], ['menuLayout', 'Affichage du menu des planètes', 'v'], ['marks', 'Positions épinglées / marquées', 'm'],
+        ['prevPlanet', 'Planète précédente', 'i'], ['nextPlanet', 'Planète suivante', 'o'], ['prevSel', 'Astre sélectionné précédent', 'j'], ['nextSel', 'Astre sélectionné suivant', 'k'], ['menuLayout', 'Affichage du menu des planètes', 'v'], ['marks', 'Positions épinglées / marquées', 'm'],
         ['galaxyUp', 'Galaxie suivante', SHORTCUT_FR ? 'z' : 'w'], ['galaxyLeft', 'Système précédent', SHORTCUT_FR ? 'q' : 'a'], ['galaxyDown', 'Galaxie précédente', 's'], ['galaxyRight', 'Système suivant', 'd'], ['galaxyReload', 'Recharger le système', 'f'],
         ['fleetAll', 'Flotte : tout sélectionner', 'a'], ['expeSC', 'Expédition au petit transporteur', 's'], ['expeLC', 'Expédition au grand transporteur', 'l'], ['expePF', 'Expédition à l’éclaireur', 'f'], ['fleetRepeat', 'Répéter la dernière flotte', 'p'], ['fleetReverse', 'Inverser la sélection', 'r'], ['quickRaid', 'Raid rapide : prochaine cible inactive', 't'],
     ];
     function kb(id, def) { const k = settings().keys?.[id]; return k && typeof k === 'string' ? k : (def ?? KEY_DEFS.find(d => d[0] === id)?.[2] ?? ''); }
     /* 1.2.183 (DeftFr) : pages où sert chaque raccourci, raccourcis sans touche modifiable, raccourcis perso. */
-    const KEY_PAGES = { fleetSave: 'Flotte, étape 1', galaxySpy: 'Galaxie', galaxyDiscovery: 'Galaxie', backFirst: 'Mouvements', backLast: 'Mouvements', harvest: 'Vue d’ensemble, Mouvements, Flotte', distrib: 'Vue d’ensemble, Flotte', anomGt: 'Anomalies', prevPlanet: 'Toutes les pages', nextPlanet: 'Toutes les pages', menuLayout: 'Vue d’ensemble', marks: 'Vue d’ensemble, Galaxie',
+    const KEY_PAGES = { fleetSave: 'Flotte, étape 1', galaxySpy: 'Galaxie', galaxyDiscovery: 'Galaxie', backFirst: 'Mouvements', backLast: 'Mouvements', harvest: 'Vue d’ensemble, Mouvements, Flotte', distrib: 'Vue d’ensemble, Flotte', anomGt: 'Anomalies', prevPlanet: 'Toutes les pages', nextPlanet: 'Toutes les pages', prevSel: 'Toutes les pages', nextSel: 'Toutes les pages', menuLayout: 'Vue d’ensemble', marks: 'Vue d’ensemble, Galaxie',
         galaxyUp: 'Galaxie', galaxyLeft: 'Galaxie', galaxyDown: 'Galaxie', galaxyRight: 'Galaxie', galaxyReload: 'Galaxie', fleetAll: 'Flotte', expeSC: 'Flotte, étape 1', expeLC: 'Flotte, étape 1', expePF: 'Flotte, étape 1', fleetRepeat: 'Flotte', fleetReverse: 'Flotte, étape 1', quickRaid: 'Vue d’ensemble, Galaxie, Messages, Flotte', fleetFrac: 'Flotte', fleetEnter: 'Flotte' };
     /* Raccourcis livrés désactivés (DeftFr) : le joueur les active dans l'éditeur. Fonctions (et non constantes) : appelées avant cette ligne au démarrage. */
     function keyOffDefault() { return { distrib: true }; }
     function keysOffAll() { return { ...keyOffDefault(), ...(settings().keysOff || {}) }; }
     const KEY_EXTRA = [['fleetFrac', 'Flotte : une fraction des vaisseaux, puis des ressources (touches 2 à 9)'], ['fleetEnter', 'Flotte : bouton Entrée de la barre (téléphone)']];
     const KEY_ICONS = ['👻', '🌙', '🏃', '🚀', '🛡', '⏱', '★', '⛽', '☾', '✦'];
-    const KEY_FLEET = /^(fleet|expe|harvest|distrib|prevPlanet|nextPlanet|quickRaid)/; /* raccourcis actifs sur la page Flotte */
+    const KEY_FLEET = /^(fleet|expe|harvest|distrib|prevPlanet|nextPlanet|prevSel|nextSel|quickRaid)/; /* raccourcis actifs sur la page Flotte */
     function customKeys() { const l = settings().keysCustom; return Array.isArray(l) ? l.filter(c => c && c.id) : []; }
     function keysStore(patch) { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ...patch })); installShortcuts(); }
     function openKeysEditor() {
@@ -14360,6 +15277,7 @@
         const chk = id => `<input type="checkbox" data-keyon="${id}"${off[id] ? '' : ' checked'} title="Actif. Décoché : la touche ne fait plus rien et le bouton quitte la barre du téléphone">`;
         const pg = id => KEY_PAGES[id] ? `<small class="${NS}-keyPg">${esc(KEY_PAGES[id])}</small>` : '';
         const rows = KEY_DEFS.map(([id, label, def]) => `<tr class="${off[id] ? `${NS}-keyOff` : ''}"><td>${esc(label)}${pg(id)}</td><td><input type="text" maxlength="1" data-keyid="${id}" value="${esc(kb(id, def))}" placeholder="${esc(def)}" title="Touche par défaut : ${esc(def)}"></td><td>${chk(id)}</td></tr>`).join('')
+            .replace(/(data-keyid="(?:prevSel|nextSel)"[^>]*>)/g, `$1<button type="button" class="${NS}-pillBtn ${NS}-keySelBtn" data-keysel-pick title="Choisir les astres dans le menu des planètes">⛓ <span data-keysel-n>${navSel().length}</span></button>`)
             + KEY_EXTRA.map(([id, label]) => `<tr class="${off[id] ? `${NS}-keyOff` : ''}"><td>${esc(label)}${pg(id)}</td><td><small>–</small></td><td>${chk(id)}</td></tr>`).join('');
         const mine = customKeys();
         const mineHtml = `<div class="${NS}-keysMine"><div class="${NS}-keysMineHead"><b>Mes envois</b><button type="button" class="${NS}-pillBtn active" data-keyc-new>Ouvrir</button></div><p class="${NS}-keysMineNone">Fleet save, envois préparés et séries sont réunis dans « Mes envois ».</p></div>`;
@@ -14381,6 +15299,8 @@
             keysStore({ keysOff: o }); c.closest('tr')?.classList.toggle(`${NS}-keyOff`, !c.checked);
         }));
         box.querySelector('[data-keyc-new]').addEventListener('click', () => openEnvois());
+        box.querySelectorAll('[data-keysel-pick]').forEach(b => b.addEventListener('click', () => navPick()));
+        if (envoisQuiet() && hvMode === 'nav') envoisPickUi();
         box.querySelectorAll('[data-keyc]').forEach(row => {
             const id = row.dataset.keyc;
             row.querySelector('[data-keyc-on]').addEventListener('change', e => { keysStore({ keysCustom: customKeys().map(c => c.id === id ? { ...c, on: e.target.checked } : c) }); row.classList.toggle(`${NS}-keyOff`, !e.target.checked); markDupes(); });
@@ -14476,11 +15396,13 @@
        le choix des astres se fait panneau ouvert, sans la barre du bas ; Échap ou « Terminer » en sort ; il suit d'une page à l'autre. */
     let envoisCur = '';
     const envoisQuiet = () => hvPickOn() && document.body.classList.contains(`${NS}-hvQuiet`);
-    const envoisPickLabel = m => m === 'fsp' ? 'astres de ce fleet save' : m === 'dist' ? 'astres de la distribution' : m === 'ex' ? 'astres des expéditions' : m === 'bank' ? 'banques' : `astres de « ${serCustom(m)?.name || 'envoi'} »`;
-    const envoisPickCount = m => { try { return m === 'fsp' ? fspSel().length : m === 'dist' ? distTo().length : m === 'ex' ? (exchState().planets || []).length : m === 'bank' ? hvBanks().length : (serOf(serCustom(m))?.order || []).length; } catch { return 0; } };
+    const envoisPickLabel = m => m === 'nav' ? 'astres sélectionnés' : m === 'fsp' ? 'astres de ce fleet save' : m === 'dist' ? 'astres de la distribution' : m === 'ex' ? 'astres des expéditions' : m === 'bank' ? 'banques' : `astres de « ${serCustom(m)?.name || 'envoi'} »`;
+    const envoisPickCount = m => { try { return m === 'nav' ? navSel().length : m === 'fsp' ? fspSel().length : m === 'dist' ? distTo().length : m === 'ex' ? (exchState().planets || []).length : m === 'bank' ? hvBanks().length : (serOf(serCustom(m))?.order || []).length; } catch { return 0; } };
     function envoisPickMem(v) { const st = uiState(); if (v) st.envPick = v; else delete st.envPick; st.envCur = envoisCur; localStorage.setItem(UI_KEY, JSON.stringify(st)); }
     function envoisReopen() { const k = envoisCur; if (k === 'hv') openEnvoisHv(); else if (k === 'fs') openEnvoisFs(); else if (k === 'dist') openEnvoisDist(); else if (k === 'expe') openEnvoisExpe(); else if (k.startsWith('c:') && customKeys().some(c => String(c.id) === k.slice(2))) openKeyCustom(k.slice(2)); else openEnvois(); }
-    function envoisPickStop(quietly) { if (!envoisQuiet()) return false; const keep = hvMode === 'fsp'; harvestPick(false); envoisPickMem(''); if (keep) { hvMode = 'bank'; envoisPickUi(); document.querySelectorAll(`#${MODAL_ID} [data-envx-pick]`).forEach(b => { b.textContent = 'Choisir dans le menu'; }); } else if (!quietly && document.getElementById(MODAL_ID)) envoisReopen(); return true; } /* fsp : la fiche en cours de saisie n'est pas redessinée */
+    function envoisPickStop(quietly) { if (!envoisQuiet()) return false; if (hvMode === 'nav') { harvestPick(false); hvMode = 'bank'; const kb0 = document.getElementById(MODAL_ID); kb0?.querySelector(`.${NS}-envPick`)?.remove(); kb0?.querySelectorAll('[data-keysel-n]').forEach(x => { x.textContent = navSel().length; }); return true; } const keep = hvMode === 'fsp'; harvestPick(false); envoisPickMem(''); if (keep) { hvMode = 'bank'; envoisPickUi(); document.querySelectorAll(`#${MODAL_ID} [data-envx-pick]`).forEach(b => { b.textContent = 'Choisir dans le menu'; }); } else if (!quietly && document.getElementById(MODAL_ID)) envoisReopen(); return true; } /* fsp : la fiche en cours de saisie n'est pas redessinée */
+    /* 1.2.338 (DeftFr) : astres des touches « astre sélectionné », choisis dans le menu depuis la fenêtre Raccourcis. */
+    function navPick() { if (!envoisMenuOk()) return; if (envoisQuiet() && hvMode === 'nav') { envoisPickStop(); return; } hvMode = 'nav'; harvestPick.quiet = true; try { harvestPick(true); } finally { harvestPick.quiet = false; } envoisPickUi(); }
     function envoisPick(mode, force) {
         if (!envoisMenuOk()) return;
         if (!force && envoisQuiet() && hvMode === mode) { envoisPickStop(); return; }
@@ -14500,6 +15422,7 @@
     function envoisPickTick() {
         if (!envoisQuiet()) return;
         const box = document.getElementById(MODAL_ID);
+        if (hvMode === 'nav') { if (!box || !box.querySelector('[data-keysel-pick]')) { harvestPick(false); hvMode = 'bank'; return; } box.querySelectorAll('[data-keysel-n],[data-envp-n]').forEach(x => { x.textContent = navSel().length; }); return; }
         if (!box || !box.querySelector(`.${NS}-envList, [data-env]`)) { harvestPick(false); envoisPickMem(''); return; } /* panneau fermé ou remplacé : le choix s'arrête */
         const n = box.querySelector('[data-envp-n]'); if (n) n.textContent = envoisPickCount(hvMode); else envoisPickUi();
         const ft = box.querySelector('[data-fs-apply] [data-v="pick"] span'); if (ft) ft.textContent = `Choisir dans le menu ⛓ ${fspSel().length}`;
@@ -14686,7 +15609,7 @@
             <div class="${NS}-setRow"><label>Vitesse</label><span>${tilesHtml('data-kc-speed', speeds, Number(g.speed) || 10)}</span></div>
             <div class="${NS}-setRow ${NS}-fsShipsRow"><label>Vaisseaux <small><a href="#" data-kc-ships="all">tous</a> · <a href="#" data-kc-ships="none">aucun</a></small></label></div>
             <div class="${NS}-shipPickGrid ${NS}-fsShips">${FS_SHIPS.map(sid => `<button type="button" data-kc-ship="${sid}" class="${picked.has(sid) ? `${NS}-picked` : ''}" title="${esc(SHIP_NAMES[sid] || sid)}">${shipIcon(sid)}</button>`).join('')}</div>
-            <div class="${NS}-setRow"><label>Charger un maximum de ressources</label><span><input type="checkbox" data-kc-load${g.loadResources !== false ? ' checked' : ''}></span></div>${tail}
+            <div class="${NS}-setRow"><label>Charger un maximum de ressources</label><span><input type="checkbox" data-kc-load${g.loadResources !== false ? ' checked' : ''}></span></div>${exKey ? '' : `<div class="${NS}-setRow"><label>Passer à l’astre suivant après l’envoi <small>astres de la série ci-dessous</small></label><span><input type="checkbox" data-kc-chain${g.chain !== false ? ' checked' : ''}></span></div>`}${tail}
             <div class="${NS}-btns ${NS}-fsBtns"><button type="button" class="${NS}-pillBtn active" data-kc-save>Enregistrer</button><button type="button" class="${NS}-pillBtn" data-kc-cancel>Annuler</button>${cur ? `<button type="button" class="${NS}-pillBtn" data-kc-del>${exKey ? 'Retirer cette exception' : 'Supprimer'}</button>` : ''}</div></div>`;
         openModal('Mes envois', html, true);
         const box = document.getElementById(MODAL_ID); if (!box) return;
@@ -14698,6 +15621,7 @@
         const readCfg = () => {
             const rule = ruleBox.value || 'p16';
             const cfg = { rule, mission: num(card.querySelector('[data-kc-mission]').value) || 4, speed: Number(card.querySelector('[data-kc-speed]').value) || 10, ships: picked.size >= FS_SHIPS.length ? 'all' : [...picked], loadResources: card.querySelector('[data-kc-load]').checked };
+            const chainBox = card.querySelector('[data-kc-chain]'); if (chainBox) cfg.chain = chainBox.checked;
             if (cfg.ships !== 'all' && !cfg.ships.length) { shortcutToast('Choisis au moins un vaisseau'); return null; }
             if (rule === 'fixed') { card.querySelectorAll('[data-kc-c]').forEach(i => { cfg[i.dataset.kcC] = num(i.value); }); cfg.type = num(card.querySelector('[data-kc-type]').value) || 1; if (!cfg.galaxy || !cfg.system || !cfg.position) { shortcutToast('Coordonnées incomplètes'); return null; } }
             return cfg;
@@ -14970,6 +15894,7 @@
     });
     safe('phalange', () => {
         if (typeof window.initPhalanx === 'function' && !window.initPhalanx[`${NS}Wrapped`]) { const orig = window.initPhalanx; const w = function () { const r = orig.apply(this, arguments); setTimeout(installPhalanxTimer, 50); setTimeout(() => safe('phalange simulateur', installPhalanxSim), 80); return r; }; w[`${NS}Wrapped`] = true; window.initPhalanx = w; }
+        try { installCombatBtn(); } catch { /* rien */ }
         onDomChange('phalange', () => { if (document.querySelector('.ui-dialog .phalanx') && !document.querySelector(`.${NS}-phx`)) installPhalanxTimer(); if (document.querySelector('.ui-dialog .phalanx .eventFleet, #phalanxWrap .eventFleet')) installPhalanxSim(); });
     });
     safe('porte de saut', () => {
@@ -15131,10 +16056,11 @@
     }
     function installNotifications() {
         installEventBells();
+        safe('anomalies : bandeau', anomRewardBanner); setInterval(() => safe('anomalies : bandeau', anomRewardBanner), 5000);
         let timer = null;
         // La liste des événements est chargée en ajax dans #eventContent (aperçu, flotte) ou #eventboxContent : on surveille tout le corps.
         onDomChange('cloches', () => { clearTimeout(timer); timer = setTimeout(installEventBells, 200); });
-        setInterval(() => { const l = notifList(); const now = Date.now(); let changed = false; for (const n of Object.values(l)) if (n.at <= now) { delete l[n.id]; changed = true; if (now - n.at < 6 * 3600e3) safe('alerte', () => notifFire(n)); document.querySelectorAll(`.${NS}-bell[data-notif="${CSS.escape(n.id)}"]`).forEach(b => b.classList.remove(`${NS}-on`, `${NS}-altered`)); } if (changed) pmSave(NOTIF_KEY, l); }, 10000);
+        setInterval(() => { const l = notifList(); const now = Date.now(); let changed = false; for (const n of Object.values(l)) if (n.at <= now) { delete l[n.id]; changed = true; if (now - n.at < (num(n.max) || 6 * 3600e3)) safe('alerte', () => notifFire(n)); document.querySelectorAll(`.${NS}-bell[data-notif="${CSS.escape(n.id)}"]`).forEach(b => b.classList.remove(`${NS}-on`, `${NS}-altered`)); } if (changed) pmSave(NOTIF_KEY, l); }, 10000);
     }
     function installProductionBoxes() {
         const now = dispTs(Date.now());
@@ -15192,6 +16118,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.2.400', '28/12/2026', [['new', 'Optimisation : dans Recherche, la technologie de combat et la technologie de vitesse à monter en premier, puis le plan des prochains niveaux (force gagnée, coût en MSU, même force en vaisseaux), d’après ta vraie composition de flotte et de défenses.'], ['new', 'Chantier spatial : chaque vaisseau a son bouton ⚖, qui montre ce qui améliore sa vitesse, sa puissance et son fret (recherches classiques et recherches de formes de vie actives), en étapes successives, avec un plan « Tout compris » et la comparaison avec l’achat de vaisseaux.'], ['new', 'Réseau de recherche et Technologie hyperespace : bouton « Optimisation » dans leur fiche. Usine de robots, chantier spatial et nanites : ordre des niveaux selon le temps gagné par MSU dépensé. Niveau cumulé des laboratoires affiché dans la fiche de chaque technologie.'], ['new', 'Anomalies : alerte (son et notification) quand la récompense finale est disponible, bandeau tant qu’elle est à collecter, et dernier rappel 15 minutes avant sa disparition.'], ['new', 'Bandeau des évènements au-dessus du menu : Import/Export, Commissaire, Orion (bleu : anomalie en cours, vert : récompense à collecter).'], ['new', 'Vue Empire, nouvel onglet « Records » : plus grosses trouvailles d’expédition et d’anomalie avec leur date, par ressource et par vaisseau. Import possible depuis un fichier d’export, bouton « Image » pour les partager. Les records suivent la synchronisation et la sauvegarde.'], ['new', 'Gains : les lignes Expéditions et Anomalies du tableau Détail se déplient pour séparer ressources trouvées, vaisseaux gagnés et vaisseaux perdus. Un second camembert montre ces parts, et une tuile donne les MSU des anomalies.'], ['new', 'Empire › Production : items actifs avec leur durée restante, ceux du compte sur une ligne et ceux de chaque planète dans une colonne (notés à ton passage sur la Vue générale).'], ['new', 'Nouvelle fiche joueur, plus lisible : scores nommés, Flotte et Défense séparées, marqueurs en icônes. L’épingle sert à marquer un joueur ; un clic sur son pseudo au classement ou en galaxie ouvre sa fiche sur le côté. Depuis les Marques, une flèche ramène de la fiche à la liste.'], ['new', 'Avec une clé PTRE : positions connues de ton équipe et niveau d’astrophysique du joueur, donc son nombre maximum de planètes.'], ['new', 'Raccourcis : deux touches (J et K, modifiables) pour sauter d’un astre choisi au précédent ou au suivant, sans envoi.'], ['imp', 'Une position espionnée est signalée sur la fiche du joueur, et le bouton passe en rouge quand les sondes ne partent pas.'], ['fix', 'Série d’expéditions : les expéditions encore en vol sont mieux comptées, le nombre voulu n’est plus dépassé.'], ['fix', 'Expéditions : le bloc « Ghost à l’heure » est replié après L, S ou F, pour ne plus transformer l’envoi en Voyage.'], ['fix', 'Menu des planètes : le fret d’une flotte rentrée s’ajoute au stock de l’astre sans visite, y compris entre PC et téléphone.'], ['fix', 'Page Flotte : transporteurs nécessaires affichés même sans vaisseau sur l’astre.'], ['fix', 'iPhone et iPad : le volet des réglages ne bouge plus au zoom.'], ['imp', 'Affichage : classement en lignes plus basses, tableau d’espionnage plus lisible, carte Économie du bilan réorganisée, volet de droite qui ne recouvre plus le menu des planètes, barre du haut regroupée.']]],
         ['Bêta 1.2.302', '27/12/2026', [['fix', 'Todolist : les niveaux du centre de contrôle prévus sur une planète ne sont plus effacés en visitant une planète plus avancée.'], ['fix', 'Todolist : la fenêtre ne remonte plus en haut quand on retire un niveau ou qu’on modifie le convoi.'], ['fix', 'Todolist : les bâtiments du centre de contrôle ont leur icône.']]],
         ['Bêta 1.2.299', '27/12/2026', [['new', '« Mes envois » devient le menu Flotte (première icône de la barre au-dessus des planètes) : fleet save, envois préparés (anciens raccourcis perso), expéditions, collecte et distribution dans une seule liste. Chaque ligne ouvre sa fiche avec ses réglages, sa touche et le choix de ses astres ; les limiteurs, le vaisseau et la mission par défaut y sont aussi. Les Réglages perdent la catégorie Expéditions'], ['new', 'Envois préparés : série sur tous les astres en un choix, et réglage différent pour un astre précis'], ['new', 'Distribution : tu peux choisir les astres où les transporteurs vont stationner. Sans choix, toutes les planètes hors banques sont servies comme avant'], ['new', 'Thèmes de couleurs (Réglages › Interface) : Menthe, Bleu nuit, Ambre, Lavande, Graphite, Océan, Nébuleuse, Cuivre, et « Crée ton thème » avec tes 5 couleurs'], ['new', 'Constructions : une cloche sur la ligne « file » prévient à la fin de toute la file'], ['new', 'Carte des flottes du menu des planètes : une carte « Total » additionne les vaisseaux et le fret de toutes les flottes'], ['new', 'Population requise (bâtiments et technologies des formes de vie) : la pastille affiche ce qu’il manque et une attente estimée, et suit le niveau visé dans le panneau des coûts'], ['fix', 'Anomalies par type : une anomalie ouverte sur un appareil et récupérée sur un autre, ou comptée par son message, garde son type au lieu de « type non relevé »'], ['fix', 'Collecte après une Distribution : tous les transporteurs posés par la Distribution repartent'], ['fix', 'Fin de file estimée : les durées mémorisées d’un astre sont corrigées quand sa vitesse de construction change (nanites, robots)'], ['imp', 'Synchronisation PC ⇄ téléphone : notes plus courtes (souvent une note de moins). Rien n’est perdu, les réglages et les todolists restent dans les notes'], ['imp', 'Fluidité sur téléphone : affichage des nombres plus rapide, boutons placés en un seul calcul, largeur de la page posée dès le début du chargement'], ['fix', 'Affichage : la fiche joueur épinglée reste ouverte d’une page à l’autre sur téléphone et revient après un autre volet ; la barre d’icônes au-dessus des planètes revient quand le jeu redessine la liste']]],
         ['Bêta 1.2.254', '27/12/2026', [['new', 'Page Flotte : sous la barre de capacité, le fret disponible (tous les vaisseaux présents) et le fret nécessaire sont affichés en permanence, même sans vaisseau sélectionné'], ['new', 'Panneau des coûts : toucher la plage « 0 → 61 » pour taper directement le niveau visé ; la plage peut aller jusqu’à 300 niveaux au-dessus (était 60)'], ['new', 'Ping du serveur à côté de l’horloge : temps de réponse de la page chargée, en secondes, gris, ambre à partir de 1 s, rouge clair à partir de 2 s'], ['imp', 'Raccourcis perso : bouton ⛓ sur chaque raccourci (Réglages › Clavier › Touches) pour choisir directement les astres de sa série'], ['imp', 'Tableau d’espionnage : le bouton Attaquer ouvre la page Flotte avec la cible et la mission, sans présélectionner de vaisseau'], ['fix', 'Gains d’anomalies comptés en double entre PC et téléphone : une anomalie collectée sur un appareil n’est plus recomptée quand son message de livraison est lu sur l’autre. Les doublons déjà enregistrés sont retirés'], ['fix', 'Synchronisation PC ⇄ téléphone : les anciennes notes « OGNova sync 1/2 » laissées par une écriture interrompue sont effacées à l’écriture suivante'], ['fix', 'Todolist : sans assez de transporteurs, le fret chargé est ramené à ce que les vaisseaux peuvent emporter. Ajouter des vaisseaux à la main ne vide plus les ressources'], ['fix', 'Bâtiments de forme de vie N2/N3 : la population requise s’affiche dans la pastille rose en haut de l’image, en orange quand la planète n’en a pas assez'], ['imp', 'Affichage : livraisons de récompense des anomalies en doré dans les événements, barre de raccourcis à contour menthe, plus de place sous la page et sous les volets sur téléphone, technologies du simulateur d’anomalie non coupées sur téléphone, bandeau de la fiche joueur au premier plan']]],
