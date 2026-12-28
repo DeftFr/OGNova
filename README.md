@@ -20,4 +20,4 @@ Roue dentée à côté d'OGNova dans le menu de gauche : bug, problème d'affich
 
 ## Licence
 
-OGNova © DeftFr, tous droits réservés : ne pas redistribuer ni modifier sans accord. Contient des portions dérivées d'OGLight (© Oz, licence MIT, notice dans l'en-tête du script). Images du jeu © Gameforge 4D GmbH.
+OGNova © DeftFr, tous droits réservés : ne pas redistribuer ni modifier sans accord. Certaines portions sont sous licence MIT (notice dans l'en-tête du script). Images du jeu © Gameforge 4D GmbH.
