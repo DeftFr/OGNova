@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.80
+// @version      1.3.87
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -2266,7 +2266,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.80';
+    const VERSION = '1.3.87';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -4979,6 +4979,8 @@
     .${NS}-costs{display:grid;gap:3px;font:bold 11px/18px var(--ob-font);color:var(--ob-text2)}
     /* 1.2.55 : Mécas, le choix « Chantier spatial / Chantier spatial méca » du jeu passe sous la quantité au lieu de chevaucher les coûts. */
     #technologydetails .information:has(.${NS}-costs) .shipyardSelection{position:absolute!important;top:86px!important;right:5px!important;left:auto!important;width:213px!important;box-sizing:border-box;z-index:5}
+    /* 1.3.86 (DeftFr, Mécas) : « Répéter × » sous la case Nombre prenait la place du choix du chantier, qui descend d'une ligne. */
+    #technologydetails .information:has(.${NS}-costs):has(.build_amount .${NS}-rep) .shipyardSelection{top:106px!important}
     .${NS}-ci{display:grid;grid-template-columns:28px 70px 70px 70px;gap:8px;align-items:center;text-align:center}
     .${NS}-ci>div{background:var(--ob-bg1);box-shadow:inset 0 0 0 1px var(--ob-line);border-radius:var(--ob-rs);line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .${NS}-ci>i{font-style:normal;font-size:9px;color:var(--ob-muted);display:flex;justify-content:center;align-items:center;height:18px}.${NS}-ci>i img{width:28px;height:18px;border-radius:var(--ob-rx);object-fit:cover;display:block}
@@ -5243,7 +5245,16 @@
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-modalHead .${NS}-close,.${NS}-panHead .${NS}-close{font-size:22px;padding:4px 10px;top:4px}
       .${NS}-bell{width:28px;height:28px}
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
+      /* 1.3.83 : au doigt, le volet ne retient plus le défilement, la page zoomée se déplace aussi depuis les réglages. */
+      :is(#${NS}-modal,#${NS}-left).${NS}-sideMode{overscroll-behavior:auto;touch-action:auto}
       #${NS}-keys button{height:34px;min-width:42px}#${NS}-keys button i{font-size:17px}
+      /* 1.3.82 (ApO, rendu validé par DeftFr) : Entrée sur le côté des touches, sur toute leur hauteur, au lieu d'une ligne à elle. */
+      html #${NS}-keys{flex-wrap:nowrap;align-items:stretch;justify-content:center}html #${NS}-keys .${NS}-keyRows{display:flex;flex-wrap:wrap;justify-content:center;align-content:center;gap:7px;flex:0 1 auto;min-width:0}
+      html #${NS}-keys>button[data-key="enter"]{order:99;flex:0 0 58px;min-width:58px;margin:0;padding:0;height:auto;min-height:34px;border-radius:12px}html #${NS}-keys>button[data-key="enter"] i{font-size:22px}html #${NS}-keys[data-side=l]>button[data-key="enter"]{order:-1}
+      /* 1.3.84 (DeftFr « et sans le cadre derrière ? … C'est mieux ») : plus de cadre de famille, chaque touche seule avec un trait de la couleur de sa famille. */
+      html body #${NS}-keys .${NS}-keyRows{gap:4px}html body #${NS}-keys .${NS}-keyGrp{display:contents}
+      html body #${NS}-keys .${NS}-keyGrp button{flex:none;height:34px;min-width:36px;padding:0 5px;gap:3px;box-sizing:border-box;border-radius:9px;background:var(--ob-bg2);border:1px solid var(--ob-line2);border-top:2px solid var(--kf);box-shadow:0 3px 8px rgba(0,0,0,.6)}
+      html body #${NS}-keys .${NS}-keyGrp button span{min-width:0;height:auto;padding:0;background:none;color:#fff;font-size:13px;line-height:1}
       /* 1.2.182 (DeftFr) : Entrée à place fixe, en longue barre (comme la barre d’espace d’un clavier) sur sa propre rangée, tout en bas. */
       /* 1.3.43 (DeftFr « regarde comment c'était avant et applique la nouvelle forme ») : disposition d'avant (34 px, largeur naturelle, centré, Entrée longue dessous), familles et couleurs par-dessus, sans le grand fond du dock. */
       #${NS}-keys button[data-key="enter"]{order:99;flex:0 0 calc(100% - 96px);margin:0 48px;height:34px;min-height:34px;box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys{gap:7px;padding:0;background:none;border:0;box-shadow:none}html #${NS}-keys>button[data-palette]{height:34px;min-width:42px;border:1px solid var(--ob-line2);box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp{flex:0 0 auto;gap:2px;padding:2px 2px 3px;box-shadow:inset 0 -2px 0 var(--kf),0 0 0 1px var(--ob-line2),0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp button{flex:none;height:29px;min-width:42px;justify-content:center}html #${NS}-keys .${NS}-keyGrp button i{font-size:16px}html #${NS}-keys .${NS}-keyGrp button span{min-width:20px;height:20px;line-height:20px;font-size:12px;border-radius:10px}
@@ -5371,17 +5382,21 @@
     if (!document[`${NS}ThemeBound`]) {
         document[`${NS}ThemeBound`] = true;
         const shut = () => document.getElementById(`${NS}-thPop`)?.remove();
+        const thTouch = (navigator.maxTouchPoints || 0) > 0 && matchMedia('(pointer:coarse)').matches;
         document.addEventListener('click', e => {
             const pick = e.target.closest?.(`#${NS}-thPop [data-v]`);
             if (pick) { const dd = document.querySelector(`.${NS}-thDd`); shut(); if (dd) { dd.dataset.value = pick.dataset.v; dd.value = pick.dataset.v; dd.dispatchEvent(new Event('change', { bubbles: true })); } return; }
             const o = e.target.closest?.('[data-th-open]'), was = !!document.getElementById(`${NS}-thPop`); shut(); if (!o || was) return;
             const src = o.parentNode.querySelector(`.${NS}-thList`); if (!src) return;
-            const pop = document.createElement('div'); pop.id = `${NS}-thPop`; pop.innerHTML = src.innerHTML; document.body.appendChild(pop);
+            const pop = document.createElement('div'); pop.id = `${NS}-thPop`; pop.innerHTML = src.innerHTML;
+            /* 1.3.81 (ApO, téléphone) : en position fixe la liste tombait hors de l'écran zoomé ; au doigt elle s'ouvre sur place, sous le bouton. */
+            if (thTouch) { pop.style.cssText = 'position:static;max-height:none;margin-top:3px;box-shadow:none'; o.parentNode.appendChild(pop); return; }
+            document.body.appendChild(pop);
             const r0 = o.getBoundingClientRect(), h = pop.offsetHeight;
             pop.style.left = `${r0.left}px`; pop.style.minWidth = `${r0.width}px`;
             pop.style.top = `${r0.bottom + 3 + h <= window.innerHeight ? r0.bottom + 3 : Math.max(4, r0.top - h - 3)}px`;
         });
-        document.addEventListener('scroll', e => { if (!e.target.closest?.(`#${NS}-thPop`)) shut(); }, true);
+        document.addEventListener('scroll', e => { if (!thTouch && !e.target.closest?.(`#${NS}-thPop`)) shut(); }, true);
         /* Couleurs de « Crée ton thème » : aperçu pendant le choix, enregistrement à la validation ; le thème « Mon thème » devient actif. */
         const onColor = e => {
             const inp = e.target.closest?.('[data-th-c]'); if (!inp) return;
@@ -5555,6 +5570,7 @@
                 ])}
                 ${sec('clavier', '⌨', 'Clavier', [
                     sw('bigText', 'Texte plus grand', 'agrandit le tableau d’espionnage et les ressources du menu des planètes', settings().bigText === true),
+                    sw('enterLeft', 'Touche Entrée à gauche (téléphone)', 'dans la barre de raccourcis, la touche Entrée se place à gauche des touches au lieu de la droite', settings().enterLeft === true),
                     sw('keepZoom', 'Garder le zoom (téléphone)', 'le zoom choisi sur une page est repris sur la page suivante, au lieu de revenir à la page entière', settings().keepZoom === true),
                     row('Touches', 'changer les touches, désactiver des raccourcis, créer les tiens', `<button type="button" class="${NS}-pillBtn" data-cfg-act="keys">Modifier</button>`),
                 ])}
@@ -7186,7 +7202,7 @@
         return costRatio(id, L);
     }
     // Durée ISO 8601 du jeu (<time datetime="P1DT2H3M4S">).
-    const ISO_UNITS = { date: { Y: 31536000, M: 2592000, W: 604800, D: 86400 }, time: { H: 3600, M: 60, S: 1 } };
+    const ISO_UNITS = { date: { Y: 31536000, M: 2592000, W: 604800, D: 86400 }, time: { W: 604800, D: 86400, H: 3600, M: 60, S: 1 } }; /* 1.3.85 : semaines et jours acceptés aussi après le T */
     function isoSeconds(txt) {
         const [date, time = ''] = String(txt || '').trim().toUpperCase().split('T');
         if (date[0] !== 'P') return 0;
@@ -8800,11 +8816,12 @@
         const byKey = new Map(list.map(s => [s.key, s]));
         const wrap = document.createElement('div');
         wrap.id = `${NS}-keys`;
+        if (settings().enterLeft === true) wrap.dataset.side = 'l'; /* 1.3.82 : Entrée du côté choisi (téléphone) */
         /* 1.3.32 (DeftFr, « dock par familles ») : un bloc opaque, les raccourcis regroupés par famille (une couleur chacune), Entrée à part. */
         const famOf = x => x.key === 'enter' ? 'ent' : /^(fleetSave|quickRaid|c:)/.test(x.kid || '') ? 'env' : /^(harvest|distrib|expe|anomGt)/.test(x.kid || '') ? 'ser' : /^fleet/.test(x.kid || '') ? 'sel' : 'nav';
         const keyBtn = x => `<button type="button" data-key="${esc(x.key)}" data-fam="${famOf(x)}" title="${esc(x.label)}">${x.icon ? `<i${x.color ? ` style="color:${x.color}"` : ''}>${x.icon}</i>` : ''}<span>${x.key === 'enter' ? '' : esc(x.key)}</span></button>`;
         const fams = []; for (const x of list) { const f = famOf(x); if (f === 'ent') continue; let g = fams.find(y => y[0] === f); if (!g) { g = [f, []]; fams.push(g); } g[1].push(x); }
-        wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + fams.map(([f, xs]) => `<div class="${NS}-keyGrp" data-fam="${f}">${xs.map(keyBtn).join('')}</div>`).join('') + list.filter(x => famOf(x) === 'ent').map(keyBtn).join('');
+        wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + `<div class="${NS}-keyRows">` + fams.map(([f, xs]) => `<div class="${NS}-keyGrp" data-fam="${f}">${xs.map(keyBtn).join('')}</div>`).join('') + '</div>' + list.filter(x => famOf(x) === 'ent').map(keyBtn).join('');
         wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); const sc = b && byKey.get(b.dataset.key); if (sc && shortcutStepOk(sc)) sc.run(); });
         document.body.appendChild(wrap);
         // Page Flotte : les boutons d'une autre étape sont masqués (simple lecture de l'étape affichée, aucune requête).
@@ -8881,6 +8898,7 @@
     #${NS}-keys:not(:has(button:not([style*="display: none"]))){display:none}
     /* 1.3.37 (DeftFr) : marge en bas de page, le dock ne cache plus les dernières lignes (événements, retours). Le téléphone a déjà la sienne. */
     @media (hover:hover){body:has(#${NS}-keys)::after{content:"";display:block;clear:both;height:90px;pointer-events:none}}
+    #${NS}-keys .${NS}-keyRows{display:contents}
     #${NS}-keys .${NS}-keyGrp{display:flex;gap:2px;padding:2px 2px 3px;border-radius:9px;background:var(--ob-bg2);box-shadow:inset 0 -2px 0 var(--kf);--kf:#9aa8bd}
     #${NS}-keys .${NS}-keyGrp:not(:has(button:not([style*="display: none"]))){display:none}
     #${NS}-keys .${NS}-keyGrp[data-fam=ser]{--kf:#6fb0ff}#${NS}-keys .${NS}-keyGrp[data-fam=env]{--kf:#3fd6a7}#${NS}-keys .${NS}-keyGrp[data-fam=sel]{--kf:#f0b44c}
@@ -11292,7 +11310,7 @@
     .${NS}-spyTable td.${NS}-sGauge{position:relative;padding-right:8px}
     .${NS}-spyTable td.${NS}-sGauge::before{content:"";position:absolute;left:3px;right:3px;top:50%;height:16px;margin-top:-8px;border-radius:8px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line)}
     .${NS}-spyTable td.${NS}-sGauge::after{content:"";position:absolute;left:3px;top:50%;height:16px;margin-top:-8px;width:calc((100% - 6px) * var(--sp,0));border-radius:8px;background:var(--ob-accent);opacity:.3;pointer-events:none}
-    .${NS}-spyTable td.${NS}-sGauge a{position:relative;z-index:1;color:#fff;font-weight:700;font-size:11.5px;text-shadow:0 1px 2px #000,0 0 3px #000}.${NS}-spyTable td.${NS}-sGauge a *{color:#fff!important;opacity:1!important}
+    .${NS}-spyTable td.${NS}-sGauge a{display:block;text-align:right;cursor:pointer;position:relative;z-index:1;color:#fff;font-weight:700;font-size:11.5px;text-shadow:0 1px 2px #000,0 0 3px #000}.${NS}-spyTable td.${NS}-sGauge a *{color:#fff!important;opacity:1!important}
     .${NS}-spyTable td.${NS}-sActions a{min-width:20px;height:18px;line-height:18px;margin:0 2px;border-radius:7px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line);font-size:13px;text-align:center}
     .${NS}-spyTable td.${NS}-sActions{background:var(--ob-bg0)}
     `;
@@ -16613,6 +16631,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.87', '29/12/2026', [['imp', 'Téléphone : barre de raccourcis sans cadres, touches serrées avec un trait de couleur par famille, touche Entrée sur le côté (réglage pour la placer à gauche) ; elle couvre moins le jeu.'], ['fix', 'Téléphone : la liste des thèmes s’ouvre sur place dans les réglages, et la page peut de nouveau être déplacée avec le doigt posé sur le volet des réglages.'], ['fix', 'Tableau d’espionnage : un clic n’importe où sur la barre de butin ouvre le rapport.'], ['fix', 'Affichage : « Répéter × » ne chevauche plus le choix du chantier méca ; durée de plusieurs semaines affichée en entier dans la fiche d’un bâtiment.']]],
         ['Bêta 1.3.80', '29/12/2026', [['fix', 'Aperçu : les boutons « Actualiser » et « Empire » sont de nouveau toujours affichés.'], ['fix', 'Prochaine évolution : les niveaux de bâtiments sont mis à jour en passant sur les pages Ressources, Installations et Formes de vie, sans attendre une relecture de l’Empire.'], ['fix', 'Téléphone : sur une page zoomée, les fenêtres du jeu (phalange, fin d’anomalie…) s’ouvrent dans la zone visible ; avec « Garder le zoom », un zoom énorme n’est plus repris tout seul.'], ['fix', 'Menu des planètes : le nom de l’astre reste affiché quand une construction est en cours.'], ['imp', 'Fenêtre des gains : nouvelle présentation en un seul panneau continu (chiffres clés en bandeau, camemberts côte à côte, sections séparées par des traits fins).']]],
         ['Bêta 1.3.73', '29/12/2026', [['new', 'Menu des planètes : nouvelle présentation en liste continue, sur PC et téléphone. À droite de chaque astre, trois étages : todolist, allers, retours, avec de vraies flèches ; carte de la construction au survol.'], ['new', 'Marques de joueur : Allié, Cible, Menace, Farm, À surveiller, Flotteur, Mineur, Commerce. Les joueurs déjà marqués gardent la marque la plus proche.'], ['new', 'Tableau des espionnages : une cible déjà en cours d’attaque a une ligne orangée et une pastille ⚔ avec le temps avant l’impact ; butin en jauge, âge en pastille.'], ['new', 'Porte de saut : interrupteur « Limiteur » dans la boîte, vaisseaux gardés affichés à côté de chaque quantité, toujours respectés même avec le bouton « tous les vaisseaux » du jeu.'], ['imp', 'Affichage : fiche joueur, tableaux des fenêtres et réglages dans le même style en liste continue ; barre des raccourcis en dock, par familles de couleurs ; séparateur de milliers dans les cases de nombre ; réglages allégés (plusieurs interrupteurs inutiles retirés).'], ['imp', 'Galaxie : rester appuyé sur une touche de déplacement, de rechargement ou de position suivante répète l’action, deux fois par seconde au plus.'], ['imp', 'Lien vers le simulateur de combat : tes bonus de formes de vie et ta classe d’alliance sont transmis.'], ['imp', 'Menu Flotte › Expéditions : compteur « expéditions programmées / créneaux ». La ligne « Série expé » de la page Flotte et la palette de commandes (Ctrl+K) sont retirées.'], ['fix', 'Simulateur d’anomalie : le deutérium compte le temps de stationnement et la vitesse de chaque vaisseau, comme le jeu.'], ['fix', 'Todolist : la pastille passe bien au vert une fois le nécessaire envoyé ou arrivé ; la lune a sa propre pastille.'], ['fix', 'Page Flotte : les ressources présélectionnées restent chargées quand tu modifies le nombre de vaisseaux ; plus rien ne dépasse du cadre.'], ['fix', 'Menu des planètes : un retour n’est affiché que lorsque la flotte revient vraiment ; expéditions et attaques visibles pendant l’aller.'], ['fix', 'Gains : la tuile de total à côté du camembert compte les expéditions seules ; import d’un fichier d’export sans extension possible sur téléphone.']]],
         ['Bêta 1.3.0', '28/12/2026', [['new', 'Chantier spatial : bouton « Optimisation de la flotte ». Il classe les prochaines recherches (classiques et formes de vie) selon ce qu’elles apportent à toute ta flotte pour leur coût, et donne la meilleure étape de chaque vaisseau.'], ['new', 'Optimisation : colonne « Tech rentable dès », qui dit à partir de quelle flotte une recherche coûte moins cher que des vaisseaux.'], ['new', 'Anomalies : une cloche sur chaque carte de mission remplace l’alerte automatique. Rien ne sonne tant que tu ne l’as pas allumée ; allumée, elle prévient à la fin de la mission, puis 15 min avant la perte des récompenses.'], ['imp', 'Affichage : nouveau dessin des icônes, des couleurs de mission, des vignettes de technologies et de la page Flotte ; barre de touches nette sur téléphone ; barre de résumé des anomalies à sa place quand une récompense attend.'], ['imp', 'PTRE : la liaison est en pause. OGNova n’envoie plus rien à PTRE en attendant l’accord de son administrateur ; ta clé reste enregistrée.'], ['imp', 'Page Flotte : les touches 2 à 9 (fraction des vaisseaux ou des ressources) sont retirées. Offre de la boutique : la croix d’OGNova qui la masquait est retirée.'], ['fix', 'Distances : les systèmes vides ou inactifs sont comptés partout comme dans le jeu (Ghost à l’heure vers une lune, tri des cibles de la galaxie, carburant du simulateur d’anomalies).'], ['fix', 'Une flotte rentrée n’est plus comptée à la fois en vol et à quai.'], ['fix', 'Anomalies : le coût en lithium suit entre PC et téléphone, et une récompense faite seulement de vaisseaux affiche sa valeur et son gain net.'], ['fix', 'Optimisation : une recherche de forme de vie remplacée n’est plus proposée, et la réduction du centre de recherche est comptée.']]],
