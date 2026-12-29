@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.73",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -20,15 +20,15 @@
     "1.2.299",
     "1.2.302",
     "1.2.400",
-    "1.3.0"
+    "1.3.0",
+    "1.3.73"
   ],
   "notes": [
-    "Chantier spatial : « Optimisation de la flotte »",
-    "Colonne « Tech rentable dès »",
-    "Anomalies : une cloche à allumer sur chaque mission",
-    "Nouveau dessin des icônes et de la page Flotte",
-    "Page Flotte : touches 2 à 9 retirées",
-    "PTRE : liaison en pause",
-    "Distances, flotte rentrée et coûts en lithium corrigés"
+    "Menu des planètes en liste continue, sur PC et téléphone",
+    "Nouvelles marques de joueur",
+    "Espionnages : cibles déjà attaquées signalées",
+    "Porte de saut : limiteur dans la boîte",
+    "Barre des raccourcis en dock",
+    "Corrections : todolist, page Flotte, simulateur d’anomalie"
   ]
 }

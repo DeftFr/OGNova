@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.0
+// @version      1.3.73
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -2266,7 +2266,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.0';
+    const VERSION = '1.3.73';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -2299,12 +2299,19 @@
         } catch { /* rien */ }
     }
     const safe = (where, fn) => { const t = performance.now(); try { return fn(); } catch (e) { logError(where, e); } finally { perfAdd(`safe ${where}`, performance.now() - t); } };
+    const FLEET_SHIP_INP = '#fleet1 li.technology input[type="text"]';
+    /* Le jeu remet la valeur brute à la sortie de la case, ou la pose lui-même (clic sur l'image, raccourci) : on la reformate
+       ensuite, sans événement, hors de la case en cours de frappe. */
+    const fleetShipSep = () => { try { document.querySelectorAll(FLEET_SHIP_INP).forEach(inp => { if (inp === document.activeElement) return; const d = String(inp.value).replace(/[^\d]/g, ''); if (d.length < 4) return; const f = Number(d).toLocaleString('fr-FR'); if (f !== inp.value) inp.value = f; }); } catch { /* rien */ } };
+    if (/component=fleetdispatch/.test(location.search)) { let sepT = 0; const later = () => { clearTimeout(sepT); sepT = setTimeout(fleetShipSep, 60); }; ['focusout', 'click', 'keyup', 'change'].forEach(t => document.addEventListener(t, later, true)); }
     // Séparateur de milliers en direct (DeftFr) sur tous nos champs numériques : « 1 500 000 » pendant la frappe, le curseur
     // reste à la même distance de la fin. Seuls nos éléments (préfixe oglBilan) sont concernés, jamais les champs du jeu.
     document.addEventListener('input', e => {
         const inp = e.target;
-        if (!inp || inp.tagName !== 'INPUT' || inp.getAttribute('inputmode') !== 'numeric') return;
-        if (!inp.closest('[id^="oglBilan"],[class*="oglBilan-"]')) return;
+        if (!inp || inp.tagName !== 'INPUT') return;
+        /* 1.3.12 (DeftFr, Smikagol) : aussi les cases de vaisseaux de la page Flotte ; le jeu lit « 1 234 » comme 1234 (relevé sur Orion). */
+        const gameShip = !!inp.matches?.(FLEET_SHIP_INP);
+        if (!gameShip && (inp.getAttribute('inputmode') !== 'numeric' || !inp.closest('[id^="oglBilan"],[class*="oglBilan-"]'))) return;
         const raw = String(inp.value);
         const digits = raw.replace(/[^\d]/g, '');
         if (!digits) return;
@@ -2463,7 +2470,7 @@
                 // Bonus FdV par vaisseau (fractions : 0,57 = +57 %) et bonus FdV sur la classe, pour le simulateur d'anomalie.
                 out.ships = {}; for (const [id, v] of Object.entries(json?.data?.ships || {})) { const b = v?.totalBonus || {}; const o = { w: Number(b.weapon) || 0, s: Number(b.shield) || 0, a: Number(b.armor) || 0, f: Number(b.fuel) || 0, sp: Number(b.speed) || 0, c: Number(b.cargo) || 0 }; if (o.w || o.s || o.a || o.f || o.sp || o.c) out.ships[id] = o; }
                 out.shipsV = 2; /* 1.2.384 : vitesse et fret par vaisseau aussi */
-                out.clsLf = { warrior: Number(json?.data?.characterclasses?.['602']?.totalBonus?.characterClass) || 0 };
+                out.clsLf = { warrior: Number(json?.data?.characterclasses?.['602']?.totalBonus?.characterClass) || 0, miner: Number(json?.data?.characterclasses?.['601']?.totalBonus?.characterClass) || 0 };
                 if (Object.keys(out.species).length) localStorage.setItem(LF_LEVEL_KEY, JSON.stringify(out));
                 return out;
             })
@@ -2927,6 +2934,8 @@
     }
 
     // Barre des vues à consulter (comme InfoCompte) : ce qui a été lu, quand, et un lien vers chaque page.
+    /* 1.3.53 (DeftFr) : la barre des pages lues n'apparaît en tête de l'aperçu que s'il manque une lecture (jamais lue ou en erreur). */
+    function sourcesIfMissing() { try { const h = sourcesBar(); return /-src-(missing|error)\b/.test(h) ? h : ''; } catch (e) { logError('sources', e); return ''; } }
     function sourcesBar() {
         const emp = loadEmpire(), prodMap = loadProd(), flight = loadFlight(), li = lithiumProd(), scores = loadStore().scores || {}, lf = loadLfLevels();
         const bodies = Object.values(emp?.bodies || {});
@@ -3700,7 +3709,8 @@
         const selCls = rows.length === 1 ? rows[0].cls : null;
         const chip = (label, value, sub, accent, icon = '') => `<div class="${NS}-chip ${NS}-chip-${accent}">${icon}<div><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ''}</div></div>`;
         const chips = rows.length ? [
-            chip(rows.length > 1 ? 'MSU par jour' : 'Total MSU', fmt(rows.length > 1 ? totalMsu / n : totalMsu), rows.length > 1 ? `${fmt(totalMsu)} sur ${rows.length} j` : (selCls ? CLASS_LABEL[selCls] : ''), 'total', selCls ? classIcon(selCls, true) : ''),
+            /* 1.3.1 (DeftFr) : total des expéditions seules, sans les anomalies ; le total général est au centre du camembert. */
+            chip(rows.length > 1 ? 'MSU expéditions par jour' : 'MSU des expéditions', fmt(rows.length > 1 ? expeMsu / n : expeMsu), rows.length > 1 ? `${fmt(expeMsu)} sur ${rows.length} j` : (selCls ? CLASS_LABEL[selCls] : ''), 'total', selCls ? classIcon(selCls, true) : ''),
             chip('MSU par expédition', nExpe ? fmt(expeMsu / nExpe) : '–', rows.length > 1 ? `${(nExpe / n).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} expé / j` : `${nExpe} expé`, 'expe'),
             chip(rows.length > 1 ? 'MSU anomalies par jour' : 'MSU des anomalies', nAno || anoMsu ? fmt(rows.length > 1 ? anoMsu / n : anoMsu) : '–', rows.length > 1 ? `${fmt(anoMsu)} sur ${rows.length} j` : `${fmt(nAno)} anomalie(s)`, 'ano'),
             chip('MSU par lithium', li ? (anoMsu / li).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) : '–', nAno ? `${fmt(nAno)} collecte(s)${li ? `, ${fmt(li)} Li` : ''}` : '', 'ano'),
@@ -3909,7 +3919,9 @@
     const SETTINGS_KEY = accountKey('settings');
     try { const old = lsJson(SETTINGS_KEY); if (old && 'combatOgl' in old) { if (!('combatSimple' in old)) old.combatSimple = old.combatOgl; delete old.combatOgl; localStorage.setItem(SETTINGS_KEY, JSON.stringify(old)); } } catch (e) { /* stockage indisponible */ }
     const SETTINGS_DEFAULT = { ignoreLoss: null, retGood: 1.5, retFar: 3 };
-    const settings = () => { try { return { ...SETTINGS_DEFAULT, ...(lsJson(SETTINGS_KEY) || {}) }; } catch { return { ...SETTINGS_DEFAULT }; } };
+    /* 1.3.52 (DeftFr « choix d'option à supprimer ») : ces réglages n'ont plus de choix, leur valeur est fixe. */
+    const SETTINGS_FIXED = { topbar: true, hsGameLook: true, combatSimple: true, msgCards: true, debugMode: false, shortcuts: true, radar: true, anomNotify: true, retGood: 1.5, retFar: 3, palette: false }; /* 1.3.53 : + raccourcis, radar, bandeau d'anomalie, seuils du retour */
+    const settings = () => { try { return { ...SETTINGS_DEFAULT, ...(lsJson(SETTINGS_KEY) || {}), ...SETTINGS_FIXED }; } catch { return { ...SETTINGS_DEFAULT, ...SETTINGS_FIXED }; } };
     // Paliers de couleur du retour (× le retour de la meilleure étape) : vert jusqu'à retGood, grisé au-delà de retFar.
     const retThresholds = () => { const st = settings(); const good = Math.max(1, Number(st.retGood) || 1.5); return { good, far: Math.max(good, Number(st.retFar) || 3) }; };
     const trackerSettings = () => { try { return window.ogGains?.settings?.() || {}; } catch { return {}; } };
@@ -4914,10 +4926,11 @@
     .${NS}-pmAge{position:absolute;left:0;bottom:-1px;width:17px;padding:0 2px;text-align:center;font:bold 10px/17px var(--ob-font);font-style:normal;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:999px;pointer-events:none;z-index:2}
     .${NS}-pmAge.${NS}-pmAgeM{left:60%}body[data-oglbilan-menulayout="1"] .${NS}-pmAge.${NS}-pmAgeM{left:74%}body[data-oglbilan-menulayout="2"] .${NS}-pmAge.${NS}-pmAgeM{left:60%}
     .${NS}-pmFleets{position:absolute;left:calc(100% + 6px);top:-1px;display:flex;gap:5px;font-size:12px!important;z-index:2}
-    .${NS}-pmFleets.${NS}-pmFleetsB{top:14px}
+    .${NS}-pmFleets{top:13px;height:13px;align-items:center}.${NS}-pmFleets.${NS}-pmFleetsT{top:0}.${NS}-pmFleets.${NS}-pmFleetsB{top:26px}
+    .${NS}-pmFleets b{height:13px;line-height:13px!important}#planetList .${NS}-pmFleets b:not(.${NS}-pmTodo) .${NS}-mi{font-size:14px!important;line-height:13px}
     .${NS}-pmFleets b{color:#b3c6d3;white-space:nowrap;display:flex;align-items:center;font:bold 12px var(--ob-font);cursor:pointer}.${NS}-pmFleets b:hover{color:var(--bi-accent)!important}
     .${NS}-pmFleets .${NS}-mi{font-size:16px!important;text-indent:-1px}.${NS}-pmFleets b.${NS}-pmTodo .${NS}-mi{font-size:14px!important;margin-right:1px}
-    .${NS}-pmFleets.${NS}-pmFleetsB .${NS}-mi{transform:scaleX(-1)}
+    .${NS}-pmFleets.${NS}-pmFleetsB .${NS}-mi{transform:scaleX(-1)}.${NS}-pmFleets .${NS}-pmArr{flex:none;margin-right:2px}
     .${NS}-pmFleets b.${NS}-pmHostile{color:#f9392b!important}
     #planetList .smallplanet.${NS}-pmSpied .planetlink,#planetList.${NS}-pmList .smallplanet.${NS}-pmSpied .planetlink.${NS}-pmGhostOn{box-shadow:inset 0 0 6px 4px #c92020!important;border-color:#c92020!important}
     #planetList .smallplanet.${NS}-pmSpiedM .moonlink,#planetList.${NS}-pmList .smallplanet.${NS}-pmSpiedM .moonlink.${NS}-pmGhostOn{box-shadow:inset 0 0 6px 4px #c92020!important;border-color:#c92020!important}
@@ -4930,7 +4943,7 @@
     .${NS}-pmQueue{position:absolute;left:100px;top:50%;transform:translateY(-50%);display:grid;grid-template-rows:repeat(3,7px);grid-auto-flow:column;gap:2px 3px;z-index:2;pointer-events:none}
     body[data-oglbilan-menulayout="1"] .${NS}-pmQueue{left:auto;right:6px}
     .${NS}-pmQueue i{display:block;width:7px;height:7px;border-radius:2px;background:currentColor;color:rgba(255,255,255,.08)}
-    .${NS}-pmQueue i[data-on]{box-shadow:0 0 5px currentColor;border-radius:50%}
+    .${NS}-pmQueue i[data-on]{box-shadow:0 0 5px currentColor;border-radius:50%;position:relative;pointer-events:auto}.${NS}-pmQueue i[data-on]::after{content:"";position:absolute;inset:-4px}
     .${NS}-pmQueue i[data-on][data-type=building]{color:#ff8200}.${NS}-pmQueue i[data-on][data-type=research]{color:#32fb2f}.${NS}-pmQueue i[data-on][data-type=ship]{color:#ffeb00}.${NS}-pmQueue i[data-on][data-type=lfbuilding]{color:#ff79bd}.${NS}-pmQueue i[data-on][data-type=lfresearch]{color:#42afff}.${NS}-pmQueue i[data-on][data-type=ship2]{color:#f5d87a}
     /* 1.2.141 (DeftFr, Hubble) : dock avec épave, les boutons du jeu (largeur fixe) passent sur deux lignes en français, même sans script. */
     #technologydetails #wreckfield-btns{flex:0 0 auto;width:auto!important}#technologydetails #wreckfield-btns a.btn{white-space:nowrap!important;font-size:10.5px!important;width:auto!important;min-width:0!important}#technologydetails #wreckfield_information{flex:1 1 auto;width:auto!important}
@@ -4979,19 +4992,26 @@
     .${NS}-pmCards.${NS}-pmCards5{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.${NS}-pmTodoCard{cursor:pointer}.${NS}-pmTodoCard:hover{border-color:var(--bi-accent)}.${NS}-pmTodoCard b small{font-size:9px;color:var(--ob-muted);margin-left:4px}
     .${NS}-todoPlanet{margin:12px 0 4px;color:#9fb4c8;font-size:12px}.${NS}-todoPlanet small{color:var(--ob-muted);font-weight:normal;margin-left:8px}
     .${NS}-pmFleets b.${NS}-pmTodo{color:var(--bi-accent2);cursor:pointer}.${NS}-pmFleets b.${NS}-pmTodoNeed{color:#f0b44c}.${NS}-pmFleets b.${NS}-pmTodoOk{color:var(--ob-accent)}.${NS}-pmTodoSent{color:var(--ob-accent2)!important}
+    /* 1.3.6 (DeftFr, maquette 1A) : compteur de todolist en pastille ; ronde orange avec le seul nombre quand il reste à envoyer. */
+    .${NS}-pmFleets b.${NS}-pmTodo{display:inline-flex;align-items:center;justify-content:center;gap:1px;min-width:22px;height:13px;box-sizing:border-box;padding:0 6px;border-radius:7px;border:1px solid currentColor;background:color-mix(in srgb,currentColor 14%,transparent);font:600 10px/12px var(--ob-font);text-indent:0;letter-spacing:0;text-align:center;vertical-align:middle}
+    .${NS}-pmFleets b.${NS}-pmTodo .${NS}-mi{font-size:10px!important;margin:0;text-indent:0;line-height:12px}
+    .${NS}-pmFleets b.${NS}-pmTodo.${NS}-pmTodoMoon{border-radius:2px;padding:0 4px;min-width:18px}.${NS}-pmFleets b.${NS}-pmTodo+b.${NS}-pmTodo{margin-left:3px}.${NS}-pmFleetsT:has(b+b) b.${NS}-pmTodo{padding:0 3px;min-width:16px}
+    /* 1.3.8 (DeftFr) : vert dès que c'est envoyé (camion) ou couvert par le stock (coche) ; orange seulement s'il reste à envoyer. */
+    .${NS}-pmFleets b.${NS}-pmTodo.${NS}-pmTodoSent,.${NS}-pmFleets b.${NS}-pmTodo.${NS}-pmTodoOk{color:#3fd6a7!important}
     #${NS}-pmRecap{margin:3px 0 0;padding:6px 5px;background:var(--ob-bg0);border-radius:var(--ob-r);cursor:pointer;font:bold 11px/20px var(--ob-font);color:var(--ob-text2);box-shadow:inset 0 0 0 1px var(--ob-bg2);user-select:none;position:relative;z-index:11}
     #${NS}-pmRecap:hover{box-shadow:inset 0 0 0 1px var(--bi-accent)}
     #${NS}-pmRecap{display:grid;grid-template-columns:auto 1fr;gap:6px 6px;align-items:stretch}
     #${NS}-pmRecap .${NS}-rcRes{display:grid;grid-template-columns:24px max-content max-content;justify-content:start;align-items:baseline;column-gap:6px;row-gap:1px;align-self:center}#${NS}-pmRecap .${NS}-rcRes>div{display:contents}#${NS}-pmRecap .${NS}-rcRes>div>i{align-self:center}#${NS}-pmRecap .${NS}-rcRes b,#${NS}-pmRecap .${NS}-rcRes>div>small{line-height:18px;vertical-align:baseline;font-variant-numeric:tabular-nums;white-space:nowrap}#${NS}-pmRecap .${NS}-rcRes small small,#${NS}-pmRecap .${NS}-rcRes b small{vertical-align:baseline;line-height:inherit}
     #${NS}-pmRecap .${NS}-rcRes b{text-align:right!important}#${NS}-pmRecap .${NS}-rcRes>div>small{text-align:left!important;color:var(--ob-accent);font-size:10px;opacity:.85}
+    .${NS}-pmQTip{position:fixed;z-index:100002;display:flex;flex-direction:column;gap:4px;width:200px;pointer-events:none;filter:drop-shadow(0 4px 10px rgba(0,0,0,.55))}
     #${NS}-pmRecap .${NS}-rcSide{display:flex;flex-direction:column;gap:6px;min-width:0}#${NS}-pmRecap .${NS}-rcSide>.${NS}-rcNext{flex:1}
-    #${NS}-pmRecap .${NS}-rcNext,#${NS}-pmRecap .${NS}-rcTodo{display:grid;grid-template-columns:36px 1fr;gap:6px;align-items:center;padding:4px 5px;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);line-height:14px;min-height:34px;box-sizing:border-box}
-    #${NS}-pmRecap .${NS}-rcNext:hover,#${NS}-pmRecap .${NS}-rcTodo:hover{border-color:var(--ob-accent-dim)}
-    #${NS}-pmRecap .${NS}-rcNext .${NS}-eSprite.sprite{width:36px!important;height:36px!important}#${NS}-pmRecap .${NS}-rcNext .${NS}-eLfSprite.lifeformsprite{zoom:.45}#${NS}-pmRecap .${NS}-rcNext .${NS}-eIcon,#${NS}-pmRecap .${NS}-rcNext img{width:36px;height:36px;border-radius:var(--ob-rx);object-fit:cover}
-    #${NS}-pmRecap .${NS}-rcNext>div,#${NS}-pmRecap .${NS}-rcTodo>div{display:flex;flex-direction:column;justify-content:space-between;gap:2px;min-width:0;height:100%}#${NS}-pmRecap .${NS}-rcNext .${NS}-rcName{color:var(--ob-text2)!important;font-size:10.5px!important;line-height:12px;white-space:normal!important}#${NS}-pmRecap .${NS}-rcNext .${NS}-rcWhen{display:flex;flex-wrap:wrap;gap:0 6px;align-items:baseline}#${NS}-pmRecap .${NS}-rcNext .${NS}-rcWhen b{font-size:12px;white-space:nowrap}#${NS}-pmRecap .${NS}-rcNext .${NS}-rcKind{color:var(--ob-muted)!important;font-weight:600;font-size:9px!important;text-transform:uppercase;letter-spacing:.3px;margin-left:4px}
-    #${NS}-pmRecap .${NS}-rcNext b,#${NS}-pmRecap .${NS}-rcTodo b{text-align:left!important;color:var(--ob-text)!important;font-size:12px}
-    #${NS}-pmRecap .${NS}-rcNext small,#${NS}-pmRecap .${NS}-rcTodo small{color:var(--ob-muted)!important;font-size:10px!important;text-align:left!important;opacity:1!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    #${NS}-pmRecap .${NS}-rcNext small.${NS}-rcBody{color:var(--ob-accent)!important;font-size:12px!important;font-weight:700}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext,#${NS}-pmRecap .${NS}-rcTodo{display:grid;grid-template-columns:36px 1fr;gap:6px;align-items:center;padding:4px 5px;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);line-height:14px;min-height:34px;box-sizing:border-box}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext:hover,#${NS}-pmRecap .${NS}-rcTodo:hover{border-color:var(--ob-accent-dim)}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-eSprite.sprite{width:36px!important;height:36px!important}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-eLfSprite.lifeformsprite{zoom:.45}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-eIcon,:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext img{width:36px;height:36px;border-radius:var(--ob-rx);object-fit:cover}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext>div,#${NS}-pmRecap .${NS}-rcTodo>div{display:flex;flex-direction:column;justify-content:space-between;gap:2px;min-width:0;height:100%}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-rcName{color:var(--ob-text2)!important;font-size:10.5px!important;line-height:12px;white-space:normal!important}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-rcWhen{display:flex;flex-wrap:wrap;gap:0 6px;align-items:baseline}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-rcWhen b{font-size:12px;white-space:nowrap}:is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext .${NS}-rcKind{color:var(--ob-muted)!important;font-weight:600;font-size:9px!important;text-transform:uppercase;letter-spacing:.3px;margin-left:4px}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext b,#${NS}-pmRecap .${NS}-rcTodo b{text-align:left!important;color:var(--ob-text)!important;font-size:12px}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext small,#${NS}-pmRecap .${NS}-rcTodo small{color:var(--ob-muted)!important;font-size:10px!important;text-align:left!important;opacity:1!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    :is(#${NS}-pmRecap,.${NS}-pmQTip) .${NS}-rcNext small.${NS}-rcBody{color:var(--ob-accent)!important;font-size:12px!important;font-weight:700}
     #${NS}-pmRecap .${NS}-rcEmpty{grid-template-columns:1fr;color:var(--ob-dim);font-weight:normal;text-align:center}
     #${NS}-pmRecap .${NS}-rcGlyph,#${NS}-pmRecap .${NS}-rcTodo .${NS}-mi{font-size:22px;color:var(--ob-muted);display:flex;justify-content:center}
     #${NS}-pmRecap i{font-style:normal;font-size:11px;color:#fff;font-weight:bold;display:flex;justify-content:center}#${NS}-pmRecap img{width:28px;height:14px;border-radius:var(--ob-rx);object-fit:cover;display:block}
@@ -5147,6 +5167,11 @@
     .${NS}-table tfoot tr:last-child td{font-weight:bold;color:var(--ob-text);border-color:var(--ob-line2)}
     .${NS}-table td small{display:block;color:var(--ob-dim);font-size:9.5px;font-weight:normal}.${NS}-table td small.${NS}-u{display:inline}
     .${NS}-table a{color:#7fb6ea;text-decoration:none}
+    /* 1.3.73 (DeftFr) : tableaux en liste continue : un trait fin entre les lignes, plus de cartes encadrées. */
+    .${NS}-table{border-spacing:0;padding:2px 8px;border:1px solid var(--ob-line);background:linear-gradient(180deg,var(--ob-bg1),var(--ob-bg0))}
+    .${NS}-table td{background:none;border:0;border-top:1px solid var(--ob-line)}.${NS}-table td:first-child,.${NS}-table td:last-child{border-left:0;border-right:0;border-radius:0}
+    .${NS}-table tbody tr:hover td{border-color:var(--ob-line);background:color-mix(in srgb,var(--ob-accent) 7%,transparent)}
+    .${NS}-table tfoot td{background:none;border-top:1px solid var(--ob-line2)}.${NS}-table thead th{background:var(--ob-bg1)}
     .${NS}-sortable th{cursor:pointer}.${NS}-sortable th:hover{color:#cfd8e3}
     .${NS}-muted{color:var(--ob-dim)!important}
     .${NS}-pill{font-size:9.5px}
@@ -5210,7 +5235,8 @@
       .${NS}-tip{font-size:13px;max-width:min(360px,90vw)}
       #${NS}-keys button{height:34px;min-width:42px}#${NS}-keys button i{font-size:17px}
       /* 1.2.182 (DeftFr) : Entrée à place fixe, en longue barre (comme la barre d’espace d’un clavier) sur sa propre rangée, tout en bas. */
-      #${NS}-keys button[data-key="enter"]{order:99;flex:0 0 calc(100% - 96px);margin:0 48px}
+      /* 1.3.43 (DeftFr « regarde comment c'était avant et applique la nouvelle forme ») : disposition d'avant (34 px, largeur naturelle, centré, Entrée longue dessous), familles et couleurs par-dessus, sans le grand fond du dock. */
+      #${NS}-keys button[data-key="enter"]{order:99;flex:0 0 calc(100% - 96px);margin:0 48px;height:34px;min-height:34px;box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys{gap:7px;padding:0;background:none;border:0;box-shadow:none}html #${NS}-keys>button[data-palette]{height:34px;min-width:42px;border:1px solid var(--ob-line2);box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp{flex:0 0 auto;gap:2px;padding:2px 2px 3px;box-shadow:inset 0 -2px 0 var(--kf),0 0 0 1px var(--ob-line2),0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp button{flex:none;height:29px;min-width:42px;justify-content:center}html #${NS}-keys .${NS}-keyGrp button i{font-size:16px}html #${NS}-keys .${NS}-keyGrp button span{min-width:20px;height:20px;line-height:20px;font-size:12px;border-radius:10px}
       :is(#${NS}-modal,#${NS}-left) input,:is(#${NS}-modal,#${NS}-left) select,#${NS}-fleet input,.${NS}-num{font-size:16px!important}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow input[type=checkbox]{width:44px;height:24px}
       :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow input[type=checkbox]::after{width:18px;height:18px;top:3px;left:3px}
@@ -5498,7 +5524,6 @@
                     row('Mes envois', 'fleet save, expéditions, collecte, distribution, envois préparés, vaisseau et mission par défaut, limiteurs', `<button type="button" class="${NS}-pillBtn" data-cfg-act="envois">Ouvrir</button>`),
                 ])}
                 ${sec('galaxie', '🌌', 'Galaxie', [
-                    sw('radar', 'Raid Radar', 'inactifs encadrés, butin projeté, liste des cibles', settings().radar !== false),
                     row('Seuil de débris et de butin', 'champs de débris et cibles mis en valeur à partir de', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="debrisThreshold" value="${fmtFull(debrisThreshold())}">`),
                     row('Alerte ghost (MSU)', 'planètes et lunes marquées 👻 dans le menu quand ressources au sol + CDR de la flotte à quai (coût × % de débris du serveur) dépassent cette valeur (0 = désactivé)', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="ghostValue" value="${fmtFull(ghostValue())}">`),
                     row('Rappel « déjà espionné »', 'durée en minutes pendant laquelle une position espionnée reste signalée en Galaxie (pastille jaune avec les minutes écoulées, sur la planète ou la lune) ; 0 = désactivé', `<input type="text" inputmode="numeric" class="${NS}-num" data-cfg="spiedMinutes" value="${Math.round(spiedDelay() / 60e3)}">`),
@@ -5508,47 +5533,34 @@
                     row('Vaisseaux trouvés', 'comptés dans les gains à ce % de leur coût', `<input type="number" class="${NS}-num" data-cfg="shipPct" min="0" max="100" value="${expeShipRatio()}"> %`),
                     sw('ignoreLoss', 'Vaisseaux perdus', 'ne pas les déduire des gains', expeIgnoreLoss()),
                     row('Ratio MSU', 'métal : cristal : deutérium', `<span class="${NS}-inl"><input type="number" class="${NS}-num" data-cfg="msu0" min="0.1" step="0.1" value="${r[0]}"> : <input type="number" class="${NS}-num" data-cfg="msu1" min="0.1" step="0.1" value="${r[1]}"> : <input type="number" class="${NS}-num" data-cfg="msu2" min="0.1" step="0.1" value="${r[2]}"></span>`),
-                    row('Couleur du retour', 'retour sur investissement : vert jusqu’à ×, grisé au-delà de × le meilleur', `<span class="${NS}-inl"><input type="number" class="${NS}-num" data-cfg="retGood" min="1" step="0.1" value="${retThresholds().good}"> · <input type="number" class="${NS}-num" data-cfg="retFar" min="1" step="0.1" value="${retThresholds().far}"></span>`),
                     sw('roiOrion', 'Orion dans l’évolution', 'scanner d’anomalies et centre de contrôle dans « Prochaine évolution » (sans anomalie enregistrée : rendement théorique)', settings().roiOrion !== false),
-                    row('Lithium', 'coût du lithium dans le retour sur investissement (1 Li = 3 métal = 2 cristal = 1 deut)', `<small>${li?.shares ? Object.entries(li.shares).filter(([, v]) => v > 0.001).map(([k, v]) => `${{ metal: 'métal', crystal: 'cristal', deut: 'deutérium', food: 'nourriture', unknown: '?' }[k]} ${Math.round(v * 100)} %`).join(', ') : 'ouvre Scanner d’AI › Production de lithium'}</small>`),
                     row('Suivi des gains', 'début du suivi, classes, messages non reconnus', `<button type="button" class="${NS}-pillBtn" data-cfg-open="tracker">Ouvrir</button>`),
                 ])}
                 ${sec('interface', '▦', 'Interface', [
-                    sw('planetMenu', 'Menu des planètes', 'ressources, flottes et constructions dans la colonne de gauche', settings().planetMenu !== false),
                     row('Affichage du menu', 'touche v', tilesHtml('data-cfg="menuLayout"', MENU_LAYOUTS.map((l, i) => ({ v: i, label: l })), num(settings().menuLayout) || 0)),
-                    sw('topbar', 'Barre du compte', 'icônes Empire, gains, todolist, scan et réglages au-dessus des planètes', settings().topbar !== false),
                     row('Thème de couleurs', 'couleurs des fenêtres et des pastilles OGNova', themeDdHtml(settings().theme)),
                     row('Crée ton thème', 'fond, cadres, couleur principale, couleur secondaire, texte : « Mon thème » s’active', themeMakerHtml()),
-                    sw('anomNotify', 'Bandeau de récompense d’anomalie', 'bandeau tant qu’une récompense attend ; pour un son et une notification, clique la cloche sur la carte de la mission', settings().anomNotify !== false),
-                    sw('overviewBars', 'Sources et alertes', 'en tête de l’aperçu : pages lues, et alertes (file vide, hangar plein, expéditions libres, flotte au sol)', settings().overviewBars),
-                    sw('hsGameLook', 'Classement : présentation du jeu', 'lignes d’origine (avatar, titre) et variation des points sous le score ; décoché : cartes OGNova', settings().hsGameLook !== false),
                     sw('minipics', 'Replier les grandes images', 'en-têtes illustrés des pages', settings().minipics),
                     row('Depuis ta dernière visite', 'résumé des gains, attaques et files terminées après une absence de', `<span class="${NS}-inl"><input type="number" class="${NS}-num" data-cfg="briefGap" min="0.25" step="0.25" value="${num(settings().briefGap) || 2}"> h <input type="checkbox" data-cfg="briefing"${settings().briefing !== false ? ' checked' : ''}></span>`),
                 ])}
                 ${sec('clavier', '⌨', 'Clavier', [
-                    sw('shortcuts', 'Raccourcis clavier', 'i / o planètes, v menu, z q s d galaxie, a r p flotte', settings().shortcuts !== false),
                     sw('bigText', 'Texte plus grand', 'agrandit le tableau d’espionnage et les ressources du menu des planètes', settings().bigText === true),
                     sw('keepZoom', 'Garder le zoom (téléphone)', 'le zoom choisi sur une page est repris sur la page suivante, au lieu de revenir à la page entière', settings().keepZoom === true),
-                    sw('palette', 'Palette de commandes', 'Ctrl+K : page, planète, marque, action', settings().palette !== false),
                     row('Touches', 'changer les touches, désactiver des raccourcis, créer les tiens', `<button type="button" class="${NS}-pillBtn" data-cfg-act="keys">Modifier</button>`),
                 ])}
                 ${sec('messages', '✉', 'Messages', [
-                    sw('combatSimple', 'Combats : résumé simple en bas', 'texte du jeu conservé, pertes / débris / butin en ressources sous le rapport ; décoché : carte détaillée', settings().combatSimple !== false),
                     row('Butin du tableau d’espionnage', 'MSU : chaque ressource pondérée par ton taux (1M + 1M + 1M = 5,5M à 3:2:1, par exemple) ; Ressources : simple addition (1M + 1M + 1M = 3M)', tilesHtml('data-cfg="spyMsu"', [{ v: 'msu', label: 'MSU' }, { v: 'res', label: 'Ressources' }], settings().spyMsu === false ? 'res' : 'msu')),
-                    sw('msgCards', 'Cartes en tête des messages', 'espionnage, contre-espionnage, transports, retours de flotte', settings().msgCards !== false),
                     row('Convertisseur de combat', 'bouton sur les rapports de combat', tilesHtml('data-cfg="converter"', [{ v: 'ogotcha', label: 'Ogotcha' }, { v: 'ogamedb', label: 'OGameDB' }], settings().converter === 'ogamedb' ? 'ogamedb' : 'ogotcha')),
                     row('Simulateur', 'bouton sur les rapports d’espionnage', tilesHtml('data-cfg="sim"', Object.entries(SIMULATORS).map(([k, v]) => ({ v: k, label: v[0] })), settings().sim || 'battlesim')),
-                    row('Alerte flotte au sol (briefing)', 'valeur en ressources des vaisseaux à quai à partir de laquelle le briefing « Depuis ta dernière visite » signale une planète (indépendant de l’alerte ghost 👻)', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="fleetAlert" value="${fmtFull(num(settings().fleetAlert) || 50000000)}">`),
                 ])}
                 ${sec('donnees', '💾', 'Données', [
                     row('Partager le bilan', 'copie un résumé du compte à coller sur un forum ou dans Discord ; l’image évite la limite de 2 000 caractères de Discord', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="shareBb">BBCode</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareTxt">Texte</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareImg">Image</button><button type="button" class="${NS}-pillBtn" data-cfg-act="dayImg">Image du jour</button></span>`),
                     row('PC ⇄ téléphone', `les 7 derniers jours du suivi des gains sont réunis entre tes appareils par les notes du jeu (« OGNova sync », sans compte ni serveur), automatiquement après chaque modification (gains, todolists, réglages) et à l’ouverture d’une page ; ${window.ogGains?.syncText?.() || ''}`, `<span class="${NS}-inl"><label class="${NS}-inl" title="Synchronisation automatique"><input type="checkbox" data-sync-auto${window.ogGains?.settings?.().syncAuto === false ? '' : ' checked'}> auto</label><button type="button" class="${NS}-pillBtn" data-cfg-act="syncNotes">Maintenant</button></span>`),
                     row('Réglages et todolists', 'envoie les réglages (clé PTRE comprise), les todolists, leurs groupes, les limiteurs et le save flotte de CET appareil vers tes autres appareils, par les mêmes notes du jeu ; ils les reçoivent à leur prochaine synchronisation. Les modifications partent ensuite toutes seules ; ce bouton force l’envoi et fait gagner cet appareil. Avant tout remplacement, une copie des réglages et todolists de l’appareil est gardée : « Annuler la réception » la remet.', `<button type="button" class="${NS}-pillBtn" data-cfg-act="syncPush">Envoyer vers mes appareils</button>${window.ogGains?.syncBackupInfo?.() ? ` <button type="button" class="${NS}-pillBtn" data-cfg-act="syncUndo" title="Remet les réglages et todolists que cet appareil avait avant la dernière réception, puis les renvoie aux autres appareils">Annuler la réception</button>` : ''}`),
-                    row('Sauvegarde', 'bilan et suivi des gains, en JSON. « Importer » accepte aussi le fichier d’export de données d’un autre script de suivi : ses gains des jours d’avant ton installation sont repris, sans toucher aux jours déjà relevés ici.', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="export">Exporter</button><label class="${NS}-pillBtn">Importer<input type="file" accept="application/json" data-cfg-import="all" hidden></label><label class="${NS}-pillBtn">Suivi seul<input type="file" accept="application/json" data-cfg-import="stats" hidden></label></span>`),
+                    row('Sauvegarde', 'bilan et suivi des gains, en JSON. « Importer » accepte aussi le fichier d’export de données d’un autre script de suivi : ses gains des jours d’avant ton installation sont repris, sans toucher aux jours déjà relevés ici. À refaire sur chaque appareil : la synchronisation ne transporte que les 7 derniers jours.', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="export">Exporter</button><label class="${NS}-pillBtn">Importer<input type="file" data-cfg-import="all" hidden></label><label class="${NS}-pillBtn">Suivi seul<input type="file" data-cfg-import="stats" hidden></label></span>`),
                     row('Signaler', 'bug, souci d’affichage ou idée d’amélioration, envoyé sur le Discord de l’équipe (diagnostic joint, sans clé PTRE)', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="bug">🐞 Bug</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugUi">🎨 Affichage</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugIdea">💡 Idée</button></span>`),
                     row('Diagnostic', 'à coller dans ton message pour signaler un problème', `<button type="button" class="${NS}-pillBtn" data-cfg-act="diag">Copier</button>`),
-                    ...(PUBLIC_BUILD ? [] : [sw('debugMode', 'Mode développeur', 'identifiants des technologies et journal détaillé', settings().debugMode)]),
-                    ...(PTRE_OFF ? [row('PTRE', 'liaison en pause : OGNova n’envoie plus rien à PTRE pour l’instant ; ta clé reste enregistrée', '<span style="opacity:.6">en pause</span>')] : [
+                    ...(PTRE_OFF ? [] : [
                     row('Clé d’équipe PTRE', 'ptre.chez.gg › Team key (TM-XXXX-…) ; rapports d’espionnage, positions et activités envoyés à ton équipe', `<span class="${NS}-inl" style="flex-wrap:wrap;justify-content:flex-end"><input type="text" class="${NS}-num ${NS}-wide" style="flex:1 1 100%;min-width:210px;box-sizing:border-box" data-cfg="ptreKey" placeholder="colle ta clé ici" value="${esc(settings().ptreKey || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" name="${NS}-tk-${Date.now()}"><button type="button" class="${NS}-pillBtn" data-cfg-act="ptrePaste" title="Colle la clé copiée">Coller</button><button type="button" class="${NS}-pillBtn" data-cfg-act="ptreTest">Tester</button><i data-ptre-dot class="${NS}-ptreDot"></i></span>`),
                     sw('ptreGalaxy', 'Galaxie → PTRE', 'positions (changements de propriétaire) et activités des joueurs épinglés envoyées quand tu regardes la galaxie', settings().ptreGalaxy !== false)]),
                     row('À propos', 'version, auteur et licences', `<span class="${NS}-inl"><b>v${VERSION}</b> · © DeftFr <button type="button" class="${NS}-pillBtn" data-cfg-act="licence">Licences</button></span>`),
@@ -6181,10 +6193,10 @@
             data = { error: `<b>Erreur de calcul</b> : ${esc(e.message)}. Copie le diagnostic (roue dentée du menu) et envoie-le.` };
         }
         if (data.error) {
-            root.innerHTML = (settings().overviewBars ? sourcesBar() + alertsBar() : '') + `<div class="${NS}-sec"><div class="${NS}-empty">${data.error}</div></div>`;
+            root.innerHTML = sourcesIfMissing() + `<div class="${NS}-sec"><div class="${NS}-empty">${data.error}</div></div>`;
         } else {
             const state = uiState();
-            root.innerHTML = (settings().overviewBars ? sourcesBar() + alertsBar() : '') + SECTIONS.map(s => {
+            root.innerHTML = sourcesIfMissing() + SECTIONS.map(s => {
                 const open = state[s.id] ?? !!s.open;
                 return `<div class="${NS}-sec${open ? '' : ' ' + NS + '-closed'}" data-id="${s.id}">
                     <div class="${NS}-head"><i>▾</i><h3>${s.title}</h3><span class="${NS}-sum">${sectionSummary(s, data)}</span>${s.id === 'points' ? `<span class="${NS}-share"><button type="button" data-share="bbcode" title="Copier le bilan en BBCode (forum)">BBCode</button><button type="button" data-share="text" title="Copier le bilan en texte">Texte</button><button type="button" data-share="image" title="Copier le bilan en image (Discord)">Image</button></span>` : ''}</div>
@@ -6309,7 +6321,7 @@
     }
     const MISSION_NAMES = { 1: 'Attaquer', 2: 'Attaque groupée', 3: 'Transporter', 4: 'Stationner', 5: 'Stationner (allié)', 6: 'Espionner', 7: 'Coloniser', 8: 'Recycler', 9: 'Détruire', 10: 'Missiles', 14: 'Visiter anomalie', 15: 'Expédition', 16: 'Voyage (position 16)', 17: 'Stationner', 18: 'Découverte' };
     const RES_WORDS = { m: /^m[ée]tal$/i, c: /^cristal$|^crystal$/i, d: /^deut[ée]rium$/i, food: /^nourriture$|^food$/i };
-    function pmEnabled() { return settings().planetMenu !== false; }
+    function pmEnabled() { return true; } /* 1.3.51 (DeftFr) : réglage « Menu des planètes » retiré, menu toujours actif */
     // Noms des technologies tels que le serveur les écrit (lus sur les pages qui les affichent), pour reconnaître
     // les lignes des infobulles de flotte et de la file de production.
     // Noms pollués par les versions < 1.0.27 (« rajouté <nom> sur liste de construction ») : le vrai nom est récupéré à la lecture
@@ -6685,6 +6697,15 @@
         const queue = pmLoad(PM_QUEUE_KEY, { time: 0, planets: {} });
         const now = Date.now();
         const active = ev.list.filter(l => !l.arrival || l.arrival > now - 60000);
+        /* 1.3.15 (DeftFr) : la liste du jeu porte déjà le retour d'une flotte encore à l'aller ; ce retour n'est compté que
+           lorsque l'aller est arrivé. Une ligne de retour par ligne d'aller encore en vol (même mission, origine, destination). */
+        const backWait = new Set();
+        try {
+            const rk = l => `${l.mission}|${l.from?.coords}|${l.from?.moon ? 1 : 0}|${l.to?.coords}|${l.to?.moon ? 1 : 0}`;
+            const backs = active.filter(l => l.isBack && l.arrival).sort((a, b) => a.arrival - b.arrival);
+            for (const o of active.filter(l => !l.isBack && l.arrival > now).sort((a, b) => a.arrival - b.arrival)) { const b = backs.find(x => !backWait.has(x) && x.arrival > o.arrival && rk(x) === rk(o)); if (b) backWait.add(b); }
+        } catch { /* rien */ }
+        const pmArrow = back => `<svg class="${NS}-pmArr" viewBox="0 0 16 10" width="15" height="10" aria-hidden="true"><path d="${back ? 'M15 5H3M7 1L3 5l4 4' : 'M1 5h12M9 1l4 4-4 4'}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
         const totals = { ground: [0, 0, 0], fly: [0, 0, 0] };
         // Activité par flotte (DeftFr) : toute arrivée lue dans les événements (la tienne, alliée, ennemie, retour compris) crée de
         // l'activité sur le corps visé → mémorisée en attente, appliquée quand l'heure est passée (le jeu retire alors la ligne).
@@ -6771,29 +6792,51 @@
             // flottes
             // Une icône par flotte, sur le corps vers lequel elle se dirige (DeftFr) : aller → destination (1re ligne),
             // retour → corps d'origine (2e ligne, icône retournée). La ligne retour du jeu garde l'orientation de l'aller.
-            const inc = active.filter(l => !l.isBack && l.to.coords === coords && (l.to.own || !l.from.own)), out = active.filter(l => l.isBack && l.from.coords === coords);
+            const inc = active.filter(l => !l.isBack && l.to.coords === coords && (l.to.own || !l.from.own)), out = active.filter(l => l.isBack && l.from.coords === coords && !backWait.has(l));
+            /* 1.3.16 (DeftFr) : flotte partie de cet astre vers un astre qui n'est pas au joueur (expédition, attaque…) : visible pendant l'aller, étage du bas. */
+            const away = active.filter(l => !l.isBack && !l.hostile && l.from.coords === coords && l.from.own !== false && !l.to.own && l.arrival > now);
             for (const l of active) if ((l.to.coords === coords) || (l.from.coords === coords && !l.isBack && !l.to.own)) { /* comptées dans le total en vol ci-dessous */ }
-            let fl = row.querySelector(`.${NS}-pmFleets`);
+            let fl = row.querySelector(`.${NS}-pmFleets:not(.${NS}-pmFleetsB):not(.${NS}-pmFleetsT)`);
             if (!fl) { fl = document.createElement('span'); fl.className = `${NS}-pmFleets`; row.appendChild(fl); }
+            /* 1.3.9 (DeftFr) : trois étages à droite de l'astre : todolist, allers (vers cet astre), retours (vers cet astre). */
+            let flT = row.querySelector(`.${NS}-pmFleetsT`);
+            if (!flT) { flT = document.createElement('span'); flT.className = `${NS}-pmFleets ${NS}-pmFleetsT`; row.appendChild(flT); }
             const hostile = inc.filter(l => l.hostile);
-            const td = todoTotals(pid).n + (mid ? todoTotals(mid).n : 0);
             const mcol = l => `style="color:var(--${NS}-mission${l.mission})"`;
-            const todoTarget = todoTotals(pid).n ? pid : mid;
-            const tdNeed = td ? todoNeed(todoTarget) : null;
-            const fu = v => fmtUnit(v).replace(/<[^>]+>/g, '');
-            // Couleur de la todolist (DeftFr 21 déc.) : orange = il reste à envoyer ; lavande = les transports en vol couvrent le manque ;
-            // menthe = le stock sur place couvre déjà tout.
-            let tdState = '', tdFly = null;
-            if (tdNeed) {
-                tdFly = tdNeed.fly;
-                tdState = !tdNeed.needRaw.some(v => v > 0) ? 'Ok' : tdNeed.need.some(v => v > 0) ? 'Need' : 'Sent';
-            }
-            const tdTip = tdNeed ? `Todolist : ${td} élément(s)\nbesoin ${fu(tdNeed.cost[0])} / ${fu(tdNeed.cost[1])} / ${fu(tdNeed.cost[2])}${tdNeed.subtract ? `\nmanque après stock ${fu(tdNeed.needRaw[0])} / ${fu(tdNeed.needRaw[1])} / ${fu(tdNeed.needRaw[2])}` : ''}${tdFly && (tdFly[0] || tdFly[1] || tdFly[2]) ? `\nen vol vers ce corps ${fu(tdFly[0])} / ${fu(tdFly[1])} / ${fu(tdFly[2])}` : ''}\n${{ Ok: 'stock suffisant : rien à envoyer', Sent: 'déjà envoyé : les transports en vol couvrent le manque', Need: 'à envoyer' }[tdState]}\nclic : page Flotte préremplie depuis le corps courant` : '';
-            fl.innerHTML = (td ? `<b class="${NS}-pmTodo ${NS}-pmTodo${tdState}" title="${esc(tdTip)}" data-todo-go="${todoTarget}"><i class="${NS}-mi">${tdState === 'Sent' ? 'local_shipping' : tdState === 'Ok' ? 'check' : 'lists'}</i>${td}</b>` : '') + (inc.length ? `<b class="${NS}-pmIn${hostile.length ? ` ${NS}-pmHostile` : ''}" data-pm-fl="${inc.map(l => l.id).join(',')}" ${mcol(inc[0])}><i class="${NS}-mi">send</i>${inc.length}</b>` : '')
+            /* 1.3.66 (DeftFr) : une pastille par astre, côte à côte : ovale = planète, rectangulaire = lune. */
+            const todoPill = (todoTarget, moon) => {
+                if (!todoTarget) return '';
+                const td = todoTotals(todoTarget).n;
+                if (!td) return '';
+                const tdNeed = td ? todoNeed(todoTarget) : null;
+                const fu = v => fmtUnit(v).replace(/<[^>]+>/g, '');
+                // Couleur de la todolist (DeftFr 21 déc.) : orange = il reste à envoyer ; lavande = les transports en vol couvrent le manque ;
+                // menthe = le stock sur place couvre déjà tout.
+                let tdState = '', tdFly = null;
+                if (tdNeed) {
+                    tdFly = tdNeed.fly;
+                    /* 1.3.20 (DeftFr) : « envoyé » dès que le vol couvre le besoin à la marge près (stock du menu plus ancien que celui lu à l'envoi). */
+                    const flying = tdFly.some(v => v > 0);
+                    tdState = !tdNeed.needRaw.some(v => v > 0) ? 'Ok' : tdNeed.need.some((v, i) => v > (flying ? 1000 + 0.01 * num(tdNeed.cost[i]) : 0)) ? 'Need' : 'Sent';
+                    /* 1.3.21 (DeftFr) : la couleur compte toujours le stock de l'astre, même si « soustraire le stock » est décoché
+                       (sinon la pastille redevenait orange une fois les transports arrivés). */
+                    if (tdState === 'Need' && Array.isArray(tdNeed.stock)) {
+                        const lack = tdNeed.cost.map((v, i) => num(v) - Math.floor(num(tdNeed.stock[i])));
+                        if (lack.every(v => v <= 0)) tdState = 'Ok';
+                        else if (flying && lack.every((v, i) => v - num(tdFly[i]) <= 0.01 * num(tdNeed.cost[i]))) tdState = 'Sent';
+                    }
+                }
+                const tdTip = tdNeed ? `Todolist : ${td} élément(s)\nbesoin ${fu(tdNeed.cost[0])} / ${fu(tdNeed.cost[1])} / ${fu(tdNeed.cost[2])}${tdNeed.subtract ? `\nmanque après stock ${fu(tdNeed.needRaw[0])} / ${fu(tdNeed.needRaw[1])} / ${fu(tdNeed.needRaw[2])}` : ''}${tdFly && (tdFly[0] || tdFly[1] || tdFly[2]) ? `\nen vol vers ce corps ${fu(tdFly[0])} / ${fu(tdFly[1])} / ${fu(tdFly[2])}` : ''}\n${{ Ok: 'stock suffisant : rien à envoyer', Sent: 'déjà envoyé : les transports en vol couvrent le manque', Need: 'à envoyer' }[tdState]}\nclic : page Flotte préremplie depuis le corps courant` : '';
+                return `<b class="${NS}-pmTodo ${NS}-pmTodo${tdState}${moon ? ` ${NS}-pmTodoMoon` : ''}" title="${esc((moon ? 'Lune · ' : mid ? 'Planète · ' : '') + tdTip)}" data-todo-go="${todoTarget}">${tdState === 'Sent' ? `<i class="${NS}-mi">local_shipping</i>` : tdState === 'Ok' ? `<i class="${NS}-mi">check</i>` : ''}${td}</b>`;
+            };
+            flT.innerHTML = todoPill(pid, false) + todoPill(mid, true);
+            /* 1.3.57 (DeftFr) : une seule flèche d'aller par astre : départs et arrivées additionnés, couleur de la première flotte à arriver (rouge si hostile). */
+            const goAll = [...away, ...inc].sort((a, b) => num(a.arrival) - num(b.arrival));
+            fl.innerHTML = (goAll.length ? `<b class="${NS}-pmIn${hostile.length ? ` ${NS}-pmHostile` : ''}" data-pm-fl="${goAll.map(l => l.id).join(',')}" ${mcol(goAll[0])} title="${esc([away.length ? `${away.length} partie${away.length > 1 ? 's' : ''} de cet astre, encore à l’aller` : '', inc.length ? `${inc.length} en route vers cet astre` : ''].filter(Boolean).join(' · '))}">${pmArrow(false)}${goAll.length}</b>` : '')
                 + (() => { const end = mid ? num(pmLoad(PM_JUMP_KEY, {})[mid]) : 0, left = end - Date.now(); return left > 0 ? `<b class="${NS}-pmJump" data-jg-end="${end}" title="Porte de saut de la lune : temps de recharge restant">${pmJumpText(left)}</b>` : ''; })();
             let flB = row.querySelector(`.${NS}-pmFleetsB`);
             if (!flB) { flB = document.createElement('span'); flB.className = `${NS}-pmFleets ${NS}-pmFleetsB`; row.appendChild(flB); }
-            flB.innerHTML = (out.length ? `<b class="${NS}-pmOut" data-pm-fl="${out.map(l => l.id).join(',')}" ${mcol(out[0])}><i class="${NS}-mi">send</i>${out.length}</b>` : '');
+            flB.innerHTML = (out.length ? `<b class="${NS}-pmOut" data-pm-fl="${out.map(l => l.id).join(',')}" ${mcol(out[0])}>${pmArrow(true)}${out.length}</b>` : '');
             // Le liseré rouge va sur le corps visé : planète ou lune (DeftFr : « on m'espionne la lune, la planète se met en rouge »).
             // Priorité des liserés : attaque (rouge) > espionnage (jaune) > « à ghoster » (orange, trait fin).
             const atk = hostile.filter(l => Number(l.mission) !== 6), spy = hostile.filter(l => Number(l.mission) === 6);
@@ -6801,7 +6844,7 @@
             row.classList.toggle(`${NS}-pmAttackedM`, atk.some(l => l.to.moon));
             row.classList.toggle(`${NS}-pmSpied`, spy.some(l => !l.to.moon) && !atk.some(l => !l.to.moon));
             row.classList.toggle(`${NS}-pmSpiedM`, spy.some(l => l.to.moon) && !atk.some(l => l.to.moon));
-            fl.querySelector('[data-todo-go]')?.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openPlanetTodo(e.currentTarget.dataset.todoGo); });
+            flT.querySelectorAll('[data-todo-go]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); openPlanetTodo(e.currentTarget.dataset.todoGo); }));
             // file de production
             const q = [...(queue.planets[pid] || []).map(x => ({ ...x, moon: false })), ...(mid ? (queue.planets[mid] || []).map(x => ({ ...x, moon: true })) : [])].filter(x => x.end > now);
             row.querySelectorAll(`:scope > .${NS}-pmQueue`).forEach(e => e.remove());
@@ -6811,10 +6854,10 @@
             const QLABEL = { building: 'bâtiment', lfbuilding: 'bâtiment FdV', research: 'recherche', lfresearch: 'recherche FdV', ship: 'chantier', ship2: 'chantier (2e file)' };
             const QSLOTS = ['building', 'research', 'ship', 'lfbuilding', 'lfresearch', 'ship2'];
             // Seules les files actives ont un point ; ils se rangent de gauche à droite (DeftFr : pas de cases vides).
-            const bars = items => QSLOTS.map(t => { const of = items.filter(x => (QTYPE[x.kind] || 'building') === t); return of.length ? `<i data-type="${t}" data-on="1" title="${esc(of.map(x => `${QLABEL[t]} : ${x.name}${x.level ? ' ' + x.level : ''} · fin ${pmTime(x.end)} (${pmShort(x.end - now)})`).join('\n'))}"></i>` : ''; }).join('');
+            const bars = items => QSLOTS.map(t => { const of = items.filter(x => (QTYPE[x.kind] || 'building') === t); return of.length ? `<i data-type="${t}" data-on="1" aria-label="${esc(of.map(x => `${QLABEL[t]} : ${x.name}${x.level ? ' ' + x.level : ''} · fin ${pmTime(x.end)}`).join(' ; '))}"></i>` : ''; }).join('');
             // Réglage « temps restant des files » : fin la plus proche sous la grille.
             // Rien en construction → pas de cases grises (DeftFr).
-            const putQ = (link, items) => { if (!link) return; let qb = link.querySelector(`.${NS}-pmQueue`); if (!items.length) { qb?.remove(); return; } if (!qb) { qb = document.createElement('span'); qb.className = `${NS}-pmQueue`; link.appendChild(qb); } const soon = items.length ? Math.min(...items.map(x => x.end)) : 0; qb.innerHTML = bars(items); if (soon) qb.title = `Fin de la file dans ${pmShort(soon - now)}`; };
+            const putQ = (link, items) => { if (!link) return; let qb = link.querySelector(`.${NS}-pmQueue`); if (!items.length) { qb?.remove(); return; } if (!qb) { qb = document.createElement('span'); qb.className = `${NS}-pmQueue`; link.appendChild(qb); } const soon = items.length ? Math.min(...items.map(x => x.end)) : 0; qb.innerHTML = bars(items); qb.removeAttribute('title'); };
             putQ(pl, q.filter(x => !x.moon)); putQ(ml, q.filter(x => x.moon));
         });
         // en vol : chaque flotte une seule fois. Le jeu liste l'aller ET le retour d'une même flotte (deux lignes, même
@@ -6868,6 +6911,26 @@
     }
     function recapNextHtml(queue) {
         const it = recapNext(queue);
+        return rcCardHtml(it);
+    }
+    /* 1.3.18 (DeftFr) : la même carte sert au survol d'un point de file dans le menu des planètes. */
+    const PM_QTYPE = { building: 'building', lifeformBuilding: 'lfbuilding', research: 'research', lifeformResearch: 'lfresearch', ship: 'ship', ship_2nd: 'ship2', defense: 'ship' };
+    document.addEventListener('mouseover', e => {
+        const dot = e.target?.closest?.(`#planetList .${NS}-pmQueue i[data-type]`); if (!dot) return;
+        try {
+            const pid = ((dot.closest('a')?.getAttribute('href') || '').match(/[?&]cp=(\d+)/) || [])[1]; if (!pid) return;
+            const now = Date.now(), items = (pmLoad(PM_QUEUE_KEY, { planets: {} }).planets?.[pid] || []).filter(x => x.end > now && (PM_QTYPE[x.kind] || 'building') === dot.dataset.type);
+            if (!items.length) return;
+            document.querySelector(`.${NS}-pmQTip`)?.remove();
+            const tip = document.createElement('div'); tip.className = `${NS}-pmQTip`; tip.innerHTML = items.map(it => rcCardHtml({ ...it, pid })).join('');
+            tip.querySelectorAll('[title]').forEach(el => el.removeAttribute('title'));
+            document.body.appendChild(tip);
+            const r0 = dot.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+            tip.style.left = `${Math.max(4, Math.min(window.innerWidth - w - 4, r0.right + 10))}px`; tip.style.top = `${Math.max(4, Math.min(window.innerHeight - h - 4, r0.top - 8))}px`;
+        } catch (err) { logError('menu:carte file', err); }
+    }, true);
+    document.addEventListener('mouseout', e => { if (e.target?.closest?.(`#planetList .${NS}-pmQueue i[data-type]`)) document.querySelector(`.${NS}-pmQTip`)?.remove(); }, true);
+    function rcCardHtml(it) {
         if (!it) return `<div class="${NS}-rcNext ${NS}-rcEmpty" title="Aucune construction ni recherche en cours"><span>Aucune file en cours</span></div>`;
         const d = new Date(it.end), today = d.toDateString() === new Date().toDateString();
         const when = today ? pmTime(it.end) : `${d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} ${pmTime(it.end)}`;
@@ -6875,7 +6938,7 @@
         if (!it.id) it.id = techIdByName(it.name);
         // Carte sur toute la hauteur du bloc (DeftFr) : image en grand, puis de haut en bas coordonnées + lune/planète,
         // nom de l'amélioration avec son niveau, temps restant · fin.
-        return `<div class="${NS}-rcNext" data-rc-end="${it.end}" title="${esc(`${it.name}${it.level ? ` niveau ${it.level}` : ''} · ${pmBodyName(it.pid) || it.pid} · fin ${when}`)}">${it.id ? empIcon(it.id, it.name) : it.img ? `<i class="${NS}-eIcon" style="background-image:url(${esc(it.img)})" title="${esc(it.name)}"></i>` : `<i class="${NS}-rcGlyph">⚒</i>`}<div><small class="${NS}-rcBody">${esc(bc.coords || pmBodyName(it.pid) || '')}<span class="${NS}-rcKind">${bc.moon ? 'Lune' : 'Planète'}</span></small><small class="${NS}-rcName">${esc(`${it.level ? `Niveau ${it.level} ` : ''}${it.name}`)}</small><span class="${NS}-rcWhen"><b data-rc-left>${pmShort(it.end - Date.now())}</b><small>${when}</small></span></div></div>`;
+        return `<div class="${NS}-rcNext" data-rc-end="${it.end}" title="${esc(`${it.name}${it.level ? ` niveau ${it.level}` : ''} · ${pmBodyName(it.pid) || it.pid} · fin ${when}`)}">${it.id ? empIcon(it.id, it.name) : it.img ? `<i class="${NS}-eIcon" style="background-image:url(${esc(it.img)})" title="${esc(it.name)}"></i>` : `<i class="${NS}-rcGlyph">⚒</i>`}<div><small class="${NS}-rcBody">${esc(bc.coords || pmBodyName(it.pid) || '')}<span class="${NS}-rcKind" data-k="${bc.moon ? 'L' : 'P'}">${bc.moon ? 'Lune' : 'Planète'}</span></small><small class="${NS}-rcName">${esc(`${it.level ? `Niveau ${it.level} ` : ''}${it.name}`)}</small><span class="${NS}-rcWhen"><b data-rc-left>${pmShort(it.end - Date.now())}</b><small>${when}</small></span></div></div>`;
     }
     // Temps restant de la prochaine fin, rafraîchi sans redessiner le menu.
     setInterval(() => { const el = document.querySelector(`#${NS}-pmRecap [data-rc-end]`); if (!el) return; const left = el.querySelector('[data-rc-left]'); const end = num(el.dataset.rcEnd); if (left) left.textContent = end > Date.now() ? pmShort(end - Date.now()) : 'terminé'; }, 30000);
@@ -7158,7 +7221,7 @@
         step();
     }
     function techRange(d) {
-        if (d.isAmount) { const n = Math.max(1, parseInt(d.amountInput?.dataset?.pmWanted) || parseInt(d.amountInput?.value) || 1); return { from: 1, to: n, levels: [], amount: n, cost: d.cost.map(v => v * n), duration: d.duration * n, unit: d.cost, unitDuration: d.duration }; }
+        if (d.isAmount) { const n = Math.max(1, parseInt(d.amountInput?.dataset?.pmWanted) || parseInt(String(d.amountInput?.value ?? '').replace(/[^\d]/g, '')) || 1); return { from: 1, to: n, levels: [], amount: n, cost: d.cost.map(v => v * n), duration: d.duration * n, unit: d.cost, unitDuration: d.duration }; }
         // 1.0.110 (DeftFr) : décalage négatif = relecture d'un niveau déjà atteint (prix et durée de l'époque), un seul niveau à la fois.
         const past = techUi.offset < 0;
         const from = past ? Math.max(1, d.next + techUi.offset) : d.next, to = past ? from : d.next + techUi.offset;
@@ -7221,7 +7284,10 @@
         const b = pmBodies().find(x => String(x.id) === String(pid));
         const r = pmLoad(PM_RES_KEY, { bodies: {} }).bodies?.[`${b?.type === 'moon' ? 'moon' : 'planet'}${pid}`] || pmLoad(PM_RES_KEY, { bodies: {} }).bodies?.[`planet${pid}`];
         /* 1.2.171 (DeftFr) : le montant lu dans le jeu (raw) passe avant le montant du menu, qui ajoute les cargaisons arrivées et peut les compter en double après une dépense sur place. */
-        const stock = r ? (Array.isArray(r.raw) && Date.now() - num(r.time) < 90000 ? r.raw.map(num) : [num(r.m), num(r.c), num(r.d)]) : null;
+        /* 1.3.49 (DeftFr, Hubble : pastille restée orange après la livraison) : l'export du jeu (raw) a plusieurs minutes de retard ;
+           sur l'astre courant on lit la barre de ressources du jeu, ailleurs le montant du menu (export + cargaisons arrivées). */
+        let stock = r ? [num(r.m), num(r.c), num(r.d)] : null;
+        try { const live = window.resourcesBar?.resources; if (String(pid) === String(curPlanetId()) && live?.metal) stock = [num(live.metal.amount), num(live.crystal?.amount), num(live.deuterium?.amount)]; } catch { /* rien */ }
         const subtract = settings().todoSubtract !== false && !!stock;
         /* 1.2.222 (Ponycorn : il manquait 1 de chaque ressource à l'arrivée) : le stock lu peut être arrondi au-dessus du stock réel, qui a des décimales ; on arrondit le manque vers le haut et on ajoute 1 unité. */
         const needRaw = cost.map((v, i) => { const miss = Math.ceil(v - (subtract ? Math.floor(stock[i]) : 0)); return miss > 0 ? miss + 1000 : 0; }); /* 1.2.223 (DeftFr) : 1000 de marge par ressource à envoyer */
@@ -7489,14 +7555,19 @@
             renderTechPanel(root);
         }));
         if (d.amountInput && !d.amountInput.dataset.pmBound) { d.amountInput.dataset.pmBound = '1'; // Ponycorn 22 déc. : le jeu ramène le champ au maximum constructible ; on garde la quantité tapée pour l'encart et la todolist.
-            d.amountInput.addEventListener('input', () => { const v = parseInt(d.amountInput.value); if (v > 0) d.amountInput.dataset.pmWanted = String(v); else delete d.amountInput.dataset.pmWanted; setTimeout(() => renderTechPanel(root), 80); });
+            d.amountInput.addEventListener('input', () => { const v = parseInt(String(d.amountInput?.value ?? '').replace(/[^\d]/g, '')); if (v > 0) d.amountInput.dataset.pmWanted = String(v); else delete d.amountInput.dataset.pmWanted; setTimeout(() => renderTechPanel(root), 80); });
             d.amountInput.closest('.build_amount')?.addEventListener('click', e => { if (e.target === d.amountInput || e.target.closest(`.${NS}-rep`) || !e.target.closest('a, button, .maximum')) return; delete d.amountInput.dataset.pmWanted; delete d.amountInput.dataset.pmClamped; setTimeout(() => renderTechPanel(root), 120); });
             // 1.2.101 (DeftFr) : le champ lui-même garde le nombre tapé. Le jeu le ramène au maximum après chaque frappe :
             // on note ce maximum puis on réaffiche le nombre voulu. Avant de lancer la construction (bouton ou Entrée),
             // le champ reprend le maximum du jeu : on ne demande jamais au jeu plus que ce qu'il accepte.
             const inp = d.amountInput;
-            const keep = () => setTimeout(() => { const w = parseInt(inp.dataset.pmWanted), v = parseInt(inp.value); if (w > 0 && v > 0 && v < w && document.activeElement === inp) { inp.dataset.pmClamped = String(v); inp.value = String(w); } }, 0);
-            const giveBack = () => { const c = inp.dataset.pmClamped; if (c && parseInt(inp.value) > parseInt(c)) inp.value = c; };
+            const keep = () => setTimeout(() => { const w = parseInt(inp.dataset.pmWanted), v = parseInt(String(inp.value).replace(/[^\d]/g, '')); if (w > 0 && v > 0 && v < w && document.activeElement === inp) { inp.dataset.pmClamped = String(v); inp.value = String(w); } }, 0);
+            /* 1.3.46 (DeftFr) : séparateur de milliers sur « Nombre ». La valeur part telle quelle au jeu : elle n'est séparée que souris hors de la fiche et sans focus dedans, et redevient brute dès que la souris revient, qu'on touche la fiche ou qu'on y met le focus (donc avant tout clic sur Construire). */
+            const amtRaw = () => { const dg = String(inp.value).replace(/[^\d]/g, ''); if (dg !== inp.value) inp.value = dg; };
+            const amtSep = () => { try { if (inp.type !== 'text' || !inp.isConnected || root.matches(':hover') || root.contains(document.activeElement)) return; const dg = String(inp.value).replace(/[^\d]/g, ''); if (dg.length < 4) return; inp.value = Number(dg).toLocaleString('fr-FR'); } catch { /* rien */ } };
+            root.addEventListener('mouseenter', amtRaw); root.addEventListener('mousedown', amtRaw, true); root.addEventListener('touchstart', amtRaw, { capture: true, passive: true }); root.addEventListener('focusin', amtRaw, true); root.addEventListener('keydown', amtRaw, true);
+            root.addEventListener('mouseleave', () => setTimeout(amtSep, 80)); inp.addEventListener('blur', () => setTimeout(amtSep, 80));
+            const giveBack = () => { amtRaw(); const c = inp.dataset.pmClamped; if (c && parseInt(inp.value) > parseInt(c)) inp.value = c; };
             inp.addEventListener('keyup', e => { if (e.key !== 'Enter') keep(); });
             inp.addEventListener('keydown', e => { if (e.key === 'Enter') giveBack(); }, true);
             root.addEventListener('mousedown', e => { if (e.target.closest?.('.upgrade, .build-it_wrap, button.upgrade')) giveBack(); }, true); }
@@ -8184,6 +8255,8 @@
             if (txt) { const sp = document.createElement('span'); sp.className = `${NS}-evCount`; sp.textContent = txt; sp.title = 'Planètes colonisées / maximum permis par le niveau d’astrophysique'; ev.prepend(sp); }
             ev.classList.add(`${NS}-evSide`); cc.classList.add(`${NS}-ccBar`); cc.appendChild(ev);
         } else list.parentNode.insertBefore(ev, list);
+        /* 1.3.48 : nombre de colonnes partagé par les deux barres, pour aligner leurs icônes. */
+        try { ev.style.setProperty('--ob-tbN', String(items.length)); bar.style.setProperty('--ob-tbN', String(items.length)); } catch { /* rien */ }
         bar.innerHTML = items.map(([k, g, t]) => `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : `${NS}-mi`}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`).join('');
         bar.addEventListener('click', e => {
             const b = e.target.closest('[data-tb]');
@@ -8680,7 +8753,11 @@
         const byKey = new Map(list.map(s => [s.key, s]));
         const wrap = document.createElement('div');
         wrap.id = `${NS}-keys`;
-        wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + list.map(s => `<button type="button" data-key="${esc(s.key)}" data-fam="${/^(fleetSave|quickRaid|c:)/.test(s.kid || '') ? 'env' : /^(harvest|distrib|expe|anomGt)/.test(s.kid || '') ? 'ser' : /^fleet/.test(s.kid || '') ? 'sel' : 'nav'}" title="${esc(s.label)}">${s.icon ? `<i${s.color ? ` style="color:${s.color}"` : ''}>${s.icon}</i>` : ''}<span>${s.key === 'enter' ? '' : esc(s.key)}</span></button>`).join('');
+        /* 1.3.32 (DeftFr, « dock par familles ») : un bloc opaque, les raccourcis regroupés par famille (une couleur chacune), Entrée à part. */
+        const famOf = x => x.key === 'enter' ? 'ent' : /^(fleetSave|quickRaid|c:)/.test(x.kid || '') ? 'env' : /^(harvest|distrib|expe|anomGt)/.test(x.kid || '') ? 'ser' : /^fleet/.test(x.kid || '') ? 'sel' : 'nav';
+        const keyBtn = x => `<button type="button" data-key="${esc(x.key)}" data-fam="${famOf(x)}" title="${esc(x.label)}">${x.icon ? `<i${x.color ? ` style="color:${x.color}"` : ''}>${x.icon}</i>` : ''}<span>${x.key === 'enter' ? '' : esc(x.key)}</span></button>`;
+        const fams = []; for (const x of list) { const f = famOf(x); if (f === 'ent') continue; let g = fams.find(y => y[0] === f); if (!g) { g = [f, []]; fams.push(g); } g[1].push(x); }
+        wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + fams.map(([f, xs]) => `<div class="${NS}-keyGrp" data-fam="${f}">${xs.map(keyBtn).join('')}</div>`).join('') + list.filter(x => famOf(x) === 'ent').map(keyBtn).join('');
         wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); const sc = b && byKey.get(b.dataset.key); if (sc && shortcutStepOk(sc)) sc.run(); });
         document.body.appendChild(wrap);
         // Page Flotte : les boutons d'une autre étape sont masqués (simple lecture de l'étape affichée, aucune requête).
@@ -8706,6 +8783,21 @@
             try { if (s.run(k, e) !== false) shortcutToast(s.label); } catch (err) { logError('raccourci', err); }
         }, { capture: true });
         document.addEventListener('keyup', () => { shortcutLocked = false; });
+        /* 1.3.2 (DeftFr) : rester appuyé sur la touche « position suivante » (M) dans la galaxie fait défiler les positions du joueur
+           de la fiche ouverte. Seul raccourci qui se répète, deux systèmes par seconde au plus. */
+        let heldAt = 0;
+        document.addEventListener('keydown', e => {
+            if (!e.repeat || !shortcutsEnabled() || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+            if ((new URLSearchParams(location.search)).get('component') !== 'galaxy') return;
+            const a = document.activeElement;
+            if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable)) return;
+            /* 1.3.3 (DeftFr « idem pour ces touches ») : déplacements, rechargement et planète suivante aussi. Jamais la découverte (U), l'espionnage ni un envoi. */
+            const HELD = ['marks', 'galaxyUp', 'galaxyLeft', 'galaxyDown', 'galaxyRight', 'galaxyReload', 'nextPlanet'];
+            const k = String(e.key || '').toLowerCase(), s = [...shortcutList()].reverse().find(x => x.key === k);
+            if (!s || !HELD.includes(s.kid) || Date.now() - heldAt < 500) return;
+            heldAt = Date.now();
+            try { if (s.kid === 'marks') nextPlayerPosition(); else s.run(k, e); } catch (err) { logError('raccourci maintenu', err); }
+        }, { capture: true });
     }
     window.addEventListener('ogGains:landings', () => safe('menu : arrivées reçues', () => renderPlanetMenu()));
     window.addEventListener('ogGains:settingsReceived', () => { try { shortcutToast('Réglages et todolists reçus de ton autre appareil : recharge la page'); } catch { /* rien */ } });
@@ -8738,6 +8830,19 @@
     #${NS}-keys button{pointer-events:all;display:inline-flex;align-items:center;justify-content:space-evenly;gap:4px;min-width:34px;height:26px;padding:0 8px;border-radius:999px;border:1px solid var(--ob-line2);background:#0a1512;color:#eafff8;font:11px/26px var(--ob-font);text-transform:uppercase;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.6);white-space:nowrap;transition:border-color .12s,color .12s;border-width:1.5px;border-color:var(--ob-accent)}
     #${NS}-keys button i{font-style:normal;font-size:14px;line-height:1}#${NS}-keys button span:empty{display:none}
     #${NS}-keys button:hover{color:var(--ob-accent);border-color:var(--ob-accent)}
+    #${NS}-keys{pointer-events:all;gap:6px;align-items:stretch;background:var(--ob-bg0);border:1px solid var(--ob-line2);border-radius:14px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.6);box-sizing:border-box}
+    #${NS}-keys:not(:has(button:not([style*="display: none"]))){display:none}
+    /* 1.3.37 (DeftFr) : marge en bas de page, le dock ne cache plus les dernières lignes (événements, retours). Le téléphone a déjà la sienne. */
+    @media (hover:hover){body:has(#${NS}-keys)::after{content:"";display:block;clear:both;height:90px;pointer-events:none}}
+    #${NS}-keys .${NS}-keyGrp{display:flex;gap:2px;padding:2px 2px 3px;border-radius:9px;background:var(--ob-bg2);box-shadow:inset 0 -2px 0 var(--kf);--kf:#9aa8bd}
+    #${NS}-keys .${NS}-keyGrp:not(:has(button:not([style*="display: none"]))){display:none}
+    #${NS}-keys .${NS}-keyGrp[data-fam=ser]{--kf:#6fb0ff}#${NS}-keys .${NS}-keyGrp[data-fam=env]{--kf:#3fd6a7}#${NS}-keys .${NS}-keyGrp[data-fam=sel]{--kf:#f0b44c}
+    #${NS}-keys .${NS}-keyGrp button{min-width:0;height:26px;padding:0 7px 0 5px;gap:5px;border:0;border-radius:7px;background:none;box-shadow:none;color:var(--ob-text)}
+    #${NS}-keys .${NS}-keyGrp button:hover{background:color-mix(in srgb,var(--kf) 20%,transparent);color:#fff}
+    #${NS}-keys .${NS}-keyGrp button span{order:-1;min-width:19px;height:19px;box-sizing:border-box;padding:0 4px;border-radius:10px;background:var(--kf);color:#0a1020;font:800 11px/19px var(--ob-font);text-align:center}
+    #${NS}-keys>button{height:auto;min-height:26px;border-radius:9px;border:0;background:var(--ob-bg2);box-shadow:none}
+    #${NS}-keys>button[data-key="enter"]{background:linear-gradient(180deg,#3fd6a7,#2bb58c);color:#06221b;padding:0 16px;font-weight:800}#${NS}-keys>button[data-key="enter"] i{font-size:16px}
+    #${NS}-keys>button[data-key="enter"]:hover{color:#06221b;filter:brightness(1.1)}
     #${NS}-keyToast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%) translateY(6px);background:var(--ob-bg2);color:#fff;border:1px solid var(--ob-accent-dim);border-radius:var(--ob-rs);padding:5px 12px;font:11px var(--ob-font);opacity:0;transition:all .2s;pointer-events:none;z-index:10}
     #${NS}-keyToast.${NS}-on{opacity:1;transform:translateX(-50%) translateY(0)}
     `;
@@ -8902,11 +9007,11 @@
         const ic = lf.querySelector('.lifeform-item-icon');
         if (lvl && ic && !ic.querySelector(`.${NS}-lfLvl`)) { if (getComputedStyle(ic).position === 'static') ic.style.position = 'relative'; ic.insertAdjacentHTML('beforeend', `<span class="${NS}-lfLvl">${lvl}</span>`); }
         // Raccourci « Tous les bonus forme de vie » : bloc frère placé AVANT le bloc forme de vie (et non dedans : le jeu zoome
-        // `#lifeform` au survol et sa bulle d'espèce s'ouvrait avec). Cadre 40×40 comme les blocs voisins, hélice ADN
-        // « genetics » de Material Symbols (Google, licence Apache 2.0).
+        // `#lifeform` au survol et sa bulle d'espèce s'ouvrait avec). Cadre 40×40 comme les blocs voisins, icône
+        // dessinée pour OGNova (1.3.6 : cellule hexagonale à noyau).
         const wrap = document.createElement('div');
         wrap.className = `fleft ${NS}-lfBonusWrap`;
-        wrap.innerHTML = `<a href="${href}" class="${NS}-lfBonus ${NS}-hasTip" title="Tous les bonus forme de vie"><span class="${NS}-lfBonusBox"><svg viewBox="0 -960 960 960" fill="currentColor"><path d="M187-80q0-138.43 56.02-225.78T398.22-480q-99.18-86.87-155.2-174.22Q187-741.57 187-880v-10q0-22.09 15.46-37.54Q217.91-943 240-943t37.54 15.46Q293-912.09 293-890v10q0 4.78.22 8.91t.65 8.48h372.26q.43-4.35.65-8.48.22-4.13.22-8.91v-10q0-22.09 15.46-37.54Q697.91-943 720-943t37.54 15.46Q773-912.09 773-890v10q0 138.43-56.02 225.78T561.78-480q99.18 86.87 155.2 174.22Q773-218.43 773-80v10q0 22.09-15.46 37.54Q742.09-17 720-17t-37.54-15.46Q667-47.91 667-70v-10q0-4.78-.22-8.91t-.65-8.48H293.87q-.43 4.35-.65 8.48Q293-84.78 293-80v10q0 22.09-15.46 37.54Q262.09-17 240-17t-37.54-15.46Q187-47.91 187-70v-10Zm147.61-630.52h290.78q8.48-13.92 14.59-27.55 6.11-13.63 11.28-29.84H308.74q5.17 15.78 11.28 29.63 6.11 13.84 14.59 27.76ZM480-548.96q20-17 38.43-33.43 18.44-16.44 34.87-33.44H406.7q16.43 17 34.87 33.44Q460-565.96 480-548.96Zm-73.3 204.79h146.6q-16.43-17-34.87-33.44Q500-394.04 480-411.04q-20 17-38.43 33.43-18.44 16.44-34.87 33.44Zm-97.96 152.08h342.52q-5.17-15.78-11.28-29.63-6.11-13.84-14.59-27.76H334.61q-8.48 13.92-14.59 27.55-6.11 13.63-11.28 29.84Z"/></svg></span></a>`;
+        wrap.innerHTML = `<a href="${href}" class="${NS}-lfBonus ${NS}-hasTip" title="Tous les bonus forme de vie"><span class="${NS}-lfBonusBox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z" fill="currentColor" fill-opacity=".15"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span></a>`;
         // `lf` n'est pas toujours un enfant direct de `cc` (journal : « not a child of this node ») : on insère devant lui, où qu'il soit.
         lf.before(wrap);
     }
@@ -8919,7 +9024,7 @@
     .${NS}-lfLvl{position:absolute;inset:auto 0 0 auto;padding:1px 5px;border-radius:var(--ob-rx);background:var(--ob-bg0);color:var(--ob-text);font:700 10px/13px var(--ob-font)}
     .${NS}-lfBonusWrap{width:20px;height:40px;margin-right:4px}
     .${NS}-lfBonus{display:block;width:20px;height:40px;background:none!important;border:none!important}
-    .${NS}-lfBonusBox{width:20px;height:40px;display:flex;align-items:center;justify-content:center;color:#d569b8;filter:drop-shadow(0 0 2px rgba(0,0,0,.9))}
+    .${NS}-lfBonusBox{width:20px;height:40px;display:flex;align-items:center;justify-content:center;color:#b58cff;filter:drop-shadow(0 0 2px rgba(0,0,0,.9))}
     .${NS}-lfBonusBox svg{width:15px;height:15px}
     .${NS}-lfBonus:hover .${NS}-lfBonusBox{color:#fff}
     .${NS}-lfBonus:hover{color:var(--ob-accent,#3fd6a7)!important}
@@ -9340,6 +9445,8 @@
     function renderReqShips() {
         if (!fd()?.shipsOnPlanet) return;
         const ul = document.querySelector('#civilships #civil') || document.querySelector('#civil');
+        /* 1.3.5 (DeftFr « cela on peut le supprimer ») : sans vaisseau sur l'astre, la ligne « Série expé » ne sert à rien, elle est masquée. */
+        document.body.classList.toggle(`${NS}-noShips`, !ul && !!document.querySelector('#fleetdispatchcomponent #warning, #fleetdispatchcomponent .icon_warning'));
         /* 1.2.344 (Ponycorn) : aucun vaisseau sur l'astre → le jeu n'affiche pas la grille ; le fret nécessaire va dans notre panneau. */
         if (!ul) {
             /* 1.2.345 (DeftFr) : dans le cadre du jeu, sous « Il n'y a aucun vaisseau », centré ; à défaut, dans notre panneau. */
@@ -9349,7 +9456,10 @@
             let box = document.querySelector(`.${NS}-fReqLone`);
             if (box && box.parentNode !== host) { box.remove(); box = null; }
             if (!box) { box = document.createElement('div'); box.className = `${NS}-fReqLone`; if (warn) host.appendChild(box); else host.prepend(box); }
-            const html = `<div class="${NS}-fReqHead"><b>Fret nécessaire</b><small>${fmtUnit(resourcesOnPlanet())} au sol</small></div><div class="${NS}-fReqList" title="Vaisseaux de fret qu’il faudrait pour emporter les ressources au sol">${reqShipsHtml().replace(/data-harvest=/g, 'data-req=')}</div>`; /* pas de clic : rien à sélectionner ici */
+            /* 1.3.5 (DeftFr) : sans flotte, les réglages de la page Flotte (limiter ressources / vaisseaux, ignorer nourriture) restent accessibles ici. */
+            if (!limInitial) { try { applyLimiter(); } catch (e) { logError('limiteur sans flotte', e); } }
+            const other = [...document.querySelectorAll(`.${NS}-fRow[data-lim]`)].some(x => !box.contains(x) && x.offsetParent);
+            const html = `<div class="${NS}-fReqHead"><b>Fret nécessaire</b><small>${fmtUnit(resourcesOnPlanet())} au sol</small></div><div class="${NS}-fReqList" title="Vaisseaux de fret qu’il faudrait pour emporter les ressources au sol">${reqShipsHtml().replace(/data-harvest=/g, 'data-req=')}</div>${other ? '' : limiterRowHtml()}`; /* pas de clic : rien à sélectionner ici */
             if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
             return;
         }
@@ -9474,6 +9584,9 @@
     #fleetdispatchcomponent :is(#battleships,#civilships) ul{display:grid!important;grid-template-columns:repeat(var(--ob-cols),var(--ob-tile));padding:0!important;margin:0 0 0 var(--ob-shipGap)!important}
     #fleetdispatchcomponent #battleships{--ob-cols:5}
     #fleetdispatchcomponent #civilships{--ob-cols:3}
+    /* 1.3.38 (DeftFr) : écartées aux deux bords, les grilles faisaient dépasser la 3e colonne civile du cadre du jeu (mesuré sur Orion). */
+    #fleetdispatchcomponent #technologies{justify-content:flex-start!important}
+    #fleetdispatchcomponent #civilships ul{margin-left:4px!important}
     #fleetdispatchcomponent #allornone{left:0!important;width:calc(8*var(--ob-tile) + 2*var(--ob-shipGap))!important;margin:0 auto!important;padding:0!important}
     #fleetdispatchcomponent #allornone :is(.info,.clearfloat){display:none!important}
     #fleetdispatchcomponent .allornonewrap{display:flex;align-items:center;justify-content:space-between;column-gap:8px;box-sizing:border-box;width:auto!important;padding:22px 8px 10px!important;border:0!important;background:none!important}
@@ -9613,6 +9726,23 @@
     // Présélection des ressources : dès l'étape 1, une boîte avec les 4 ressources ; clic sur l'icône
     // = tout / rien, saisie libre ; OK ou Entrée fixe le chargement pour l'étape 3.
     const RES_PRE = [['metal', 'm', 'metalOnPlanet', 'cargoMetal', 'Métal'], ['crystal', 'c', 'crystalOnPlanet', 'cargoCrystal', 'Cristal'], ['deuterium', 'd', 'deuteriumOnPlanet', 'cargoDeuterium', 'Deutérium'], ['food', 'f', 'foodOnPlanet', 'cargoFood', 'Nourriture']];
+    /* 1.3.13 (DeftFr) : les quantités validées restent quand le joueur arrondit ensuite le nombre de vaisseaux à la main ;
+       le jeu remet le chargement à zéro à chaque changement de vaisseau, on le repose (étape 1, grille des vaisseaux seulement). */
+    let resPreWanted = null;
+    function resPreReapply() {
+        const f = fd(); if (!resPreWanted || !f || f.currentPage !== 'fleet1') return;
+        let cap = 0; for (const sh of (f.shipsToSend || [])) cap += num(sh.number) * shipCapacity(num(sh.id));
+        let changed = false;
+        RES_PRE.forEach(([k, , on, cargo]) => {
+            let v = Math.min(num(resPreWanted[k]), num(f[on])); if (k === 'deuterium') v = Math.min(v, Math.max(0, num(f[on]) - num(f.getConsumption?.())));
+            v = Math.max(0, Math.min(v, cap)); cap -= v;
+            if (num(f[cargo]) !== v) { f[cargo] = v; changed = true; const gi = document.querySelector(`#fleet2 #resources .res_wrap .${k}`)?.closest('.res_wrap')?.querySelector('input'); if (gi) gi.value = v; }
+        });
+        if (!changed) return;
+        try { f.refresh?.(); } catch (err) { logError('présélection:repose', err); }
+        setTimeout(() => updateCapacity(document.getElementById(`${NS}-fleet`)), 50);
+    }
+    if (/component=fleetdispatch/.test(location.search)) { let t = 0; ['keyup', 'change', 'click'].forEach(ev => document.addEventListener(ev, e => { if (!resPreWanted || !e.target?.closest?.('#fleet1 li.technology')) return; clearTimeout(t); t = setTimeout(() => { try { resPreReapply(); } catch (err) { logError('présélection:repose', err); } }, 120); }, true)); }
     function toggleResPreselect(anchor) {
         const old = document.querySelector(`.${NS}-resPre`);
         if (old) { old.remove(); return; }
@@ -9635,7 +9765,9 @@
                 if (total > cap && shipCapacity(def) > 0) { const need = Math.ceil((total - cap) / shipCapacity(def)); const have = num(f.findShip?.(def)?.number) || 0; f.selectShip(def, Math.min(have + need, shipsOnPlanet(def))); }
             } catch (err) { logError('présélection:vaisseau', err); }
             // 2. Les ressources.
-            RES_PRE.forEach(([k, , on, cargo]) => { const inp = box.querySelector(`[data-res-in="${k}"]`); let v = Math.min(parse(inp.value), num(f[on])); if (k === 'deuterium') v = Math.min(v, Math.max(0, num(f[on]) - num(f.getConsumption?.()))); f[cargo] = v; const gi = document.querySelector(`#fleet2 #resources .res_wrap .${k}`)?.closest('.res_wrap')?.querySelector('input'); if (gi) gi.value = v; });
+            const keepW = {};
+            RES_PRE.forEach(([k, , on, cargo]) => { const inp = box.querySelector(`[data-res-in="${k}"]`); let v = Math.min(parse(inp.value), num(f[on])); if (k === 'deuterium') v = Math.min(v, Math.max(0, num(f[on]) - num(f.getConsumption?.()))); keepW[k] = v; f[cargo] = v; const gi = document.querySelector(`#fleet2 #resources .res_wrap .${k}`)?.closest('.res_wrap')?.querySelector('input'); if (gi) gi.value = v; });
+            resPreWanted = Object.values(keepW).some(v => v > 0) ? keepW : null;
             box.remove(); try { f.refresh?.(); } catch (err) { logError('présélection', err); }
             setTimeout(() => updateCapacity(document.getElementById(`${NS}-fleet`)), 50);
         };
@@ -9959,7 +10091,7 @@
             // Tout à droite : âge de la dernière lecture de ce système en galaxie (DeftFr), compact.
             const seenAge = t => { if (!t) return '–'; const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} j`; };
             const seen = `<span class="${NS}-pSeen${k?.seen && Date.now() - k.seen < 3600e3 ? ` ${NS}-pSeenHot` : ''}" title="${k?.src === 'ptre' ? 'Dernière lecture par ton équipe (PTRE)' : 'Dernière lecture en galaxie'} : ${k?.seen ? ago(k.seen) : 'jamais'}">${seenAge(k?.seen)}</span>`;
-            const extra = (card ? `<span class="${NS}-pDeb${k?.deb >= debrisThreshold() ? ` ${NS}-pDebHi` : ''}" title="Champ de débris">${k?.seen ? (k.deb ? fmtUnit(k.deb) : '–') : ''}</span>` : '') + `${actCell(k, 0, pl, g, sy)}${actCell(k, 1, pl, g, sy)}` + seen;
+            const extra = `<span class="${NS}-pDeb${k?.deb >= debrisThreshold() ? ` ${NS}-pDebHi` : ''}" title="Champ de débris">${k?.seen ? (k.deb ? fmtUnit(k.deb) : '–') : ''}</span>` + `${actCell(k, 0, pl, g, sy)}${actCell(k, 1, pl, g, sy)}` + seen;
             return `<div class="${NS}-pSheetRow${here ? ` ${NS}-pHere` : ''}${link ? ` ${link}` : ''}" title="${esc(pl.name || '')}" data-pl-coords="${esc(pl.coords)}"><small>${i + 1}</small><i>${pl.coords === home ? '⌂' : ''}</i><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${sy}&position=${po}"${onGalaxy ? ` data-pl-go="${g}:${sy}"` : ''} class="${NS}-pSheetCo">${esc(pl.coords)}</a>${tagButton(pl.coords)}${btns}${extra}</div>`;
         }).join('');
         const planets = list.length ? `<div class="${NS}-pSheetList${card ? ` ${NS}-pSheetListCard` : ''}">${rows}</div>` : `<div class="${NS}-pSheetList"><small>${loading ? 'chargement…' : 'aucune planète connue'}</small></div>`;
@@ -10290,6 +10422,18 @@
     .${NS}-pLinkT:before{top:50%;bottom:-1px;border-bottom:0;border-radius:3px 0 0 0}.${NS}-pLinkM:before{top:-1px;bottom:-1px;border-top:0;border-bottom:0}.${NS}-pLinkB:before{top:-1px;bottom:50%;border-top:0;border-radius:0 0 0 3px}
     .${NS}-pSheet-card .${NS}-pSheetCols{flex-direction:column}.${NS}-pSheet-card .${NS}-pSheetLeft{width:100%}.${NS}-pSheet-card .${NS}-pSheetScores{grid-template-columns:1fr 1fr}.${NS}-pSheet-card .${NS}-pSheetList{max-height:none;width:100%;box-sizing:border-box}
     .${NS}-pSheet-card{font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{line-height:25px;gap:7px;padding:1px 8px}.${NS}-pSheet-card .${NS}-pSheetCo{font-size:13px;min-width:60px}.${NS}-pSheet-card .${NS}-pSheetRow>small{font-size:11px;width:16px}.${NS}-pSheet-card .${NS}-pSheetRow .${NS}-tag{width:12px;height:12px}.${NS}-pSheet-card .${NS}-pSheetBtns a,.${NS}-pSheet-card .${NS}-pSheetBtns em{width:24px;height:24px;line-height:24px;font-size:14px}.${NS}-pSheet-card .${NS}-pSheetScores>div{line-height:23px;grid-template-columns:20px auto 1fr}.${NS}-pSheet-card .${NS}-pSheetScores b{font-size:13px}.${NS}-pSheet-card .${NS}-pSheetActs a{height:25px;line-height:25px;font-size:13px}.${NS}-pSheet-card .${NS}-pSheetBtns{margin-left:4px}.${NS}-pSheet-card .${NS}-act{font-size:12px;line-height:20px}.${NS}-pSheet-card .${NS}-pDeb{min-width:0;line-height:20px;font-size:12px}.${NS}-pSheet-card .${NS}-pSheetRow{grid-template-columns:16px 10px 1fr 12px 46px 42px 42px 40px;gap:4px;padding:1px 6px;min-width:0}.${NS}-pSheet-card .${NS}-pSheetCo{min-width:0}
+    /* 1.3.67 : fiche au survol (galaxie) : huit colonnes, bulle plus large, l'âge de la lecture n'est plus coupé */
+    .${NS}-pttBox.${NS}-plTip{max-width:440px!important}.${NS}-pSheet-tip .${NS}-pSheetCols{gap:6px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetList{padding:3px 2px 3px 9px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow :is(.${NS}-act,.${NS}-pDeb){padding:0 2px;font-size:11px}.${NS}-pSheet-tip .${NS}-pSeen{min-width:0;font-size:10px}.${NS}-pSheet-tip .${NS}-pSheetList{flex:0 0 auto;min-width:max-content}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow{display:flex;gap:2px;padding:1px 3px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow>small{flex:0 0 13px;width:13px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow>i{flex:0 0 9px;width:9px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetCo{flex:0 0 46px;min-width:0}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow .${NS}-tag{flex:0 0 11px;margin-right:2px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetRow .${NS}-act{flex:0 0 34px;box-sizing:border-box}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pDeb{flex:0 0 36px;box-sizing:border-box;min-width:0;line-height:18px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pDeb:empty{background:none}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSeen{flex:0 0 auto;margin-left:auto;padding-left:3px;white-space:nowrap}.${NS}-pSheet-tip .${NS}-pSheetRow>:nth-child(n+5){min-width:0}
+    /* 1.3.65 : fiche de côté en liste continue */
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pFlags{flex-wrap:nowrap;gap:0;padding:2px;border:0;border-radius:10px;background:var(--ob-bg1)}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pFlagDot{flex:1;width:auto;height:26px;border-radius:8px}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pFlagDot.${NS}-on{filter:none;border-color:var(--c);background:color-mix(in srgb,var(--c) 22%,transparent)}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs{gap:0;border-top:1px solid var(--ob-line);border-bottom:1px solid var(--ob-line)}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs s{display:none}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs a{background:none;border:0;border-radius:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs a+a,.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs s+a{box-shadow:inset 1px 0 0 var(--ob-line)}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetActs a:hover{background:var(--ob-bg2)}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetLeft{gap:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetScores{gap:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetScores>div{background:none;border-radius:0;box-shadow:none;border-bottom:1px solid var(--ob-line);padding:1px 8px}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetScores>div:nth-child(2n){border-left:1px solid var(--ob-line)}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetScores span{font-size:9.5px;text-transform:uppercase;letter-spacing:.07em}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSlots{border:0;border-radius:9px;background:var(--ob-bg2);color:var(--ob-text2);margin:8px 0 2px;justify-self:end}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSlots b{color:var(--ob-text)}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetList{gap:0;background:none;border:0;border-radius:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetRow{background:none;border:0;border-top:1px solid var(--ob-line);border-radius:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetRow:first-of-type{border-top:0}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pSheetRow:hover{background:var(--ob-bg1)}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) :is(.${NS}-pLinkT,.${NS}-pLinkM,.${NS}-pLinkB):before{left:-6px;top:0;bottom:0;width:2px;border:0;border-radius:0;background:var(--ob-accent)}.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) :is(.${NS}-pLinkM,.${NS}-pLinkB){border-top-color:transparent}
+    .${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-act,.${NS}-pSheet:is(.${NS}-pSheet-card,.${NS}-pSheet-tip) .${NS}-pDeb{border-radius:9px}
+    /* 1.3.73 : même forme pour la fiche au survol (scores sur une colonne) */
+    .${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetScores>div:nth-child(2n){border-left:0}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pFlags{margin-top:6px}.${NS}-pSheet.${NS}-pSheet-tip .${NS}-pSheetCols{gap:8px}
     .${NS}-plTipHead{display:flex;align-items:center;gap:4px;padding-bottom:6px;border-bottom:1px solid var(--ob-line)}.${NS}-plTipSt{margin-left:auto;font-size:10px}
     .${NS}-plTipCols{display:flex;gap:12px;margin-top:6px;align-items:flex-start}.${NS}-plTipLeft{min-width:120px}
     .${NS}-plTipRow{display:flex;align-items:center;gap:6px;line-height:18px}.${NS}-plTipRow i{font-style:normal;width:16px;text-align:center}.${NS}-plTipRow b{font-variant-numeric:tabular-nums;color:var(--ob-text)}
@@ -10642,6 +10786,8 @@
     }
     // « 5M », « 300k », « 2,5 G », « 20 » → nombre.
     function parseUnitInput(txt) { const m = String(txt || '').replace(/[\s\u00a0\u202f]/g, '').replace(',', '.').match(/^([\d.]+)\s*([kmgt])?$/i); if (!m) return NaN; const mult = { k: 1e3, m: 1e6, g: 1e9, t: 1e12 }[(m[2] || '').toLowerCase()] || 1; return Math.round(parseFloat(m[1]) * mult); }
+    const spyAtkLeft = end => { const t = Math.max(0, Math.round((end - Date.now()) / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), ss = t % 60, p2 = v => String(v).padStart(2, '0'); return h ? `${h}h ${p2(m)}m` : `${p2(m)}m ${p2(ss)}s`; };
+    setInterval(() => { document.querySelectorAll(`.${NS}-sAtk[data-atk-end]`).forEach(el => { const txt = `⚔ ${spyAtkLeft(num(el.dataset.atkEnd))}`; if (el.textContent !== txt) el.textContent = txt; }); }, 1000);
     function spyTableHtml() {
         const all = Object.values(spyDb());
         if (!all.length) return '';
@@ -10658,7 +10804,10 @@
         const cap = shipCapacityKnown();
         const capOf = id => num(pmLoad(CARGO_KEY, { cap: {} }).cap?.[id]) || CARGO_BASE[id] || 0;
         const sum = { n: 0, loot: 0, m: 0, c: 0, d: 0 };
+        const lootMax = Math.max(1, ...list.map(r => num(val(r)))); /* 1.3.55 : jauge de butin, relative au plus gros butin listé */
         const th = (f, label, title) => `<th data-spy-sort="${f}" class="${st.field === f ? NS + '-on' : ''}" title="${esc(title || 'trier')}">${label}${st.field === f ? (st.dir < 0 ? ' ▾' : ' ▴') : ''}</th>`;
+        const spyAtk = {};
+        try { const nowA = Date.now(); for (const l of pmLoad(PM_EVENTS_KEY, { list: [] }).list || []) { if (l.isBack || l.hostile || ![1, 2, 9].includes(Number(l.mission)) || !l.to?.coords || !(num(l.arrival) > nowA)) continue; const k = `${l.to.coords}|${l.to.moon ? 3 : 1}`; if (!spyAtk[k] || l.arrival < spyAtk[k]) spyAtk[k] = num(l.arrival); } } catch (e) { logError('espionnages : attaques en vol', e); }
         const rows = list.map((r, i) => {
             const hours = Math.max(1, Math.ceil((Date.now() - r.time) / 3600e3));
             const bonus = 1 + hours * 0.042; // +4,2 %/h de production depuis le rapport
@@ -10672,15 +10821,18 @@
             // « … » (vagues suivantes) : une ligne par vague avec le butin et le nombre de vaisseaux par type ; clic sur un vaisseau
             // → page Flotte préremplie avec ce vaisseau (départ manuel).
             const open = spyOpenIds.has(String(r.id));
+            /* 1.3.10 (DeftFr, maquette A) : cible déjà attaquée = ligne orangée + pastille du temps restant, d'après la liste d'événements déjà lue. */
+            const atkEnd = spyAtk[`${r.coords}|${r.type === 3 ? 3 : 1}`] || 0, atkOn = !!(r.attacking || atkEnd);
+            const atkPill = atkOn ? `<span class="${NS}-sAtk"${atkEnd ? ` data-atk-end="${atkEnd}"` : ''} title="Une de tes flottes d’attaque est en vol vers cette cible${atkEnd ? ` · impact à ${new Date(atkEnd).toLocaleTimeString('fr-FR')}` : ''}">⚔ ${atkEnd ? spyAtkLeft(atkEnd) : 'en vol'}</span>` : '';
             const wavesHtml = open ? `<tr class="${NS}-sWaves" data-spy-waves="${esc(r.id)}"><td colspan="10"><div>${waves.map((w, wi) => `<div class="${NS}-sWave"><b title="Vague ${wi + 1} · ${fmtFull(w)}">${fmtUnit(w)}</b>${SPY_SHIPS.filter(id => id !== 210 || serverData().probeCargo).map(id => { const cap = capOf(id); const n = cap ? Math.ceil(w * bonus / cap) : 0; return `<a href="${spyAttackHref(r, n, id)}" title="${esc(`${fmtFull(n)} ${SHIP_NAMES[id] || id} (capacité ${fmtFull(cap)}) · page Flotte préremplie`)}">${shipIcon(id)}<span>${fmtFull(n)}</span></a>`; }).join('')}</div>`).join('')}</div></td></tr>` : '';
-            return `<tr data-spy-id="${esc(r.id)}" class="${r.attacking ? NS + '-sAttacked' : ''}${states.get(r) === 'highlight' ? ` ${NS}-sHi` : ''}${states.get(r) === 'ignore' ? ` ${NS}-sIgnored` : ''}">
+            return `<tr data-spy-id="${esc(r.id)}" class="${atkOn ? NS + '-sAttacked' : ''}${states.get(r) === 'highlight' ? ` ${NS}-sHi` : ''}${states.get(r) === 'ignore' ? ` ${NS}-sIgnored` : ''}">
                 <td>${i + 1}</td>
-                <td title="${esc(new Date(r.time).toLocaleString('fr-FR'))}">${spyAge(r.time)}</td>
+                <td title="${esc(new Date(r.time).toLocaleString('fr-FR'))}"><span class="${NS}-sAge">${spyAge(r.time)}</span></td>
                 <td class="${actCls}" title="Activité : ${r.activity < 15 ? 'moins de 15 min' : r.activity >= 60 ? 'aucune' : r.activity + ' min'}">${act}</td>
                 <td title="${r.type === 3 ? 'Lune' : 'Planète'}"><i class="${NS}-sType ${NS}-sType${r.type === 3 ? 'M' : 'P'}"></i></td>
-                <td class="${NS}-sCoordCell"><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">${esc(r.coords)}</a>${tagButton(r.coords)}</td>
+                <td class="${NS}-sCoordCell"><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">${esc(r.coords)}</a>${tagButton(r.coords)}${atkPill}</td>
                 <td class="${NS}-sName"><a href="#" data-spy-player="${r.uid}" class="status_abbr_${esc(r.status || 'active')}">${esc(r.name)}</a>${r.uid ? pinFlagButton(r.uid) : ''}</td>
-                <td class="${NS}-sLoot" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}">${fmtUnit(val(r))}</a></td>
+                <td class="${NS}-sLoot ${NS}-sGauge" style="--sp:${Math.max(0.02, Math.min(1, num(val(r)) / lootMax)).toFixed(3)}" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}">${fmtUnit(val(r))}</a></td>
                 <td class="${r.fleet > 0 ? NS + '-sWarn' : ''}">${hidden(r.fleet)}</td>
                 <td class="${r.def > 0 ? NS + '-sWarn' : ''}">${hidden(r.def)}</td>
                 <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
@@ -10745,13 +10897,25 @@
     // Simulateur de combat : lien prérempli (attaquant = moi : coordonnées, classe, technos de combat ;
     // défenseur = coordonnées du rapport) + clé SR du rapport d'espionnage.
     const SIMULATORS = { battlesim: ['Battlesim', 'https://battlesim.logserver.net/'], ogametools: ['OGame-tools', 'https://simulator.ogame-tools.com/'], osims: ['Osims', 'https://www.ogameutilities.it/Osims/'] };
+    /* 1.3.14 (DeftFr, Smikagol) : classe d'alliance du joueur, lue sur la page Alliance (sprite « allianceclass » + warrior / trader / explorer). */
+    const ALLY_CLASS_KEY = `${STORE_KEY}:allyClass`;
+    if (/component=alliance/.test(location.search)) { let n = 0; const rd = () => { const el = document.querySelector('.sprite.allianceclass.large, .sprite.allianceclass'); const c = el && ['warrior', 'trader', 'explorer', 'researcher'].find(k => el.classList.contains(k)); if (c) { try { pmSave(ALLY_CLASS_KEY, { cls: c === 'researcher' ? 'explorer' : c, time: Date.now() }); } catch { /* rien */ } } else if (n++ < 6) setTimeout(rd, 1500); }; setTimeout(rd, 1200); }
     function simulatorLink(api, defCoords, fleet) {
         const cls = { miner: 1, warrior: 2, explorer: 3 }[Object.keys(CLASS_LABEL).find(k => document.querySelector(`#characterclass .${k}`))] || 0;
         let levels = {}; try { levels = compute()?.researchLevels || {}; } catch { /* pas de bilan */ }
         const place = c => { const [galaxy = 0, system = 0, position = 0] = (c || []).map(num); return { galaxy, system, position }; };
         // Format attendu par les simulateurs. Le Général a deux niveaux de plus en armes, bouclier et coque ; réacteurs sans bonus.
-        const research = Object.fromEntries([[[109, 110, 111], cls === 2 ? 2 : 0], [[114, 115, 117, 118], 0]].flatMap(([ids, plus]) => ids.map(id => [id, { level: num(levels[id]) + plus }])));
+        let ally = ''; try { ally = pmLoad(ALLY_CLASS_KEY, {}).cls || ''; } catch { ally = ''; }
+        const research = Object.fromEntries([[[109, 110, 111], (cls === 2 ? 2 : 0) + (ally === 'warrior' ? 1 : 0)], [[114, 115, 117, 118], 0]].flatMap(([ids, plus]) => ids.map(id => [id, { level: num(levels[id]) + plus }])));
         const mine = { planet: place(myCoordsNow()), research, class: cls, characterClassesEnabled: true };
+        if (ally) mine.allianceClass = { warrior: 1, trader: 2, explorer: 3 }[ally] || 0;
+        /* Bonus des formes de vie du joueur (fractions : 0,57 = +57 %), d'après l'export déjà lu par le script. */
+        try {
+            const lf = loadLfLevels(), base = {}; let fuel = 0;
+            for (const [id, b] of Object.entries(lf.ships || {})) { base[id] = { weapon: num(b.w), shield: num(b.s), armor: num(b.a), cargo: num(b.c), speed: num(b.sp) }; if (num(b.f)) fuel = Math.max(fuel, Math.abs(num(b.f))); }
+            const clsB = cls === 2 ? num(lf.clsLf?.warrior) : cls === 3 ? num(lf.expe?.classBonus) / 100 : cls === 1 ? num(lf.clsLf?.miner) : 0;
+            if (Object.keys(base).length || fuel || clsB) { mine.lifeformBonuses = { BaseStatsBooster: base, CharacterClassBooster: cls ? { [cls]: clsB } : {} }; if (fuel) mine.lifeformBonuses.ShipFuelConsumption = fuel; }
+        } catch (err) { logError('simulateur:fdv', err); }
         const other = { planet: place(String(defCoords || '').split(':')), research: {}, resources: {}, defence: {} };
         // Flotte vue ailleurs que dans un rapport (phalange) : { ships: {id: n}, mine } → la mienne en attaquant, sinon en défenseur.
         if (fleet?.ships) (fleet.mine ? mine : other).ships = Object.fromEntries(Object.entries(fleet.ships).filter(([id, n]) => Number(id) && num(n) > 0).map(([id, n]) => [id, { count: num(n) }]));
@@ -11062,6 +11226,8 @@
     .${NS}-spyTable td.${NS}-sAct1{color:#ff665b!important;font-weight:bold;font-size:15px}.${NS}-spyTable td.${NS}-sAct2{color:#ff9f1a!important;font-weight:bold}.${NS}-spyTable td.${NS}-sAct3{color:#f0d24c!important}
     .${NS}-sWarn{color:#e67e22}
     .${NS}-sAttacked td{opacity:.6}
+    .${NS}-spyTable tr.${NS}-sAttacked td{opacity:1;background:rgba(230,126,34,.10)!important}.${NS}-spyTable tr.${NS}-sAttacked td:first-child{box-shadow:inset 3px 0 0 #e67e22}
+    .${NS}-sAtk{display:inline-block;box-sizing:border-box;min-width:74px;margin-left:6px;padding:0 6px;border-radius:8px;border:1px solid #e67e22;color:#f3a55a;background:rgba(230,126,34,.15);font:600 10.5px/14px var(--ob-font);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;vertical-align:middle}
     .${NS}-sActions a,.${NS}-sActions i{display:inline-block;margin:0 4px;color:var(--ob-muted);text-decoration:none;font-style:normal;font-size:16px;line-height:1;vertical-align:middle}
     .${NS}-sActions a:hover{color:#fff}.${NS}-spySum{flex:0 0 auto;white-space:nowrap;margin:0 8px;color:var(--ob-text2);font:11px var(--ob-font);font-variant-numeric:tabular-nums}.${NS}-sActions a.${NS}-on{color:var(--ob-accent)}
     .${NS}-sWaves>td{padding:0 4px 6px!important;text-align:left!important}.${NS}-sWaves>td>div{border:1px solid var(--ob-line);border-radius:var(--ob-rs);background:var(--ob-bg0);padding:3px 6px}
@@ -11071,6 +11237,17 @@
     .${NS}-spyTable tfoot .${NS}-resIcon{width:14px;height:14px;vertical-align:middle}
     .${NS}-spyTable tfoot b{color:#f0b44c;cursor:pointer}
     .${NS}-spyTable td{white-space:nowrap}.${NS}-spyTable tfoot td:first-child{white-space:normal;line-height:1.7}.${NS}-spyTable td.${NS}-sActions{position:sticky;right:0;background:var(--ob-bg1);box-shadow:-6px 0 6px -4px rgba(0,0,0,.6)}.${NS}-spyTable tr.${NS}-sHi td.${NS}-sActions{background:#16231f!important}.${NS}-sWaves>td{white-space:normal!important}.${NS}-sWaves>td>div{max-width:calc(100cqw - 20px);overflow-x:auto}.${NS}-spy{container-type:inline-size}.${NS}-spyTable td small{display:inline;font-size:9px;margin-left:1px}
+    /* 1.3.55 (DeftFr, rendu validé) : tableau des espionnages en liste continue, butin en jauge, âge en pastille, actions arrondies. */
+    .${NS}-spy{background:linear-gradient(180deg,var(--ob-bg1),var(--ob-bg0));border-radius:12px}
+    .${NS}-spy .${NS}-spyTable{border:0;background:none;border-collapse:collapse;border-spacing:0}
+    .${NS}-spyTable tbody td{background:none;border:0;border-top:1px solid var(--ob-line);padding:4px 3px;vertical-align:middle}
+    .${NS}-spyTable .${NS}-sAge{display:inline-block;padding:0 6px;border-radius:9px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line);color:var(--ob-text2);font-weight:600;line-height:15px}
+    .${NS}-spyTable td.${NS}-sGauge{position:relative;padding-right:8px}
+    .${NS}-spyTable td.${NS}-sGauge::before{content:"";position:absolute;left:3px;right:3px;top:50%;height:16px;margin-top:-8px;border-radius:8px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line)}
+    .${NS}-spyTable td.${NS}-sGauge::after{content:"";position:absolute;left:3px;top:50%;height:16px;margin-top:-8px;width:calc((100% - 6px) * var(--sp,0));border-radius:8px;background:var(--ob-accent);opacity:.3;pointer-events:none}
+    .${NS}-spyTable td.${NS}-sGauge a{position:relative;z-index:1;color:#fff;font-weight:700;font-size:11.5px;text-shadow:0 1px 2px #000,0 0 3px #000}.${NS}-spyTable td.${NS}-sGauge a *{color:#fff!important;opacity:1!important}
+    .${NS}-spyTable td.${NS}-sActions a{min-width:20px;height:18px;line-height:18px;margin:0 2px;border-radius:7px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line);font-size:13px;text-align:center}
+    .${NS}-spyTable td.${NS}-sActions{background:var(--ob-bg0)}
     `;
     (function installSpyCss() { const s = document.createElement('style'); s.textContent = SPY_CSS; document.head.appendChild(s); })();
     safe('espionnage', installSpyTable);
@@ -11182,9 +11359,11 @@
     const PIN_SVG = '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" style="vertical-align:-.14em" aria-hidden="true"><path d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>';
     /* 1.2.347 (DeftFr) : icône du bouton « Profil PTRE ». */
     const PTRE_ICON = '<svg viewBox="40 28 290 300" width="1.2em" height="1.25em" style="vertical-align:-.22em" fill="#d9761a" aria-hidden="true"><path d="M90 150 123 33l62 40 62-25 38 102z"/><rect x="55" y="145" width="260" height="13" rx="6.5"/><path d="M100 182h66a5 5 0 0 1 0 10h-1a22 22 0 0 1-42 0h-23a5 5 0 0 1 0-10zM204 182h66a5 5 0 0 1 0 10h-3a22 22 0 0 1-42 0h-21a5 5 0 0 1 0-10z"/><path d="M45 218l140 40 140-40v105H45z"/></svg>';
-    const PIN_FLAGS = { ami: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M2 8l4-3 4 1 2 1 2-1 4-1 4 3v7l-3 1-5 4a2 2 0 0 1-2.500 0L6 16l-4-1zm6.500 1.500L6 12l1.500 1.500 2-1.500 1.500 1.500 2-1.500 3 3 1.500-1.500L13 9z"/></svg>', '#ff4fa3', 'Ami'], cible: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M14 2L5 13.500h5.500L9 22l10-12.500h-6z"/></svg>', '#3db4ff', 'Cible'], danger: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2.500L1.500 21h21zM11 9h2v6h-2zm0 7.500h2v2h-2z"/></svg>', '#f0a030', 'Danger'], inactif: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2c5 0 9 3.500 9 8.500 0 3-1.500 5-3.500 6.200V20a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3.300C4.500 15.500 3 13.500 3 10.500 3 5.500 7 2 12 2zM8.500 9a2.200 2.200 0 1 0 0 4.400A2.200 2.200 0 0 0 8.500 9zm7 0a2.200 2.200 0 1 0 0 4.400 2.200 2.200 0 0 0 0-4.400zM12 14l-1.500 2.500h3z"/></svg>', '#e6e9ee', 'Inactif / farm'], frigo: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M6 2h12a2 2 0 0 1 2 2v6H4V4a2 2 0 0 1 2-2zm1.500 3v3h2V5zM4 11.500h16V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM7.500 14v4h2v-4z"/></svg>', '#5b8cff', 'Frigo'], favori: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2l3 6.500 7 .900-5.200 4.800 1.400 7L12 17.700 5.800 21.200l1.400-7L2 9.400l7-.900z"/></svg>', '#ffd21f', 'Favori'], commerce: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M5 3h9a1 1 0 0 1 1 1v7h1.500a2 2 0 0 1 2 2v4a1 1 0 0 0 2 0V9l-2.500-2.500L19.400 5 22.500 8v9a3 3 0 0 1-6 0v-4H15v8H4V4a1 1 0 0 1 1-1zm1.500 2.500V10h6V5.500z"/></svg>', '#2fc45a', 'Commerce'], riche: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M15 3c2.200 0 4 .700 5.500 2l-1.900 2.300A5.300 5.300 0 0 0 15 6c-2.300 0-4.200 1.300-5.100 3.500H16l-.700 2H9.400a7 7 0 0 0 0 1H15l-.700 2h-4.400c.900 2.200 2.800 3.500 5.100 3.500 1.400 0 2.600-.500 3.600-1.300l1.900 2.300A8.300 8.300 0 0 1 15 21c-4 0-7.300-2.500-8.400-6.500H4l.700-2h1.500a8 8 0 0 1 0-1H4l.700-2h1.900C7.700 5.500 11 3 15 3z"/></svg>', '#c9853a', 'Riche'] };
+    /* 1.3.71 (DeftFr) : marques propres à OGNova. Clés gardées pour les joueurs déjà marqués ; frigo et riche sont lus comme inactif (Farm). */
+    const PIN_FLAGS = { ami: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.1 8-7.5 9.5-4.400-1.500-7.500-4.900-7.500-9.500V6z"/><path d="M8.800 12l2.300 2.300 4.200-4.600"/></svg>', '#5fd35f', 'Allié'], cible: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6.500"/><path d="M12 2.500v5M12 16.500v5M2.500 12h5M16.500 12h5"/></svg>', '#3db4ff', 'Cible'], danger: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.500 2.500L5 13.500h6l-1 8L19 10h-6.500z"/></svg>', '#f0a030', 'Menace'], inactif: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.500 8L12 3.500 20.500 8v8.500L12 21l-8.500-4.500zM3.500 8L12 12.500 20.500 8M12 12.500V21"/></svg>', '#e6e9ee', 'Farm'], favori: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.500 12c2.400-4.300 5.600-6.500 9.500-6.500s7.100 2.200 9.500 6.500c-2.400 4.300-5.600 6.500-9.500 6.500S4.900 16.300 2.500 12z"/><circle cx="12" cy="12" r="2.800"/></svg>', '#b8a8ff', 'À surveiller'], flotteur: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.500c3 2.500 4.500 6 4.500 10.500l-1.500 3h-6l-1.500-3C7.500 8.500 9 5 12 2.500zM7.500 13l-3 3.500 1 3 3.500-3.500M16.500 13l3 3.500-1 3-3.500-3.500"/><circle cx="12" cy="9.500" r="1.600"/></svg>', '#ff7ab8', 'Flotteur'], mineur: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.500 10C8 4.500 15 3.500 20.500 7M13.500 5.800L5 20.500"/></svg>', '#ffd21f', 'Mineur'], commerce: ['<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.500h14l-3.500-3.500M20 15.500H6l3.500 3.500"/></svg>', '#35c9d6', 'Commerce'] };
     const PIN_FLAG_KEY = `${STORE_KEY}:pinFlags`;
-    const pinFlags = () => pmLoad(PIN_FLAG_KEY, {});
+    const pinFlags = () => { const d = pmLoad(PIN_FLAG_KEY, {}); for (const k in d) if (d[k] === 'frigo' || d[k] === 'riche') d[k] = 'inactif'; return d; };
+    const lastPinFlag = () => { const f = pmLoad(`${STORE_KEY}:lastPin`, 'cible'); return PIN_FLAGS[f] ? f : 'cible'; };
     const pinFlagOf = uid => pinFlags()[Number(uid)] || '';
     function setPinFlag(uid, flag) {
         uid = Number(uid); if (!uid) return;
@@ -11219,10 +11398,10 @@
         const el = e.target.closest?.(`.${NS}-pinFlag, .${NS}-pBarPin`);
         if (!el) return;
         e.preventDefault(); e.stopPropagation();
-        if (e.shiftKey) setPinFlag(el.dataset.pinFlag, pinFlagOf(el.dataset.pinFlag) ? '' : pmLoad(`${STORE_KEY}:lastPin`, 'cible'));
+        if (e.shiftKey) setPinFlag(el.dataset.pinFlag, pinFlagOf(el.dataset.pinFlag) ? '' : lastPinFlag());
         else openPinPicker(el);
     }, true);
-    longPress(`.${NS}-pinFlag, .${NS}-pBarPin`, el => setPinFlag(el.dataset.pinFlag, pinFlagOf(el.dataset.pinFlag) ? '' : pmLoad(`${STORE_KEY}:lastPin`, 'cible'))); // téléphone : appui long = drapeau rapide
+    longPress(`.${NS}-pinFlag, .${NS}-pBarPin`, el => setPinFlag(el.dataset.pinFlag, pinFlagOf(el.dataset.pinFlag) ? '' : lastPinFlag())); // téléphone : appui long = drapeau rapide
     function togglePin(uid) { uid = Number(uid); const p = pinsDb(); const i = p.indexOf(uid); if (i >= 0) p.splice(i, 1); else p.unshift(uid); pmSave(PINS_KEY, p.slice(0, 200)); return i < 0; }
     // Marques dans la galaxie (case du nom de planète) : ajoutées après chaque chargement de système.
     // Touche m dans la galaxie : saute à la position marquée suivante (ordre galaxie:système:position).
@@ -11899,6 +12078,15 @@
         const t = setInterval(() => { if (!fd()?.shipsOnPlanet || !document.getElementById(`${NS}-fleet`)) { if (++tries > 80) clearInterval(t); return; } clearInterval(t); applyLimiter(); setInterval(() => { safe('limiteur carburant', limFuelTick); document.body.classList.toggle(`${NS}-noReturn`, num(fd()?.mission) === 4); }, 500); }, 300);
     }
     const LIMIT_CSS = `
+    /* 1.3.36 (DeftFr « on supprime la série d'expé, tout depuis flotte ») : la ligne « Série expé » n'est plus affichée, avec ou sans vaisseau. */
+    #${NS}-fleet{display:none!important}
+    /* 1.3.34 (DeftFr) : sans vaisseau, le cadre du jeu a une hauteur fixe et coupait notre cadre « Fret nécessaire ». */
+    /* 1.3.35 : le cadre du jeu (#warning) est une image de 670 x 150 px ; notre contenu s'y loge sans cadre propre, sur deux lignes, en pleine largeur. */
+    #warning:has(>.${NS}-fReqLone) p{padding:8px 15px 4px!important}
+    #warning>.${NS}-fReqLone{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:center;gap:5px 16px;width:auto;max-width:none;margin:2px 14px 0;padding:0;border:0;background:none}
+    #warning>.${NS}-fReqLone .${NS}-fRow[data-lim]{flex:0 0 100%;box-sizing:border-box;margin:0!important;padding:0;border:0;background:none;min-height:0;flex-wrap:nowrap}
+    #warning>.${NS}-fReqLone .${NS}-fRow[data-lim] label{flex:1;justify-content:center;padding:3px 8px}
+    .${NS}-fReqLone .${NS}-fRow[data-lim]{margin-top:8px;flex-wrap:wrap}
     .${NS}-lim{position:absolute;right:2px;bottom:2px;padding:0 4px;border-radius:var(--ob-rx);background:#2b2416;color:#f0b44c;font:10px/14px var(--ob-font);pointer-events:none}
     #fleet2 #resources .${NS}-lim{position:static;display:inline-block;margin-left:6px}
     .${NS}-limEmpty{opacity:.45}
@@ -12349,7 +12537,7 @@
             if (free > 0 && pmLoad(PM_EVENTS_KEY, { time: 0 }).time) out.push({ id: 'expe', level: free === slots ? 2 : 1, title: `${free} créneau${free > 1 ? 'x' : ''} d’expédition libre${free > 1 ? 's' : ''} sur ${slots}`, body: `<a href="/game/index.php?page=ingame&component=fleetdispatch&bilan=expe">Lancer une expédition</a> · <a href="#" data-expe-calc>calculateur</a>` });
         }
         // Flotte au sol : valeur des vaisseaux stationnés par planète (hors satellites / foreuses), signalée au-dessus d'un seuil.
-        const thr = num(settings().fleetAlert) || 50e6;
+        const thr = ghostValue() || 50e6; /* 1.3.53 (DeftFr) : même seuil que l'alerte ghost */
         const docked = bodies.map(b => ({ b, pts: EMP_SHIPS.filter(id => id !== 212 && id !== 217).reduce((s, id) => s + unitPoints(id, num(b[id])) * 1000, 0) })).filter(x => x.pts >= thr);
         if (docked.length) out.push({ id: 'docked', level: 1, title: `Flotte au sol d’une valeur ≥ ${fmtUnit(thr)} sur ${docked.length} corps`, body: docked.sort((a, b) => b.pts - a.pts).map(x => `${link(x.b)}${x.b.type === 'moon' ? ' ☾' : ''} <small>${fmtUnit(x.pts)}</small>`).join(', ') });
         // Missions d'anomalie en cours (lues sur « Aperçu des missions ») : récompense à collecter, prochaine vague, fin.
@@ -13088,6 +13276,7 @@
             dot.textContent = i >= 0 ? (lim ? String(lim) : '∞') : '○';
             dot.title = i >= 0 ? `${i + 1}ᵉ corps de la série · ${lim ? `${lim} expédition${lim > 1 ? 's' : ''}` : 'jusqu’à épuisement des vaisseaux'}\nclic : +1 expédition (après 9 : jusqu’à épuisement) · clic droit ou appui long : retirer` : 'Clic : ajouter ce corps à la série (1 expédition ; chaque clic en ajoute une) · ordre = ordre des clics';
         });
+        document.querySelectorAll('[data-envx-total]').forEach(el => { el.outerHTML = exchTotalHtml(); });
         const hb = document.getElementById(`${NS}-hvBar`);
         if (hb) { const n = order.length; const el = hb.querySelector('[data-hv-ex]'); if (el) el.textContent = n ? `Expéditions · ${n} corps, ${order.reduce((a, id) => a + exchLimit(id), 0) || '∞'} expé` : 'Expéditions · 0'; }
         const bar = document.getElementById(`${NS}-exBar`);
@@ -13745,6 +13934,17 @@
     .${NS}-bell:hover{color:var(--ob-text);border-color:var(--ob-line2,var(--ob-line))}
     .${NS}-bell.${NS}-on{color:#f0b44c;border-color:#f0b44c;background:rgba(240,180,76,.12);box-shadow:0 0 6px rgba(240,180,76,.45)}
     .${NS}-bell.${NS}-altered{color:#e67e22;border-color:#e67e22}
+    /* 1.3.6 (DeftFr, maquette 3B) : le rappel est un interrupteur, plus une cloche. */
+    a.${NS}-bell{width:26px!important;height:14px!important;padding:0!important;border-radius:8px!important;position:relative;background:var(--ob-bg1)!important;border:1px solid var(--ob-line2,var(--ob-line))!important;box-shadow:none!important;flex:none}
+    a.${NS}-bell svg{display:none!important}
+    a.${NS}-bell::after{content:"";position:absolute;left:2px;top:2px;width:8px;height:8px;border-radius:50%;background:var(--ob-muted);transition:left .15s,background .15s}
+    a.${NS}-bell.${NS}-on{border-color:var(--ob-accent)!important;background:color-mix(in srgb,var(--ob-accent) 25%,transparent)!important}
+    a.${NS}-bell.${NS}-on::after{left:14px;background:var(--ob-accent)}
+    a.${NS}-bell.${NS}-altered{border-color:#e67e22!important}a.${NS}-bell.${NS}-altered::after{background:#e67e22}
+    tr.eventFleet>td:last-child a.${NS}-bell,tr[id^=eventRow-]>td:last-child a.${NS}-bell{width:22px!important;height:12px!important}
+    tr.eventFleet>td:last-child a.${NS}-bell::after,tr[id^=eventRow-]>td:last-child a.${NS}-bell::after{width:6px;height:6px}
+    tr.eventFleet>td:last-child a.${NS}-bell.${NS}-on::after,tr[id^=eventRow-]>td:last-child a.${NS}-bell.${NS}-on::after{left:12px}
+    @media (hover:none){a.${NS}-bell{width:36px!important;height:20px!important;border-radius:11px!important}a.${NS}-bell::after{width:14px;height:14px}a.${NS}-bell.${NS}-on::after{left:18px}}
     /* Dernière cellule des événements : icônes du jeu + cloche sur UNE ligne (DeftFr : la cloche passait à la ligne et grossissait la ligne). */
     tr.eventFleet>td:last-child,tr[id^=eventRow-]>td:last-child{white-space:nowrap}
     tr.eventFleet>td:last-child .${NS}-bell,tr[id^=eventRow-]>td:last-child .${NS}-bell{margin-left:3px;width:16px;height:16px;vertical-align:middle}tr.eventFleet>td:last-child .${NS}-bell svg,tr[id^=eventRow-]>td:last-child .${NS}-bell svg{width:11px;height:11px}
@@ -14091,7 +14291,34 @@
     // le plus lent consomment un peu moins) × facteur de l'univers. Recyclage : 25 % du champ (lu sur un rapport d'Orion).
     const SIM_FUEL = { 202: 10, 203: 50, 204: 20, 205: 75, 206: 300, 207: 500, 208: 1000, 209: 300, 210: 1, 211: 700, 213: 1000, 214: 1, 215: 250, 218: 1100, 219: 300 };
     const SIM_REAPER_RECYCLE = 0.25, SIM_SAFETY = 1;
-    function simFuel(fleet, dist, factor = 1, bon = simBonus()) { return Object.entries(fleet).reduce((t, [id, n]) => t + num(SIM_FUEL[id]) * num(n) * Math.max(0.1, 1 - num(bon.fuelCls) - Math.abs(num(bon.lf?.[id]?.f))), 0) * num(dist) / 35000 * 4 * (num(factor) || 1); }
+    /* 1.3.72 (DeftFr, deux captures du jeu recoupées) : consommation du jeu = base × nombre × [distance / 35 000 × (1 + √(vitesse de la flotte / vitesse du vaisseau))²
+       + heures de stationnement / 10], bonus et facteur de l'univers compris. */
+    function simSpeeds(fleet) {
+        const out = {};
+        try {
+            const rl = compute()?.researchLevels || {}, lv0 = id => num(rl[id]), lf = loadLfLevels(), cls = playerClassKey();
+            const general = cls === 'warrior', miner = cls === 'miner', kCls = 1 + (general ? num(lf.clsLf?.warrior) : 0);
+            for (const id of Object.keys(fleet)) {
+                const sid = Number(id); if (!(num(fleet[id]) > 0)) continue;
+                const dr = optDrive(sid, lv0); if (!dr) continue;
+                const spB = general ? (IDS.militaryShips.includes(sid) || sid === 209 ? 1 : 0) : miner && (sid === 202 || sid === 203) ? 1 : 0;
+                out[id] = dr[1] * (1 + OPT_DRIVE[dr[0]][1] * lv0(dr[0]) + num(lf.ships?.[sid]?.sp) + spB * kCls);
+            }
+        } catch { /* vitesses inconnues : tout compté comme le plus lent */ }
+        return out;
+    }
+    function simFuel(fleet, dist, factor = 1, bon = simBonus(), holdH = 0) {
+        const sp = simSpeeds(fleet), ids = Object.keys(fleet).filter(id => num(fleet[id]) > 0);
+        const vMin = ids.every(id => sp[id] > 0) && ids.length ? Math.min(...ids.map(id => sp[id])) : 0;
+        return ids.reduce((t, id) => { const k = vMin ? (1 + Math.sqrt(vMin / sp[id])) ** 2 : 4; return t + num(SIM_FUEL[id]) * num(fleet[id]) * Math.max(0.1, 1 - num(bon.fuelCls) - Math.abs(num(bon.lf?.[id]?.f))) * (num(dist) / 35000 * k + num(holdH) / 10); }, 0) * (num(factor) || 1);
+    }
+    /* Heures de stationnement à prévoir : de la première à la dernière vague, 5 min de marge, au moins 1 h. */
+    function simHoldH(arr) {
+        const t = (arr || []).filter(Boolean).map(x => { const [h, m, sec] = String(x).split(':').map(Number); return h * 3600 + m * 60 + num(sec); });
+        if (t.length < 2) return 1;
+        let d = t[t.length - 1] - t[0]; if (d < 0) d += 86400;
+        return Math.max(1, Math.ceil((d + 300) / 3600));
+    }
     function simTripDist(from, to) {
         const a = String(from || '').split(':').map(Number), b = String(to || '').split(':').map(Number);
         if (a.length !== 3 || b.length !== 3 || !a[0] || !b[0]) return 0;
@@ -14101,7 +14328,7 @@
     function simAutoFleet(docked, tech, pct, waves, enemyTech, enemyPct, opt = {}) {
         const ratio0 = msuRatio(), sd = serverData();
         const dist = num(opt.dist) || 5000, cdr = sd.debrisFactor > 0 ? sd.debrisFactor : 0.3;
-        const fuelMsu = f => toMsu([0, 0, simFuel(f, dist, opt.fuelFactor ?? sd.fuel)], ratio0);
+        const fuelMsu = f => toMsu([0, 0, simFuel(f, dist, opt.fuelFactor ?? sd.fuel, undefined, num(opt.holdH))], ratio0);
         // Part des pertes récupérée par les Faucheurs présents (25 % du champ, champ = pertes × taux de débris).
         const netLost = (f, lostValue) => { const v = lostValue.slice(); if (!sd.deuteriumInDebris && sd.debrisFactor) v[2] = 0; const back = num(f[218]) > 0 ? SIM_REAPER_RECYCLE * cdr : 0; return toMsu(lostValue, ratio0) - back * toMsu(v, ratio0); };
         const base = Object.fromEntries(Object.entries(docked).filter(([id, n]) => !SIM_CIVIL.includes(Number(id)) && !SIM_SLOW.includes(Number(id)) && COMBAT_STATS[id] && num(n) > 0).map(([id, n]) => [id, num(n)]));
@@ -14213,7 +14440,7 @@
             }
         }
         const lost = mc.reduce((t, w) => t + toMsu(w.lostValue, ratio), 0), net = mc.reduce((t, w) => t + netLost(cur, w.lostValue), 0);
-        return { fleet: cur, msu: fleetMsu(cur), n: Object.values(cur).reduce((a, b) => a + b, 0), lost, recycled: lost - net, fuel: simFuel(cur, dist, opt.fuelFactor ?? sd.fuel), fuelMsu: fuelMsu(cur), risk: riskMsu(cur), cost: net + fuelMsu(cur) + riskMsu(cur), dist, baseMsu: fleetMsu(base) };
+        return { fleet: cur, msu: fleetMsu(cur), n: Object.values(cur).reduce((a, b) => a + b, 0), lost, recycled: lost - net, fuel: simFuel(cur, dist, opt.fuelFactor ?? sd.fuel, undefined, num(opt.holdH)), fuelMsu: fuelMsu(cur), risk: riskMsu(cur), cost: net + fuelMsu(cur) + riskMsu(cur), dist, baseMsu: fleetMsu(base) };
     }
     function openAnomSim(prefill) {
         const st = simState();
@@ -14303,9 +14530,9 @@
         const ring = (() => { const r = 26, c = 2 * Math.PI * r, p = winAll == null ? 0 : winAll / 100; return `<svg class="${NS}-simRing" viewBox="0 0 64 64"><circle cx="32" cy="32" r="${r}" class="${NS}-simRingBg"/><circle cx="32" cy="32" r="${r}" class="${NS}-simRingFg" stroke-dasharray="${(c * p).toFixed(1)} ${c.toFixed(1)}"/><text x="32" y="36" text-anchor="middle">${winAll == null ? '–' : Math.round(winAll)}${winAll == null ? '' : '%'}</text></svg>`; })();
         // 1.2.110 (DeftFr) : plus de bandeau en haut ; le total du bas porte l'anneau de victoire, le verdict et les chiffres,
         // avec les vaisseaux perdus (−n en rouge) sous les survivants.
-        const tripDist = (st.send ? simTripDist(fromBody?.coords, `${st.send.g}:${st.send.s}:${st.send.p}`) : 0) || 5000, tripFuel = simFuel(st.fleet, tripDist, serverData().fuel);
+        const tripDist = (st.send ? simTripDist(fromBody?.coords, `${st.send.g}:${st.send.s}:${st.send.p}`) : 0) || 5000, holdH = simHoldH(st.arrivals), tripFuel = simFuel(st.fleet, tripDist, serverData().fuel, undefined, holdH);
         const banner = `<div class="${NS}-simBanner ${NS}-simBanner-${verdict.k} ${NS}-simBannerTotal">${ring}<div class="${NS}-simBannerTxt"><b>${verdict.t}</b><small>${res.length ? `Total · ${onWaves.length} vague${onWaves.length > 1 ? 's' : ''} · ${runs} tirage${runs > 1 ? 's' : ''}` : verdict.s}</small></div>
-            <div class="${NS}-simBannerStats"><div><small>Pertes</small><b class="${NS}-simNeg">−${fleetN ? fmtUnit(toMsu(total.lost, ratio)) : '0'}</b></div><div title="${esc(`Deutérium du trajet à 100 % de vitesse, bonus de classe et de forme de vie compris${st.send ? `, distance ${fmtFull(tripDist)}` : ', distance supposée : quelques systèmes'}`)}"><small>Conso deut</small><b>${fleetN ? `−${fmtUnit(tripFuel)}` : '0'}</b></div><div title="Coût total en MSU = vaisseaux perdus + deutérium consommé"><small>Coût total</small><b class="${NS}-simNeg">${fleetN ? `−${fmtUnit(toMsu(total.lost, ratio) + toMsu([0, 0, tripFuel], ratio))}` : '0'} <em>MSU</em></b></div><div><small>Survivants</small><b>${last ? fmtFull(survivors) : '–'}${totals.n ? ` <em>/ ${fmtFull(totals.n)}</em>` : ''}</b>${lostAll.length ? `<div class="${NS}-simChips">${fmtLost(lostAll)}</div>` : ''}</div></div></div>`;
+            <div class="${NS}-simBannerStats"><div><small>Pertes</small><b class="${NS}-simNeg">−${fleetN ? fmtUnit(toMsu(total.lost, ratio)) : '0'}</b></div><div title="${esc(`Deutérium du trajet à 100 % de vitesse et de ${holdH} h de stationnement, bonus de classe et de forme de vie compris${st.send ? `, distance ${fmtFull(tripDist)}` : ', distance supposée : quelques systèmes'}`)}"><small>Conso deut</small><b>${fleetN ? `−${fmtUnit(tripFuel)}` : '0'}</b></div><div title="Coût total en MSU = vaisseaux perdus + deutérium consommé"><small>Coût total</small><b class="${NS}-simNeg">${fleetN ? `−${fmtUnit(toMsu(total.lost, ratio) + toMsu([0, 0, tripFuel], ratio))}` : '0'} <em>MSU</em></b></div><div><small>Survivants</small><b>${last ? fmtFull(survivors) : '–'}${totals.n ? ` <em>/ ${fmtFull(totals.n)}</em>` : ''}</b>${lostAll.length ? `<div class="${NS}-simChips">${fmtLost(lostAll)}</div>` : ''}</div></div></div>`;
         const html = `<div class="${NS}-simTop">
             <div class="${NS}-simOrigin">${pic ? `<img src="${esc(pic)}" alt="">` : ''}<div><b>${esc(fromBody?.name || 'Corps courant')}</b> <span class="${NS}-simPill ${NS}-simPill-type">${fromBody?.type === 'moon' ? 'LUNE' : 'PLANÈTE'}</span><br><small>[${esc(fromBody?.coords || '')}]</small></div>${fromSel}</div>
             <div class="${NS}-simTechs"><div class="${NS}-simTechMine">${simUi.editTech ? techRow('tech', tech, 'pct') : techTxt(tech, st.pct)}</div>${bon.lvl || Object.keys(bon.lf).length ? `<span class="${NS}-simPill ${NS}-simPill-info" title="${esc(`Bonus lus dans le jeu et ajoutés à tes technologies :${bon.general ? ` Général +${bon.lvl} niveaux de combat, −${Math.round(bon.fuelCls * 100)} % de consommation ;` : ''} formes de vie : ${Object.entries(bon.lf).filter(([id]) => SIM_SHIPS.includes(Number(id))).map(([id, b]) => `${techName(Number(id))} armes +${Math.round(b.w * 100)} %, bouclier +${Math.round(b.s * 100)} %, coque +${Math.round(b.a * 100)} %${b.f ? `, conso −${Math.round(Math.abs(b.f) * 100)} %` : ''}`).join(' ; ') || 'aucun bonus de vaisseau'}`)}">${bon.general ? 'Général +2 · ' : ''}FdV ✓</span>` : ''}<span class="${NS}-simVs">vs</span><div class="${NS}-simTechEnemy">${techTxt(st.enemyTech, st.enemyPct)}</div><a href="#" data-sim-ui="editTech" title="Modifier mes technologies">${simUi.editTech ? 'ok' : '✎'}</a></div>
@@ -14361,7 +14588,7 @@
             if (!onWaves.length || !onWaves.some(w => Object.values(w).some(v => num(v) > 0))) { say(false, 'Aucune vague hostile à simuler'); openAnomSim(); return; }
             let a = null; const allowed = autoSel(); if (!allowed.length) { say(false, 'Aucun type de vaisseau coché : ouvre « Vaisseaux » à côté du bouton'); openAnomSim(); return; }
             const dockedSel = Object.fromEntries(Object.entries(docked).filter(([id]) => allowed.includes(Number(id))));
-            try { a = simAutoFleet(dockedSel, tech, st.pct, onWaves, st.enemyTech, st.enemyPct, { dist: tripDist, risk: st.send?.kind === 'pve' ? 0 : num(st.risk) }); } catch (e) { logError('anomalie : composition auto', e); }
+            try { a = simAutoFleet(dockedSel, tech, st.pct, onWaves, st.enemyTech, st.enemyPct, { dist: tripDist, holdH: simHoldH(st.arrivals), risk: st.send?.kind === 'pve' ? 0 : num(st.risk) }); } catch (e) { logError('anomalie : composition auto', e); }
             if (!a && !combatOf(fromBody || {})) { say(false, `Aucun vaisseau de combat posé sur ${fromBody?.type === 'moon' ? 'cette lune' : 'cette planète'}${fromBody?.coords ? ` [${fromBody.coords}]` : ''} (flotte en vol ?). Choisis un autre corps de départ en haut.`); openAnomSim(); return; }
             if (!a) { say(false, `Aucune composition gagnante avec les vaisseaux ${allowed.length < autoIds.length ? 'cochés et ' : ''}posés sur ${fromBody?.type === 'moon' ? 'cette lune' : 'cette planète'}${fromBody?.coords ? ` [${fromBody.coords}]` : ''} : même toute la flotte posée ne bat pas les vagues cochées. Choisis un autre corps de départ en haut.`); openAnomSim(); return; }
             say(true, `Composition proposée : ${fmtFull(a.n)} vaisseaux · pertes ${fmtUnit(a.lost)} MSU − recyclé ${fmtUnit(a.recycled)} + deutérium ${fmtUnit(a.fuelMsu)} MSU${a.risk ? ` + risque PvP ${fmtUnit(a.risk)} MSU` : ''} = coût net ${fmtUnit(a.cost)} MSU${st.send ? '' : ' (distance supposée : quelques systèmes)'}`);
@@ -15238,6 +15465,72 @@
     body[data-oglbilan-menulayout="1"] #planetList.${NS}-pmList .${NS}-pmRes{display:none!important}
     body[data-oglbilan-menulayout="2"] #planetList.${NS}-pmList .smallplanet{grid-template-columns:60% auto}
     body[data-oglbilan-menulayout="2"] #planetList.${NS}-pmList .planet-name,body[data-oglbilan-menulayout="2"] #planetList.${NS}-pmList .planet-koords{opacity:0!important}
+    /* 1.3.22 (DeftFr, forme « G ») : image + activité en haut à gauche, puces de files sous les coordonnées, trois étages à droite des ressources (expéditions, banque, ghost) ; hauteur inchangée, menu moins large. Affichage normal ; téléphone compris depuis la 1.3.47. */
+    /* 1.3.51 (DeftFr « applique ici ») : même forme et même style pour les trois affichages (Tout, Coordonnées, Ressources). */
+    @media all{
+    @media (hover:none){body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar{height:auto}}
+    body[data-oglbilan-menulayout].${NS}-pmOn #planetbarcomponent #myPlanets,body[data-oglbilan-menulayout].${NS}-pmOn #planetbarcomponent #myWorlds{width:262px!important}
+    body[data-oglbilan-menulayout].${NS}-pmOn #bannerskyscrapercomponent,body[data-oglbilan-menulayout].${NS}-pmOn #bannerSkyscrapercomponent{margin-left:calc(132px + var(--ob-fleetW,0px))!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet{grid-template-columns:154px minmax(0,1fr)}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetPic{width:29px!important;height:29px!important;top:1px!important;left:3px!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .icon-moon{width:26px!important;height:26px!important;top:2px!important;left:4px!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-koords{left:36px!important;top:5px!important;width:58px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-name{left:36px!important;top:21px!important;width:58px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink:has(.${NS}-pmQueue) .planet-name{display:none!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue{left:6px!important;right:auto;top:29px;transform:none;display:flex;gap:3px;height:7px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmRes{right:19px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink .${NS}-pmRes{right:19px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges{right:1px;top:2px;height:36px;width:auto;min-width:17px;display:grid;grid-template-rows:repeat(3,12px);grid-auto-flow:column;grid-auto-columns:17px;direction:rtl;gap:0;justify-items:center;align-items:center;flex-wrap:nowrap}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink .${NS}-pmBadges{width:auto}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i{font-size:10px!important;line-height:12px!important;direction:ltr}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmExch{grid-row:1;grid-column:1;font:800 11px/12px var(--ob-font)!important;text-align:center}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmBank{grid-row:2;grid-column:1}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmGhost{grid-row:3;grid-column:1}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmDock{grid-row:2;grid-column:2}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmMove{grid-row:3;grid-column:2}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge{left:-3px;top:-3px;bottom:auto;width:auto;min-width:10px;padding:0 2px;font:bold 10px/13px var(--ob-font)}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge.${NS}-pmAgeM{left:154px}
+    /* 1.3.26 (DeftFr, style 3 « liste continue ») : plus de cartes, séparateurs fins, surlignage en dégradé, files en petits traits. */
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList{background:linear-gradient(180deg,var(--ob-bg1),var(--ob-bg0));padding:5px 0 3px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet::after{content:"";position:absolute;left:3px;right:3px;bottom:-2px;height:1px;background:var(--ob-line);pointer-events:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet:last-of-type::after{display:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet:not(.smallplanet ~ .smallplanet)::before{content:"";position:absolute;left:3px;right:3px;top:-2px;height:1px;background:var(--ob-line);pointer-events:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink,body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink{background:none;box-shadow:none;border-radius:8px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink{border-radius:0 8px 8px 0;box-shadow:inset 1px 0 0 var(--ob-line)}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink:hover,body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink:hover{background:color-mix(in srgb,var(--ob-text) 6%,transparent);box-shadow:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink.active,body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink.active{background:linear-gradient(90deg,color-mix(in srgb,var(--ob-accent) 24%,transparent),transparent);box-shadow:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink.active .planet-koords{color:var(--ob-accent)!important}
+    /* 1.3.39 : liserés d'état rétablis (ghost programmé en orange, destination), effacés par le retrait des contours ci-dessus. */
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmGhostOn{box-shadow:inset 0 0 0 2px #e67e22!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet.${NS}-pmDest .planetlink,body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet.${NS}-pmDestM .moonlink{box-shadow:inset 0 0 0 2px var(--ob-accent2)!important;background:color-mix(in srgb,var(--ob-accent2) 14%,transparent)}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-koords{font-weight:600!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge{border:0;background:var(--ob-bg0);border-radius:6px;left:0;top:-2px;font:bold 11px/14px var(--ob-font);min-width:12px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue i{width:9px;height:4px;border-radius:2px;box-shadow:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue i[data-on]{border-radius:2px;box-shadow:none}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue{top:31px;height:4px}
+    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide{left:1px;width:260px}
+    /* 1.3.44 (DeftFr « prochain point ») : barres du haut et récapitulatif du bas dans le style de la liste. */
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar{background:none;border:0;border-radius:0;box-shadow:none;margin:0 0 3px;height:28px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar:before{display:none}
+    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide{border-radius:var(--ob-r);background:linear-gradient(180deg,var(--ob-bg1),var(--ob-bg0));box-shadow:none}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap{background:linear-gradient(180deg,var(--ob-bg1),var(--ob-bg0));box-shadow:inset 0 0 0 1px var(--ob-line)}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext,body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcTodo{background:none;border:0;border-left:1px solid var(--ob-line);border-radius:0;padding:2px 0 2px 6px}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext:hover,body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcTodo:hover{background:color-mix(in srgb,var(--ob-text) 6%,transparent);border-color:var(--ob-line)}
+    /* 1.3.45 (DeftFr « regrouper les deux, sur deux lignes ») : compteur de planètes et barre d'icônes soudés à la liste en un seul bloc (mesuré sur Orion). */
+    body[data-oglbilan-menulayout].${NS}-pmOn #countColonies{margin-bottom:1px!important}
+    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide{left:0;width:262px;border-radius:12px 12px 0 0;border-bottom:0;background:var(--ob-bg1);box-shadow:none}
+    body[data-oglbilan-menulayout].${NS}-pmOn #planetList.${NS}-pmList{border-top:0;border-radius:0 0 12px 12px;padding-top:2px;box-shadow:none}
+    body[data-oglbilan-menulayout].${NS}-pmOn #planetList.${NS}-pmList:before{display:none}
+    /* 1.3.48 (DeftFr « aligne les icônes, et la taille ») : les deux barres du haut partagent la même grille de colonnes et la même taille d'icône. */
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide{display:grid;grid-template-columns:repeat(var(--ob-tbN,7),1fr);justify-items:center;align-items:center;gap:0;padding:0 2px;box-sizing:border-box}
+    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide .${NS}-evCount{grid-column:1/calc(var(--ob-tbN,7) - 2);justify-self:stretch;padding-left:8px}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar button,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide button{width:30px;height:28px;padding:0;font-size:18px!important}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar button svg,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide button svg{width:18px;height:18px}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext{grid-template-columns:28px 1fr;gap:5px}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-eSprite.sprite{width:28px!important;height:28px!important}body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-eLfSprite.lifeformsprite{zoom:.35}body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-eIcon,body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext img{width:28px;height:28px}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-rcName{display:-webkit-box!important;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis}
+    body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-rcKind{font-size:0!important;letter-spacing:0}body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext .${NS}-rcKind::after{content:attr(data-k);font-size:9px}
+    }
     .${NS}-fTimes{display:inline-flex;gap:10px;align-items:center;margin-left:auto;color:#85c1d3}.${NS}-fTimes b{color:#fff;font-weight:400}.${NS}-fTimes small{color:var(--ob-dim)}
     `;
     (function installFleetsaveCss() { const s = document.createElement('style'); s.textContent = FLEETSAVE_CSS; document.head.appendChild(s); })();
@@ -15661,13 +15954,22 @@
         box.querySelector('[data-envx-none]')?.addEventListener('click', () => { distSave([]); if (envoisQuiet()) distDots(); openEnvoisDist(); });
     }
     /* 1.2.280 (DeftFr : « quand je clique sur Expéditions, ça m'envoie page raccourcis ») : réglages des expéditions sous la liste. */
+    /* 1.3.11 (DeftFr) : expéditions programmées sur la série / créneaux d'expédition du compte, en bleu comme les compteurs du menu. */
+    function exchTotalHtml() {
+        let order = []; try { order = (exchState().planets || []).map(String); } catch { order = []; }
+        const tot = order.reduce((a, id) => a + exchLimit(id), 0), inf = order.filter(id => !exchLimit(id)).length;
+        const slots = num(pmLoad(`${STORE_KEY}:fleetInfo`, {}).expeSlots);
+        const over = slots > 0 && tot > slots, under = slots > 0 && tot < slots && !inf;
+        const tip = `${tot} expédition${tot > 1 ? 's' : ''} programmée${tot > 1 ? 's' : ''} sur ${order.length} astre${order.length > 1 ? 's' : ''}${inf ? ` · ${inf} astre${inf > 1 ? 's' : ''} sans limite (∞)` : ''}${slots ? ` · ${slots} créneaux d’expédition${over ? ` : ${tot - slots} de trop` : under ? ` : il en reste ${slots - tot} à programmer` : ''}` : ' · créneaux inconnus : ouvre la page Flotte'}`;
+        return `<span class="${NS}-envExTot${over ? ` ${NS}-envExOver` : ''}" data-envx-total title="${esc(tip)}">${tot}${inf ? '+∞' : ''}${slots ? ` / ${slots}` : ''} expé</span>`;
+    }
     function openEnvoisExpe() {
         envoisCur = 'expe';
         let exN = 0; try { exN = (exchState().planets || []).length; } catch { exN = 0; }
         const s0 = settings(); const val = /%/.test(s0.expeValue || '') ? s0.expeValue : parseNumber(s0.expeValue || '') > 0 ? fmtFull(parseNumber(s0.expeValue)) : '';
         const kOff = keysOffAll(); /* 1.2.296 (DeftFr) : l'image du vaisseau active ou désactive son raccourci. */
         const keys = [['expeSC', 'petit transporteur', 202], ['expeLC', 'grand transporteur', 203], ['expePF', 'éclaireur', 219]].map(([id, l, sid]) => `<span class="${NS}-envShipKey${kOff[id] ? ` ${NS}-envShipOff` : ''}"><button type="button" data-envx-shipkey="${id}" title="${esc(l)} : ${kOff[id] ? 'raccourci désactivé, clic pour l’activer' : 'raccourci actif, clic pour le désactiver'}">${shipIcon(sid)}</button>${kOff[id] ? '<small>désactivé</small>' : envKeyInput(id)}</span>`).join('');
-        const html = `${envoisListHtml('')}<div class="${NS}-envCard"><div class="${NS}-envHead"><b>✦ Expéditions</b><small>position 16 · composition automatique</small></div>
+        const html = `${envoisListHtml('')}<div class="${NS}-envCard"><div class="${NS}-envHead"><b>✦ Expéditions${exchTotalHtml()}</b><small>position 16 · composition automatique</small></div>
             <div class="${NS}-setRow"><label>Vaisseaux et touches <small>touche une image pour activer ou désactiver son raccourci</small></label><span class="${NS}-envKeys ${NS}-envShips">${keys}</span></div>
             <div class="${NS}-setRow"><label>Astres de la série <small>les astres d’où partent tes expéditions, et combien par astre</small></label><span><button type="button" class="${NS}-pillBtn active" data-envx-pick>Choisir dans le menu ⛓ ${exN}</button></span></div>
             <div class="${NS}-setRow"><label>Butin visé <small>vide = calcul automatique, maximum actuel ${fmtFull(expeditionMax().max)} ; sinon une valeur ou un % du palier</small></label><span><input type="text" class="${NS}-num ${NS}-wide" data-envx="expeValue" value="${esc(val)}" placeholder="${fmtFull(expeditionMax().max)}"></span></div>
@@ -15778,22 +16080,50 @@
     }
     // D5. Porte de saut : boutons Tout / Inverser / Sauf gardés (limiteur lune) dans la boîte de la porte.
     function jumpgateRows() { return [...document.querySelectorAll('#jumpgate .ship_input_row input[id^="ship_"]')].map(inp => ({ inp, id: Number(inp.id.replace('ship_', '')), max: num(inp.getAttribute('rel')) || num(inp.max) })); }
+    /* 1.3.59 (DeftFr) : limiteur de la porte de saut activable dans la boîte elle-même (réglage à part, `jgOff`). */
+    function jumpgateKeep() { const st = limiterState(); return st.jgOff ? {} : (st.jumpgate || {}); }
     function jumpgateSet(mode) {
-        const lst = limiterState(); const keep = Object.keys(lst.jumpgate || {}).length ? lst.jumpgate : (lst.moon || {});
+        /* 1.3.58 (DeftFr) : seule la colonne « Porte de saut » des limiteurs compte, et elle s'applique à tout (plafond = disponible − à garder). */
+        const keep = jumpgateKeep();
         for (const r of jumpgateRows()) {
-            let v = mode === 'all' ? r.max : mode === 'reverse' ? Math.max(0, r.max - num(r.inp.value)) : mode === 'keep' ? Math.max(0, r.max - num(keep[r.id])) : 0;
+            const cap = Math.max(0, r.max - num(keep[r.id]));
+            let v = mode === 'all' || mode === 'keep' ? cap : mode === 'reverse' ? Math.max(0, cap - num(r.inp.value)) : 0;
             r.inp.value = v;
             r.inp.dispatchEvent(new Event('change', { bubbles: true }));
         }
+    }
+    /* Plafonne chaque case de la porte de saut, quelle que soit la façon dont elle a été remplie (saisie, bouton du jeu). */
+    function jumpgateClamp() {
+        if (jumpgateClamp.busy) return; jumpgateClamp.busy = true;
+        try {
+            const keep = jumpgateKeep();
+            for (const r of jumpgateRows()) {
+                const k = num(keep[r.id]);
+                /* pastille « garde n » à côté de la quantité, comme sur la page Flotte */
+                /* 1.3.63 (DeftFr) : à droite de la case, comme sur la page Flotte : « −100k » en jaune, sans cadre. */
+                const cell = r.inp.closest('td');
+                if (cell) { let b = cell.querySelector(`.${NS}-jgKeep`); if (k) { if (!b) { b = document.createElement('i'); b.className = `${NS}-jgKeep`; cell.appendChild(b); } const kept = Math.min(k, r.max); const tx = `−${fmtUnit(kept).replace(/<[^>]+>/g, '').replace(/\s+/g, '')}`; if (b.textContent !== tx) { b.textContent = tx; b.title = `${fmtFull(kept)} gardés sur place (limiteur de la porte de saut)`; } } else b?.remove(); }
+                if (!k) { r.inp.title = ''; continue; }
+                const cap = Math.max(0, r.max - k);
+                r.inp.title = `Limiteur porte de saut : ${fmtFull(k)} gardés ici, ${fmtFull(cap)} au plus`;
+                if (num(String(r.inp.value).replace(/\D/g, '')) > cap) { r.inp.value = cap; r.inp.dispatchEvent(new Event('change', { bubbles: true })); }
+            }
+        } catch (e) { logError('porte de saut : limiteur', e); }
+        jumpgateClamp.busy = false;
     }
     function installJumpgate() {
         const form = document.querySelector('#jumpgateForm, #jumpgate');
         if (!form || form.querySelector(`.${NS}-jg`)) return;
         const bar = document.createElement('div');
         bar.className = `${NS}-jg`;
-        bar.innerHTML = `<span>Bilan</span><button type="button" data-jg="all">Tout</button><button type="button" data-jg="reverse">Inverser</button><button type="button" data-jg="keep" title="Tout sauf les vaisseaux à garder sur la lune (limiteur)">Sauf gardés</button><button type="button" data-jg="none">Rien</button>`;
+        bar.innerHTML = `<span>Bilan</span><button type="button" data-jg="all" title="Tous les vaisseaux, moins ceux à garder (limiteur, colonne Porte de saut)">Tout</button><button type="button" data-jg="reverse">Inverser</button><button type="button" data-jg="none">Rien</button><span class="${NS}-fSet ${NS}-jgSet"><label title="Garde sur place les vaisseaux de la colonne « Porte de saut » des limiteurs">Limiteur vaisseaux PDS <input type="checkbox" data-jg-lim${limiterState().jgOff ? '' : ' checked'}></label></span>`;
+        bar.querySelector('[data-jg-lim]').addEventListener('change', e => { const st = limiterState(); if (e.target.checked) delete st.jgOff; else st.jgOff = true; saveLimiter(st); jumpgateClamp(); });
         bar.addEventListener('click', e => { const b = e.target.closest('[data-jg]'); if (b) jumpgateSet(b.dataset.jg); });
         (form.querySelector('.ship_selection_table') || form).prepend(bar);
+        const gate = document.getElementById('jumpgate') || form;
+        const later = () => { setTimeout(jumpgateClamp, 0); setTimeout(jumpgateClamp, 120); };
+        ['change', 'input', 'keyup', 'click'].forEach(t => gate.addEventListener(t, later, true));
+        later();
     }
     const phalanxAge = () => document.querySelectorAll(`.${NS}-phx`).forEach(el => { el.textContent = ` · il y a ${Math.trunc((Date.now() - num(el.dataset.at)) / 1000)} s`; });
     // Phalange : compteur « il y a n s » dans le titre de la boîte, pour savoir si la lecture est fraîche.
@@ -16048,6 +16378,7 @@
     .${NS}-envGen .${NS}-limGrid{grid-template-columns:28px repeat(3,minmax(0,1fr));width:100%;box-sizing:border-box;gap:3px 5px;padding:6px 4px;margin:0}.${NS}-envGen .${NS}-limCell input{width:100%!important;min-width:0;box-sizing:border-box}.${NS}-envGen .${NS}-limHead b{font-size:10px;white-space:nowrap}.${NS}-envGen .${NS}-limCopy .${NS}-pillBtn{min-width:0;padding:1px 5px}.${NS}-envGen .${NS}-limLabel img,.${NS}-envGen .${NS}-limLabel>*{max-width:26px;max-height:26px}
     .${NS}-envFsFold{margin:6px 0}.${NS}-envFsFold .${NS}-envFs{border-top:0;padding:4px 0 0}
     .${NS}-envShips{gap:10px!important}.${NS}-envShipKey{display:inline-flex;align-items:center;gap:5px}.${NS}-envShipKey>button{width:44px;height:44px;padding:2px;border:2px solid #5fd35f;border-radius:var(--ob-rs);background:var(--ob-bg0);cursor:pointer;box-shadow:0 0 6px rgba(95,211,95,.45)}.${NS}-envShipKey>button>*{width:100%!important;height:100%!important;display:block;border-radius:var(--ob-rx)}.${NS}-envShipKey.${NS}-envShipOff>button{border-color:var(--ob-line);box-shadow:none;opacity:.45}.${NS}-envShipKey small{color:var(--ob-muted)}
+    .${NS}-envExTot{display:inline-block;margin-left:8px;padding:0 8px;border-radius:9px;border:1px solid #4d9bff;background:rgba(77,155,255,.14);color:#7fb4ff;font:800 11px/16px var(--ob-font);font-variant-numeric:tabular-nums;vertical-align:middle;cursor:help}.${NS}-envExTot.${NS}-envExOver{border-color:#f0b44c;background:rgba(240,180,76,.14);color:#f0b44c}
     .${NS}-envRow{cursor:pointer}.${NS}-envRow:hover>span>b{color:var(--ob-accent)}.${NS}-envRow.${NS}-envSel{background:color-mix(in srgb,var(--ob-accent) 10%,transparent);box-shadow:inset 2px 0 0 var(--ob-accent)}.${NS}-envChain{font-style:normal;font-size:11px;color:var(--ob-text2);border:1px solid var(--ob-line2);border-radius:10px;padding:1px 7px;white-space:nowrap}.${NS}-envCard{border:1px solid var(--ob-line);border-radius:var(--ob-rs);padding:8px}.${NS}-envHead{display:flex;flex-direction:column;gap:2px;padding-bottom:6px;border-bottom:1px solid var(--ob-line)}.${NS}-envHead small{color:var(--ob-accent);font-size:11px}.${NS}-envEx{display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end}.${NS}-envAdd{border-style:dashed}.${NS}-envKeys{display:flex!important;flex-wrap:wrap;gap:4px 12px}.${NS}-envKey{white-space:nowrap}.${NS}-envKey{font-size:11px;color:var(--ob-text2)}.${NS}-envKey kbd{display:inline-block;min-width:18px;padding:1px 5px;margin-right:3px;border:1px solid var(--ob-line2);border-radius:var(--ob-rx);background:var(--ob-bg0);color:#fff;text-align:center;text-transform:uppercase;font:700 11px var(--ob-font)}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-envCard .${NS}-setRow{display:block;padding:7px 0}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-envCard .${NS}-setRow>label{display:block;color:var(--ob-muted);font-size:11px;margin-bottom:5px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-envCard .${NS}-setRow>span{display:block;max-width:none;text-align:left}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-envCard :is(.${NS}-tiles,.${NS}-envEx,.${NS}-setRow>span>label){justify-content:flex-start}.${NS}-envCard .${NS}-setRow>label>small{display:inline;margin-left:6px}
     .${NS}-keysMineRow{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--ob-line)}.${NS}-keysMineRow>i{font-style:normal;font-size:16px;width:22px;text-align:center}.${NS}-keysMineRow>span{flex:1;min-width:0;text-align:left}.${NS}-keysMineRow small{display:block;color:var(--ob-dim);font-size:10px}
     .${NS}-keysMineRow kbd{min-width:24px;padding:2px 6px;border:1px solid var(--ob-line2);border-radius:var(--ob-rx);background:var(--ob-bg0);color:#fff;text-align:center;text-transform:uppercase;font:700 11px var(--ob-font)}.${NS}-keysMineRow button{border:0;background:none;color:var(--ob-text2);cursor:pointer;font-size:14px;padding:2px 4px}.${NS}-keysMineRow button:hover{color:var(--ob-accent)}
@@ -16057,6 +16388,9 @@
     .${NS}-jg button{background:var(--bi-panel2,var(--ob-bg1));border:1px solid var(--bi-border,var(--ob-bg2));border-radius:var(--ob-rs);color:var(--ob-text);padding:0 10px;line-height:22px;cursor:pointer;font:11px var(--ob-font)}
     .${NS}-jg button:hover{border-color:var(--bi-accent)}
     .${NS}-jg button:hover{color:var(--bi-accent)}
+    .${NS}-jgSet{margin-left:auto;display:inline-flex}.${NS}-jgSw{display:inline-flex;align-items:center;gap:6px;margin-left:auto;cursor:pointer;color:var(--ob-text2)}.${NS}-jgSw input{appearance:none;-webkit-appearance:none;width:30px;height:16px;border-radius:9px;background:var(--ob-line2);position:relative;cursor:pointer;margin:0;transition:background .2s}.${NS}-jgSw input::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:left .2s}.${NS}-jgSw input:checked{background:var(--ob-accent)}.${NS}-jgSw input:checked::after{left:16px}
+    #jumpgate .ship_txt_row p{margin-top:0;margin-bottom:0;margin-left:33px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;letter-spacing:-.2px}#jumpgate .ship_txt_row{padding-right:0!important}#jumpgate .ship_txt_row p .quantity::before{content:"\\A";white-space:pre}
+    #jumpgate td.ship_input_row{white-space:nowrap}.${NS}-jgKeep{font-style:normal;margin-left:4px;color:#f0d24c;font:700 10.5px/1 var(--ob-font);white-space:nowrap;cursor:help}
 
 
 
@@ -16205,7 +16539,8 @@
             // Cloche : alerte à la fin de l'élément en cours.
             const pid = document.querySelector('meta[name="ogame-planet-id"]')?.content || '', coords = document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '';
             const what = [boxEl.querySelector('th, .boxTitle')?.textContent, boxEl.querySelector('.content .level')?.textContent].map(s => (s || '').trim().replace(/\s+/g, ' ')).filter(Boolean).join(' ') || 'Construction';
-            (boxEl.querySelector('.content th') || boxEl.querySelector('.content tr:first-child td') || boxEl).appendChild(notifBell(`pb-${pid}-${boxEl.id}`, Date.now() + first * 1000, `[${coords}] ${what} : terminé`));
+            /* 1.3.60 (DeftFr) : à côté de l'heure de fin, comme pour la ligne « file ». */
+            (host.querySelector(`.${NS}-timeBox:not([data-queue])`) || boxEl.querySelector('.content th') || boxEl.querySelector('.content tr:first-child td') || boxEl).appendChild(notifBell(`pb-${pid}-${boxEl.id}`, Date.now() + first * 1000, `[${coords}] ${what} : terminé`));
         });
         /* 1.2.267 (DeftFr) : cloche sur la ligne « file » : alerte à la fin de toute la file. */
         try {
@@ -16230,6 +16565,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.73', '29/12/2026', [['new', 'Menu des planètes : nouvelle présentation en liste continue, sur PC et téléphone. À droite de chaque astre, trois étages : todolist, allers, retours, avec de vraies flèches ; carte de la construction au survol.'], ['new', 'Marques de joueur : Allié, Cible, Menace, Farm, À surveiller, Flotteur, Mineur, Commerce. Les joueurs déjà marqués gardent la marque la plus proche.'], ['new', 'Tableau des espionnages : une cible déjà en cours d’attaque a une ligne orangée et une pastille ⚔ avec le temps avant l’impact ; butin en jauge, âge en pastille.'], ['new', 'Porte de saut : interrupteur « Limiteur » dans la boîte, vaisseaux gardés affichés à côté de chaque quantité, toujours respectés même avec le bouton « tous les vaisseaux » du jeu.'], ['imp', 'Affichage : fiche joueur, tableaux des fenêtres et réglages dans le même style en liste continue ; barre des raccourcis en dock, par familles de couleurs ; séparateur de milliers dans les cases de nombre ; réglages allégés (plusieurs interrupteurs inutiles retirés).'], ['imp', 'Galaxie : rester appuyé sur une touche de déplacement, de rechargement ou de position suivante répète l’action, deux fois par seconde au plus.'], ['imp', 'Lien vers le simulateur de combat : tes bonus de formes de vie et ta classe d’alliance sont transmis.'], ['imp', 'Menu Flotte › Expéditions : compteur « expéditions programmées / créneaux ». La ligne « Série expé » de la page Flotte et la palette de commandes (Ctrl+K) sont retirées.'], ['fix', 'Simulateur d’anomalie : le deutérium compte le temps de stationnement et la vitesse de chaque vaisseau, comme le jeu.'], ['fix', 'Todolist : la pastille passe bien au vert une fois le nécessaire envoyé ou arrivé ; la lune a sa propre pastille.'], ['fix', 'Page Flotte : les ressources présélectionnées restent chargées quand tu modifies le nombre de vaisseaux ; plus rien ne dépasse du cadre.'], ['fix', 'Menu des planètes : un retour n’est affiché que lorsque la flotte revient vraiment ; expéditions et attaques visibles pendant l’aller.'], ['fix', 'Gains : la tuile de total à côté du camembert compte les expéditions seules ; import d’un fichier d’export sans extension possible sur téléphone.']]],
         ['Bêta 1.3.0', '28/12/2026', [['new', 'Chantier spatial : bouton « Optimisation de la flotte ». Il classe les prochaines recherches (classiques et formes de vie) selon ce qu’elles apportent à toute ta flotte pour leur coût, et donne la meilleure étape de chaque vaisseau.'], ['new', 'Optimisation : colonne « Tech rentable dès », qui dit à partir de quelle flotte une recherche coûte moins cher que des vaisseaux.'], ['new', 'Anomalies : une cloche sur chaque carte de mission remplace l’alerte automatique. Rien ne sonne tant que tu ne l’as pas allumée ; allumée, elle prévient à la fin de la mission, puis 15 min avant la perte des récompenses.'], ['imp', 'Affichage : nouveau dessin des icônes, des couleurs de mission, des vignettes de technologies et de la page Flotte ; barre de touches nette sur téléphone ; barre de résumé des anomalies à sa place quand une récompense attend.'], ['imp', 'PTRE : la liaison est en pause. OGNova n’envoie plus rien à PTRE en attendant l’accord de son administrateur ; ta clé reste enregistrée.'], ['imp', 'Page Flotte : les touches 2 à 9 (fraction des vaisseaux ou des ressources) sont retirées. Offre de la boutique : la croix d’OGNova qui la masquait est retirée.'], ['fix', 'Distances : les systèmes vides ou inactifs sont comptés partout comme dans le jeu (Ghost à l’heure vers une lune, tri des cibles de la galaxie, carburant du simulateur d’anomalies).'], ['fix', 'Une flotte rentrée n’est plus comptée à la fois en vol et à quai.'], ['fix', 'Anomalies : le coût en lithium suit entre PC et téléphone, et une récompense faite seulement de vaisseaux affiche sa valeur et son gain net.'], ['fix', 'Optimisation : une recherche de forme de vie remplacée n’est plus proposée, et la réduction du centre de recherche est comptée.']]],
         ['Bêta 1.2.400', '28/12/2026', [['new', 'Optimisation : dans Recherche, la technologie de combat et la technologie de vitesse à monter en premier, puis le plan des prochains niveaux (force gagnée, coût en MSU, même force en vaisseaux), d’après ta vraie composition de flotte et de défenses.'], ['new', 'Chantier spatial : chaque vaisseau a son bouton ⚖, qui montre ce qui améliore sa vitesse, sa puissance et son fret (recherches classiques et recherches de formes de vie actives), en étapes successives, avec un plan « Tout compris » et la comparaison avec l’achat de vaisseaux.'], ['new', 'Réseau de recherche et Technologie hyperespace : bouton « Optimisation » dans leur fiche. Usine de robots, chantier spatial et nanites : ordre des niveaux selon le temps gagné par MSU dépensé. Niveau cumulé des laboratoires affiché dans la fiche de chaque technologie.'], ['new', 'Anomalies : alerte (son et notification) quand la récompense finale est disponible, bandeau tant qu’elle est à collecter, et dernier rappel 15 minutes avant sa disparition.'], ['new', 'Bandeau des évènements au-dessus du menu : Import/Export, Commissaire, Orion (bleu : anomalie en cours, vert : récompense à collecter).'], ['new', 'Vue Empire, nouvel onglet « Records » : plus grosses trouvailles d’expédition et d’anomalie avec leur date, par ressource et par vaisseau. Import possible depuis un fichier d’export, bouton « Image » pour les partager. Les records suivent la synchronisation et la sauvegarde.'], ['new', 'Gains : les lignes Expéditions et Anomalies du tableau Détail se déplient pour séparer ressources trouvées, vaisseaux gagnés et vaisseaux perdus. Un second camembert montre ces parts, et une tuile donne les MSU des anomalies.'], ['new', 'Empire › Production : items actifs avec leur durée restante, ceux du compte sur une ligne et ceux de chaque planète dans une colonne (notés à ton passage sur la Vue générale).'], ['new', 'Nouvelle fiche joueur, plus lisible : scores nommés, Flotte et Défense séparées, marqueurs en icônes. L’épingle sert à marquer un joueur ; un clic sur son pseudo au classement ou en galaxie ouvre sa fiche sur le côté. Depuis les Marques, une flèche ramène de la fiche à la liste.'], ['new', 'Avec une clé PTRE : positions connues de ton équipe et niveau d’astrophysique du joueur, donc son nombre maximum de planètes.'], ['new', 'Raccourcis : deux touches (J et K, modifiables) pour sauter d’un astre choisi au précédent ou au suivant, sans envoi.'], ['imp', 'Une position espionnée est signalée sur la fiche du joueur, et le bouton passe en rouge quand les sondes ne partent pas.'], ['fix', 'Série d’expéditions : les expéditions encore en vol sont mieux comptées, le nombre voulu n’est plus dépassé.'], ['fix', 'Expéditions : le bloc « Ghost à l’heure » est replié après L, S ou F, pour ne plus transformer l’envoi en Voyage.'], ['fix', 'Menu des planètes : le fret d’une flotte rentrée s’ajoute au stock de l’astre sans visite, y compris entre PC et téléphone.'], ['fix', 'Page Flotte : transporteurs nécessaires affichés même sans vaisseau sur l’astre.'], ['fix', 'iPhone et iPad : le volet des réglages ne bouge plus au zoom.'], ['imp', 'Affichage : classement en lignes plus basses, tableau d’espionnage plus lisible, carte Économie du bilan réorganisée, volet de droite qui ne recouvre plus le menu des planètes, barre du haut regroupée.']]],
         ['Bêta 1.2.302', '27/12/2026', [['fix', 'Todolist : les niveaux du centre de contrôle prévus sur une planète ne sont plus effacés en visitant une planète plus avancée.'], ['fix', 'Todolist : la fenêtre ne remonte plus en haut quand on retire un niveau ou qu’on modifie le convoi.'], ['fix', 'Todolist : les bâtiments du centre de contrôle ont leur icône.']]],
