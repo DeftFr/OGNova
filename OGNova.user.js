@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.73
+// @version      1.3.80
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -65,7 +65,7 @@
         if (!(window.matchMedia && matchMedia('(hover: none)').matches) || document.querySelector('meta[name="viewport"]')) return;
         const z = JSON.parse(localStorage.getItem('oglBilan:zoom') || 'null'); const sw = window.screen && window.screen.width;
         const m = document.createElement('meta'); m.name = 'viewport'; m.dataset.ognova = '1';
-        if (!z || !z.on || !(z.n > 0) || !(z.w > 0) || !sw || z.sw !== sw || !(z.w < z.n / 1.05)) {
+        if (!z || !z.on || !(z.n > 0) || !(z.w > 0) || !sw || z.sw !== sw || !(z.w < z.n / 1.05) || !(z.w >= z.n * 0.25)) { /* 1.3.78 : un zoom qui montre moins d'un quart de la page n'est pas repris */
             /* 1.2.268 (fluidité) : sans zoom mémorisé, la dernière largeur de page connue est posée d'emblée : la page ne se redessine plus à une autre largeur après son premier affichage. */
             const v = JSON.parse(localStorage.getItem('oglBilan:vw') || 'null'); if (!v || !(v.n >= 1000) || !(v.n <= 4000) || !sw || v.sw !== sw) return;
             m.dataset.early = String(v.n); m.content = `width=${v.n}`;
@@ -2266,7 +2266,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.73';
+    const VERSION = '1.3.80';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -2935,7 +2935,7 @@
 
     // Barre des vues à consulter (comme InfoCompte) : ce qui a été lu, quand, et un lien vers chaque page.
     /* 1.3.53 (DeftFr) : la barre des pages lues n'apparaît en tête de l'aperçu que s'il manque une lecture (jamais lue ou en erreur). */
-    function sourcesIfMissing() { try { const h = sourcesBar(); return /-src-(missing|error)\b/.test(h) ? h : ''; } catch (e) { logError('sources', e); return ''; } }
+    function sourcesIfMissing() { try { const h = sourcesBar(); /* 1.3.79 (Ponycorn) : Actualiser et Empire restent toujours ; les tuiles seulement s'il manque une lecture. */ return /-src-(missing|error)\b/.test(h) ? h : h.replace(new RegExp(`<div class="${NS}-srcGrid">[\\s\\S]*$`), '</div>'); } catch (e) { logError('sources', e); return ''; } }
     function sourcesBar() {
         const emp = loadEmpire(), prodMap = loadProd(), flight = loadFlight(), li = lithiumProd(), scores = loadStore().scores || {}, lf = loadLfLevels();
         const bodies = Object.values(emp?.bodies || {});
@@ -5151,6 +5151,16 @@
     .${NS}-clsBig{width:24px;height:24px}
     .${NS}-cls-explorer{background:#1f3a52}.${NS}-cls-warrior{background:#4a2b21}.${NS}-cls-miner{background:#3f3a1a}
     .${NS}-ships .${NS}-lost{border-color:#4a3326}
+    /* 1.3.74 (DeftFr) : fenêtre des gains en un seul panneau continu. Limité aux éléments qui suivent la barre de l'historique. */
+    .${NS}-histBar~.${NS}-topRow{display:grid!important;grid-template-columns:1fr 1fr;gap:0;margin:0 0 4px;border-bottom:1px solid var(--ob-line)}
+    .${NS}-histBar~.${NS}-topRow>.${NS}-chips{grid-column:1/-1;order:-1;display:grid;grid-template-columns:repeat(4,1fr);gap:0;margin:0;border-top:1px solid var(--ob-line);border-bottom:1px solid var(--ob-line)}
+    .${NS}-histBar~.${NS}-topRow .${NS}-chip{border:0;border-radius:0;background:none;box-shadow:inset 2px 0 0 var(--acc,var(--ob-accent-dim));padding:8px 12px}.${NS}-histBar~.${NS}-topRow .${NS}-chip b{font-size:17px}
+    .${NS}-histBar~.${NS}-topRow>.${NS}-pieBox{background:none;border:0;border-radius:0;padding:12px 6px}.${NS}-histBar~.${NS}-topRow>.${NS}-pieBox+.${NS}-pieBox{border-left:1px solid var(--ob-line);padding-left:16px}.${NS}-histBar~.${NS}-topRow:not(:has(.${NS}-pie2))>.${NS}-pieBox{grid-column:1/-1}
+    .${NS}-histBar~.${NS}-card{background:none;border:0;border-top:2px solid var(--ob-line2);border-radius:0;padding:10px 0 0;margin:14px 0 0}.${NS}-histBar~.${NS}-topRow{border-bottom:0!important}.${NS}-histBar~.${NS}-topRow+.${NS}-card{margin-top:0}.${NS}-histBar~.${NS}-card .${NS}-cardHead h4{font-size:10px;letter-spacing:.08em}
+    .${NS}-histBar~.${NS}-card .${NS}-table{border:0;border-radius:0;background:none;padding:0}
+    .${NS}-histBar~.${NS}-card .${NS}-ships{gap:0;margin:4px 0 0;border-top:1px solid var(--ob-line)}.${NS}-histBar~.${NS}-card .${NS}-ship{border:0;border-radius:0;background:none;border-bottom:1px solid var(--ob-line);padding:4px 8px 4px 3px}
+    @media (min-width:700px){.${NS}-histBar~.${NS}-card .${NS}-ship:not(:nth-child(3n+1)){border-left:1px solid var(--ob-line)}}
+    @media (max-width:699px){.${NS}-histBar~.${NS}-topRow{grid-template-columns:1fr}.${NS}-histBar~.${NS}-topRow>.${NS}-chips{grid-template-columns:1fr 1fr}.${NS}-histBar~.${NS}-topRow>.${NS}-pieBox+.${NS}-pieBox{border-left:0;padding-left:6px;border-top:1px solid var(--ob-line)}}
     /* Charte « cartes » (DeftFr) : chaque ligne est une carte fine encadrée, le tableau est dans un cadre global. */
     .${NS}-table{width:100%;border-collapse:separate;border-spacing:0 3px;padding:4px 6px;border:1px solid var(--ob-line2);border-radius:var(--ob-rs);background:var(--ob-bg1)}
     .${NS}-table th{font-weight:normal;color:var(--ob-dim);text-align:right;padding:2px 7px 4px;border-bottom:0;white-space:nowrap;font-size:10px;text-transform:uppercase;letter-spacing:.04em}
@@ -5796,6 +5806,8 @@
         setTimeout(() => { try {
             const vv = window.visualViewport, sw = window.screen?.width; if (!vv || !sw || !m.isConnected || m.dataset.w !== w) return;
             const got = vv.width; if (!(got > 0) || Math.abs(got / zoom.w - 1) < 0.04) return; /* bon zoom */
+            /* 1.3.78 (Ponycorn) : après trois essais toujours loin du compte : on efface zoom mémorisé et étalonnage, page entière. */
+            if (n >= 2 && Math.abs(got / zoom.w - 1) > 0.3) { m.content = w; localStorage.removeItem(ZOOM_CAL_KEY); localStorage.removeItem(ZOOM_KEY); return; }
             if (n > 0 && Math.abs(got / prev - 1) < 0.01) return; /* la correction n'a rien changé : on n'insiste pas */
             const cal = zoom.z * got / sw; if (!(cal > 0.2 && cal < 5)) return;
             localStorage.setItem(ZOOM_CAL_KEY, String(Math.round(cal * 1000) / 1000));
@@ -5812,19 +5824,37 @@
         let z = null; try { z = JSON.parse(localStorage.getItem(ZOOM_KEY) || 'null'); } catch { /* rien */ }
         const sw = window.screen?.width;
         const zw = z && (num(z.w) || (z.z > 0 ? sw / z.z : 0)); // largeur visible mémorisée (anciennes mémoires : déduite de l'échelle)
-        if (!z || !sw || z.sw !== sw || !(zw > 0) || !(zw < need / 1.05)) return null; // autre orientation, ou page entière : rien à reprendre
+        if (!z || !sw || z.sw !== sw || !(zw > 0) || !(zw < need / 1.05) || zw < need * 0.25) return null; // autre orientation, ou page entière : rien à reprendre
         return { z: Math.min(5, Math.round(sw / zw * zoomCal() * 1000) / 1000), x: Math.max(0, num(z.x)), w: zw };
     }
     function installKeepZoom() {
         const vv = window.visualViewport; if (!TOUCH || !vv) return;
         let t = null;
-        const save = () => { if (!settings().keepZoom || !fitViewport.ready) return; const z = zoomNow(); if (z) localStorage.setItem(ZOOM_KEY, JSON.stringify({ ...z, on: true, n: num(fitViewport.need) })); };
+        const save = () => { if (!settings().keepZoom || !fitViewport.ready) return; const z = zoomNow(); if (z && !(z.w < num(fitViewport.need) * 0.25)) localStorage.setItem(ZOOM_KEY, JSON.stringify({ ...z, on: true, n: num(fitViewport.need) })); };
         const soon = () => { clearTimeout(t); t = setTimeout(save, 250); };
         vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon);
         window.addEventListener('pagehide', save);
         setTimeout(() => { fitViewport.ready = true; }, 2200); // pas avant que le zoom repris soit posé et vérifié
     }
     safe('zoom téléphone', installKeepZoom);
+    /* 1.3.79 (Ponycorn, téléphone) : page zoomée, une fenêtre du jeu se centre sur la page entière et s'ouvre hors de l'écran.
+       À son ouverture, elle est replacée dans la zone visible (une fois par ouverture). */
+    function installDialogInView() {
+        const vv = window.visualViewport; if (!TOUCH || !vv) return;
+        const place = () => {
+            if (!(vv.width < document.documentElement.clientWidth * 0.95)) return; /* page entière : le jeu place bien */
+            document.querySelectorAll('.ui-dialog').forEach(d => {
+                if (d.dataset.ognovaPlaced || d.offsetWidth === 0) return;
+                d.dataset.ognovaPlaced = '1';
+                const w = d.offsetWidth;
+                d.style.position = 'absolute';
+                d.style.top = `${Math.round(vv.pageTop + 8)}px`;
+                d.style.left = `${Math.round(vv.pageLeft + Math.max(4, (vv.width - w) / 2))}px`;
+            });
+        };
+        onDomChange('fenêtre du jeu dans la zone visible', () => { if (document.querySelector('.ui-dialog:not([data-ognova-placed])')) setTimeout(place, 60); });
+    }
+    safe('fenêtres du jeu sur téléphone', installDialogInView);
     /* 1.2.268 (fluidité) : un seul passage en attente par délai, au lieu d'un par appel. */
     const fitViewportSoon = () => { if (!TOUCH) return; const w = fitViewportSoon.w || (fitViewportSoon.w = {}); [60, 450].forEach(ms => { if (w[ms]) return; w[ms] = setTimeout(() => { w[ms] = 0; safe('viewport', fitViewport); }, ms); }); };
     function closeLeft() { document.getElementById(LEFT_ID)?.remove(); document.body.classList.remove(`${NS}-leftOpen`); sideForget(true); fitViewportSoon(); }
@@ -6421,6 +6451,23 @@
         Object.values(data.moons || {}).forEach(p => put(p, `m${p.id}`));
         if (changed) localStorage.setItem(EMPIRE_KEY, JSON.stringify(stored));
     }
+    /* 1.3.80 (Ponycorn) : niveaux lus au passage sur les pages de construction de l'astre courant, sans requête : la mémoire de
+       l'Empire ne reste plus en retard quand la vue Empire n'est pas relue. */
+    function passiveLevels() {
+        const comp = new URLSearchParams(location.search).get('component') || '';
+        if (!['supplies', 'facilities', 'lfbuildings', 'lfresearch'].includes(comp)) return;
+        const stored = loadEmpire(), pid = curPlanetId(); if (!stored?.bodies || !pid) return;
+        const moon = document.querySelector('meta[name="ogame-planet-type"]')?.content === 'moon';
+        const body = stored.bodies[moon ? `m${pid}` : pid]; if (!body) return;
+        let changed = false;
+        document.querySelectorAll('#technologies .technology[data-technology]').forEach(t => {
+            const id = Number(t.dataset.technology), el = t.querySelector('.level[data-value]'); if (!id || !el) return;
+            const lv = Number(el.dataset.value); if (!Number.isFinite(lv) || lv < 0 || lv > 200) return;
+            if (num(body[id]) !== lv) { body[id] = lv; changed = true; }
+        });
+        if (changed) localStorage.setItem(EMPIRE_KEY, JSON.stringify(stored));
+    }
+    setTimeout(() => safe('niveaux lus au passage', passiveLevels), 1200);
     async function refreshPlanetResources(force) {
         const st = pmLoad(PM_RES_KEY, { time: 0, bodies: {} });
         // Une flotte est arrivée depuis la dernière lecture : on relit sans attendre les 3 min.
@@ -15476,7 +15523,8 @@
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .icon-moon{width:26px!important;height:26px!important;top:2px!important;left:4px!important}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-koords{left:36px!important;top:5px!important;width:58px}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-name{left:36px!important;top:21px!important;width:58px}
-    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink:has(.${NS}-pmQueue) .planet-name{display:none!important}
+    /* 1.3.75 (Ponycorn, DeftFr) : avec une file, le nom reste, calé entre les coordonnées et la ligne de pastilles. */
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink .planet-koords{top:2px!important;line-height:13px!important}body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planetlink .planet-name{top:16px!important;font-size:9px!important;line-height:11px!important;height:11px!important;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue{left:6px!important;right:auto;top:29px;transform:none;display:flex;gap:3px;height:7px}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmRes{right:19px}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .moonlink .${NS}-pmRes{right:19px}
@@ -16565,6 +16613,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.80', '29/12/2026', [['fix', 'Aperçu : les boutons « Actualiser » et « Empire » sont de nouveau toujours affichés.'], ['fix', 'Prochaine évolution : les niveaux de bâtiments sont mis à jour en passant sur les pages Ressources, Installations et Formes de vie, sans attendre une relecture de l’Empire.'], ['fix', 'Téléphone : sur une page zoomée, les fenêtres du jeu (phalange, fin d’anomalie…) s’ouvrent dans la zone visible ; avec « Garder le zoom », un zoom énorme n’est plus repris tout seul.'], ['fix', 'Menu des planètes : le nom de l’astre reste affiché quand une construction est en cours.'], ['imp', 'Fenêtre des gains : nouvelle présentation en un seul panneau continu (chiffres clés en bandeau, camemberts côte à côte, sections séparées par des traits fins).']]],
         ['Bêta 1.3.73', '29/12/2026', [['new', 'Menu des planètes : nouvelle présentation en liste continue, sur PC et téléphone. À droite de chaque astre, trois étages : todolist, allers, retours, avec de vraies flèches ; carte de la construction au survol.'], ['new', 'Marques de joueur : Allié, Cible, Menace, Farm, À surveiller, Flotteur, Mineur, Commerce. Les joueurs déjà marqués gardent la marque la plus proche.'], ['new', 'Tableau des espionnages : une cible déjà en cours d’attaque a une ligne orangée et une pastille ⚔ avec le temps avant l’impact ; butin en jauge, âge en pastille.'], ['new', 'Porte de saut : interrupteur « Limiteur » dans la boîte, vaisseaux gardés affichés à côté de chaque quantité, toujours respectés même avec le bouton « tous les vaisseaux » du jeu.'], ['imp', 'Affichage : fiche joueur, tableaux des fenêtres et réglages dans le même style en liste continue ; barre des raccourcis en dock, par familles de couleurs ; séparateur de milliers dans les cases de nombre ; réglages allégés (plusieurs interrupteurs inutiles retirés).'], ['imp', 'Galaxie : rester appuyé sur une touche de déplacement, de rechargement ou de position suivante répète l’action, deux fois par seconde au plus.'], ['imp', 'Lien vers le simulateur de combat : tes bonus de formes de vie et ta classe d’alliance sont transmis.'], ['imp', 'Menu Flotte › Expéditions : compteur « expéditions programmées / créneaux ». La ligne « Série expé » de la page Flotte et la palette de commandes (Ctrl+K) sont retirées.'], ['fix', 'Simulateur d’anomalie : le deutérium compte le temps de stationnement et la vitesse de chaque vaisseau, comme le jeu.'], ['fix', 'Todolist : la pastille passe bien au vert une fois le nécessaire envoyé ou arrivé ; la lune a sa propre pastille.'], ['fix', 'Page Flotte : les ressources présélectionnées restent chargées quand tu modifies le nombre de vaisseaux ; plus rien ne dépasse du cadre.'], ['fix', 'Menu des planètes : un retour n’est affiché que lorsque la flotte revient vraiment ; expéditions et attaques visibles pendant l’aller.'], ['fix', 'Gains : la tuile de total à côté du camembert compte les expéditions seules ; import d’un fichier d’export sans extension possible sur téléphone.']]],
         ['Bêta 1.3.0', '28/12/2026', [['new', 'Chantier spatial : bouton « Optimisation de la flotte ». Il classe les prochaines recherches (classiques et formes de vie) selon ce qu’elles apportent à toute ta flotte pour leur coût, et donne la meilleure étape de chaque vaisseau.'], ['new', 'Optimisation : colonne « Tech rentable dès », qui dit à partir de quelle flotte une recherche coûte moins cher que des vaisseaux.'], ['new', 'Anomalies : une cloche sur chaque carte de mission remplace l’alerte automatique. Rien ne sonne tant que tu ne l’as pas allumée ; allumée, elle prévient à la fin de la mission, puis 15 min avant la perte des récompenses.'], ['imp', 'Affichage : nouveau dessin des icônes, des couleurs de mission, des vignettes de technologies et de la page Flotte ; barre de touches nette sur téléphone ; barre de résumé des anomalies à sa place quand une récompense attend.'], ['imp', 'PTRE : la liaison est en pause. OGNova n’envoie plus rien à PTRE en attendant l’accord de son administrateur ; ta clé reste enregistrée.'], ['imp', 'Page Flotte : les touches 2 à 9 (fraction des vaisseaux ou des ressources) sont retirées. Offre de la boutique : la croix d’OGNova qui la masquait est retirée.'], ['fix', 'Distances : les systèmes vides ou inactifs sont comptés partout comme dans le jeu (Ghost à l’heure vers une lune, tri des cibles de la galaxie, carburant du simulateur d’anomalies).'], ['fix', 'Une flotte rentrée n’est plus comptée à la fois en vol et à quai.'], ['fix', 'Anomalies : le coût en lithium suit entre PC et téléphone, et une récompense faite seulement de vaisseaux affiche sa valeur et son gain net.'], ['fix', 'Optimisation : une recherche de forme de vie remplacée n’est plus proposée, et la réduction du centre de recherche est comptée.']]],
         ['Bêta 1.2.400', '28/12/2026', [['new', 'Optimisation : dans Recherche, la technologie de combat et la technologie de vitesse à monter en premier, puis le plan des prochains niveaux (force gagnée, coût en MSU, même force en vaisseaux), d’après ta vraie composition de flotte et de défenses.'], ['new', 'Chantier spatial : chaque vaisseau a son bouton ⚖, qui montre ce qui améliore sa vitesse, sa puissance et son fret (recherches classiques et recherches de formes de vie actives), en étapes successives, avec un plan « Tout compris » et la comparaison avec l’achat de vaisseaux.'], ['new', 'Réseau de recherche et Technologie hyperespace : bouton « Optimisation » dans leur fiche. Usine de robots, chantier spatial et nanites : ordre des niveaux selon le temps gagné par MSU dépensé. Niveau cumulé des laboratoires affiché dans la fiche de chaque technologie.'], ['new', 'Anomalies : alerte (son et notification) quand la récompense finale est disponible, bandeau tant qu’elle est à collecter, et dernier rappel 15 minutes avant sa disparition.'], ['new', 'Bandeau des évènements au-dessus du menu : Import/Export, Commissaire, Orion (bleu : anomalie en cours, vert : récompense à collecter).'], ['new', 'Vue Empire, nouvel onglet « Records » : plus grosses trouvailles d’expédition et d’anomalie avec leur date, par ressource et par vaisseau. Import possible depuis un fichier d’export, bouton « Image » pour les partager. Les records suivent la synchronisation et la sauvegarde.'], ['new', 'Gains : les lignes Expéditions et Anomalies du tableau Détail se déplient pour séparer ressources trouvées, vaisseaux gagnés et vaisseaux perdus. Un second camembert montre ces parts, et une tuile donne les MSU des anomalies.'], ['new', 'Empire › Production : items actifs avec leur durée restante, ceux du compte sur une ligne et ceux de chaque planète dans une colonne (notés à ton passage sur la Vue générale).'], ['new', 'Nouvelle fiche joueur, plus lisible : scores nommés, Flotte et Défense séparées, marqueurs en icônes. L’épingle sert à marquer un joueur ; un clic sur son pseudo au classement ou en galaxie ouvre sa fiche sur le côté. Depuis les Marques, une flèche ramène de la fiche à la liste.'], ['new', 'Avec une clé PTRE : positions connues de ton équipe et niveau d’astrophysique du joueur, donc son nombre maximum de planètes.'], ['new', 'Raccourcis : deux touches (J et K, modifiables) pour sauter d’un astre choisi au précédent ou au suivant, sans envoi.'], ['imp', 'Une position espionnée est signalée sur la fiche du joueur, et le bouton passe en rouge quand les sondes ne partent pas.'], ['fix', 'Série d’expéditions : les expéditions encore en vol sont mieux comptées, le nombre voulu n’est plus dépassé.'], ['fix', 'Expéditions : le bloc « Ghost à l’heure » est replié après L, S ou F, pour ne plus transformer l’envoi en Voyage.'], ['fix', 'Menu des planètes : le fret d’une flotte rentrée s’ajoute au stock de l’astre sans visite, y compris entre PC et téléphone.'], ['fix', 'Page Flotte : transporteurs nécessaires affichés même sans vaisseau sur l’astre.'], ['fix', 'iPhone et iPad : le volet des réglages ne bouge plus au zoom.'], ['imp', 'Affichage : classement en lignes plus basses, tableau d’espionnage plus lisible, carte Économie du bilan réorganisée, volet de droite qui ne recouvre plus le menu des planètes, barre du haut regroupée.']]],

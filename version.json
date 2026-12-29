@@ -1,5 +1,5 @@
 {
-  "version": "1.3.73",
+  "version": "1.3.80",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -21,14 +21,14 @@
     "1.2.302",
     "1.2.400",
     "1.3.0",
-    "1.3.73"
+    "1.3.73",
+    "1.3.80"
   ],
   "notes": [
-    "Menu des planètes en liste continue, sur PC et téléphone",
-    "Nouvelles marques de joueur",
-    "Espionnages : cibles déjà attaquées signalées",
-    "Porte de saut : limiteur dans la boîte",
-    "Barre des raccourcis en dock",
-    "Corrections : todolist, page Flotte, simulateur d’anomalie"
+    "Aperçu : boutons « Actualiser » et « Empire » de retour",
+    "Niveaux de bâtiments lus au passage sur les pages",
+    "Téléphone : fenêtres du jeu visibles sur une page zoomée",
+    "Menu des planètes : nom de l’astre toujours affiché",
+    "Fenêtre des gains en un seul panneau"
   ]
 }
