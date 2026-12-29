@@ -1,5 +1,5 @@
 {
-  "version": "1.3.80",
+  "version": "1.3.87",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -22,13 +22,13 @@
     "1.2.400",
     "1.3.0",
     "1.3.73",
-    "1.3.80"
+    "1.3.80",
+    "1.3.87"
   ],
   "notes": [
-    "Aperçu : boutons « Actualiser » et « Empire » de retour",
-    "Niveaux de bâtiments lus au passage sur les pages",
-    "Téléphone : fenêtres du jeu visibles sur une page zoomée",
-    "Menu des planètes : nom de l’astre toujours affiché",
-    "Fenêtre des gains en un seul panneau"
+    "Téléphone : barre de raccourcis plus discrète, Entrée sur le côté",
+    "Téléphone : thèmes et déplacement de la page corrigés",
+    "Espionnage : clic sur la barre de butin",
+    "Corrections d’affichage"
   ]
 }
