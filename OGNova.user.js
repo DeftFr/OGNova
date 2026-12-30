@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.87
+// @version      1.3.134
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -60,12 +60,20 @@
 /* 1.2.185 (DeftFr, Firefox Android) : « Garder le zoom ». Firefox n'applique l'échelle de départ d'une page qu'à son tout premier
    affichage, et tout changement de largeur fait ensuite glisser le zoom. Le réglage mémorisé (largeur de page + zoom) est donc posé
    ici, dès le début du chargement, avant le reste du script. Écran tactile seulement, et seulement si l'option a mémorisé un zoom. */
+/* 1.3.99 : relevé des poses de zoom (14 dernières), lu par « Copier le diagnostic ». */
+function ognovaZoomLog(tag, content) {
+    try {
+        const vv = window.visualViewport; const l = JSON.parse(localStorage.getItem('oglBilan:zoomLog') || '[]');
+        l.push([new Date().toISOString().slice(11, 23), (location.search.match(/component=(\w+)/) || [])[1] || '', tag, String(content || ''), vv ? Math.round(vv.width) : 0, vv ? Math.round(vv.pageLeft) : 0, document.documentElement ? document.documentElement.clientWidth : 0]);
+        localStorage.setItem('oglBilan:zoomLog', JSON.stringify(l.slice(-14)));
+    } catch (e) { /* stockage plein */ }
+}
 (function ognovaEarlyZoom() {
     try {
         if (!(window.matchMedia && matchMedia('(hover: none)').matches) || document.querySelector('meta[name="viewport"]')) return;
         const z = JSON.parse(localStorage.getItem('oglBilan:zoom') || 'null'); const sw = window.screen && window.screen.width;
         const m = document.createElement('meta'); m.name = 'viewport'; m.dataset.ognova = '1';
-        if (!z || !z.on || !(z.n > 0) || !(z.w > 0) || !sw || z.sw !== sw || !(z.w < z.n / 1.05) || !(z.w >= z.n * 0.25)) { /* 1.3.78 : un zoom qui montre moins d'un quart de la page n'est pas repris */
+        if (!z || !z.on || !(z.n > 0) || !(z.w > 0) || !sw || z.sw !== sw || !(z.w < z.n / 1.05) || !(z.w >= z.n * 0.36)) { /* 1.3.78 : un zoom qui montre moins d'un quart de la page n'est pas repris */
             /* 1.2.268 (fluidité) : sans zoom mémorisé, la dernière largeur de page connue est posée d'emblée : la page ne se redessine plus à une autre largeur après son premier affichage. */
             const v = JSON.parse(localStorage.getItem('oglBilan:vw') || 'null'); if (!v || !(v.n >= 1000) || !(v.n <= 4000) || !sw || v.sw !== sw) return;
             m.dataset.early = String(v.n); m.content = `width=${v.n}`;
@@ -74,7 +82,7 @@
             m.dataset.early = String(z.n);
             m.content = `width=${z.n}, initial-scale=${Math.min(5, Math.round(sw / z.w * cal * 1000) / 1000)}`;
         }
-        const put = () => { if (!document.querySelector('meta[name="viewport"]')) (document.head || document.documentElement).appendChild(m); };
+        const put = () => { if (!document.querySelector('meta[name="viewport"]')) { (document.head || document.documentElement).appendChild(m); ognovaZoomLog('début', m.content); } };
         /* Tout début du chargement : la page n'a parfois pas encore de racine, on attend qu'elle arrive. */
         if (document.documentElement) put(); else { const o = new MutationObserver(() => { if (document.documentElement) { o.disconnect(); put(); } }); o.observe(document, { childList: true }); }
     } catch (e) { /* sans zoom mémorisé lisible : chargement normal */ }
@@ -313,6 +321,7 @@
         if (raw.getAttribute('data-raw-shared') === 'true' || msgEl.getAttribute('data-shared') === 'true') return false;
         /* 1.2.314 : records (plus grosse trouvaille). Un message déjà compté mais encore visible est repris : c'est un maximum, sans double compte. */
         try { if (recFromMessage(raw) && state.seen[id]) save(); } catch (e) { console.warn('[OGNova] records', e); }
+        try { anomFightNote(id, raw); } catch (e) { console.warn('[OGNova] pertes d’anomalie', e); }
         if (state.seen[id]) return false;
         const type = raw.getAttribute('data-raw-messagetype') || raw.getAttribute('data-raw-messageType');
         if (!['41', '25', '48', '32', '76', '61'].includes(type)) return false;
@@ -372,6 +381,103 @@
         if (art) d.art += art;
         if (result === 'lifeform') add(d.xp, lfId || 0, xp);
         return true;
+    }
+
+    /* 1.3.100 (DeftFr, Plan lithium) : pertes, vagues et deutérium de chaque anomalie. Les rapports de combat affichés par le jeu sont
+       notés par position (state.af, 15 jours), même déjà comptés : rien n'est ajouté aux totaux. anomLink() les rattache ensuite à la
+       collecte faite à la même position. Aucune requête. */
+    const ANOM_LINK_DAYS = 15;
+    let fightDirty = false;
+    function anomFightNote(id, raw) {
+        if ((raw.getAttribute('data-raw-messagetype') || raw.getAttribute('data-raw-messageType')) !== '25' || state.af?.[id]?.e) return;
+        const ts = num(raw.getAttribute('data-raw-timestamp')); if (!ts || ts * 1000 < Date.now() - ANOM_LINK_DAYS * 86400000) return;
+        const so = json(raw.getAttribute('data-raw-defenderspaceobject'));
+        if (so?.type !== 'anomaly' && !raw.closest('.msg')?.querySelector('figure.planetIcon.anomaly')) return;
+        const pos = posOf(raw.getAttribute('data-raw-coords')); if (!pos) return;
+        const own = (json(raw.getAttribute('data-raw-fleets')) || []).filter(f => String(f?.player?.id ?? '') === playerId).map(f => f.fleetId); if (!own.length) return;
+        const rounds = json(raw.getAttribute('data-raw-combatrounds')) || [], l = {};
+        for (const f of rounds[rounds.length - 1]?.fleets || []) if (own.includes(f.fleetId)) for (const t of f.technologies || []) if (t.destroyedTotal) add(l, t.technologyId, t.destroyedTotal);
+        /* 1.3.106 (DeftFr : base de données niveau / nom / force ennemie) : flotte des PNJ au départ du combat, relue aussi sur les rapports déjà notés. */
+        const e = foeFleet(json(raw.getAttribute('data-raw-fleets')) || [], rounds), nm = String(so?.name || '').slice(0, 60);
+        (state.af ||= {})[id] = { p: pos, t: ts, l, e, ...(nm ? { nm } : {}) }; fightDirty = true;
+    }
+    function foeFleet(fleets, rounds) {
+        const npc = fleets.filter(f => f?.player?.type === 'npc' || String(f?.player?.id ?? '') === '99999'), ids = npc.map(f => f.fleetId), e = {};
+        const count = t => num(t?.amount ?? t?.count ?? t?.quantity ?? t?.initialAmount ?? t?.total);
+        for (const f of npc) for (const [k, t] of Object.entries(f.combatTechnologies || {})) { const id = Number(t?.technologyId ?? k), n = typeof t === 'number' ? t : count(t); if (id >= 200 && id < 500 && n > 0) add(e, id, n); }
+        if (!Object.keys(e).length) for (const rd of rounds) { // à défaut : restants + détruits, au plus haut des rounds
+            const now = {}; for (const f of rd?.fleets || []) if (ids.includes(f.fleetId)) for (const t of f.technologies || []) add(now, t.technologyId, num(t.remaining ?? t.amount ?? t.count) + num(t.destroyedTotal));
+            for (const [id, n] of Object.entries(now)) if (n > num(e[id])) e[id] = n;
+        }
+        if (npc.length && !Object.keys(e).length && !state.afx) state.afx = JSON.stringify([npc[0].combatTechnologies, rounds[0]?.fleets?.find(f => ids.includes(f.fleetId))?.technologies]).slice(0, 400);
+        return e;
+    }
+    /* Anomalies collectées avec leurs vagues, pour le relevé. */
+    function anomFights() {
+        const used = new Set(), out = [], evs = [];
+        for (const k of Object.keys(state.days).sort().slice(-ANOM_LINK_DAYS)) for (const ev of state.days[k]?.anomaly?.events || []) if (ev?.pos) evs.push({ ev, at: num(ev.at) || parseKey(k).getTime() + 86400000, span: ev.at ? 86400000 : 2 * 86400000 });
+        evs.sort((a, b) => a.at - b.at);
+        for (const { ev, at, span } of evs) {
+            const mine = Object.entries(state.af || {}).filter(([id, f]) => !used.has(id) && f.p === ev.pos && f.t * 1000 <= at + 600000 && f.t * 1000 >= at - span).sort((a, b) => a[1].t - b[1].t);
+            for (const [id] of mine) used.add(id);
+            const w = mine.map(([, f]) => f.e).filter(e => e && Object.keys(e).length); if (!w.length) continue;
+            const m = (ev.mid && state.mm?.[ev.mid]) || metaByPos(ev.pos) || {};
+            out.push({ mid: ev.mid || '', name: ev.name || m.name || mine.find(([, f]) => f.nm)?.[1].nm || '', type: ev.type || m.type || '', kind: ev.kind || m.kind || '', level: num(ev.level) || num(m.level), waves: num(ev.waves) || num(m.waves), cost: num(ev.cost), at: mine[0][1].t * 1000, w });
+        }
+        return out;
+    }
+    function anomFightFlush() {
+        if (!fightDirty) return false;
+        fightDirty = false;
+        for (const [id, f] of Object.entries(state.af || {})) if (num(f?.t) * 1000 < Date.now() - ANOM_LINK_DAYS * 86400000) delete state.af[id];
+        anomLink(); return true;
+    }
+    /* Chaque rapport va à la première collecte qui le suit (24 h au plus) à la même position ; un appareil qui a lu moins de rapports
+       que ce qui est déjà noté ne remplace rien. */
+    function anomLink() {
+        const evs = [];
+        for (const k of Object.keys(state.days).sort().slice(-ANOM_LINK_DAYS)) for (const ev of state.days[k]?.anomaly?.events || []) if (ev?.pos) evs.push({ ev, at: num(ev.at) || parseKey(k).getTime() + 86400000, span: ev.at ? 86400000 : 2 * 86400000 });
+        evs.sort((a, b) => a.at - b.at);
+        const used = new Set(); let done = false;
+        for (const { ev, at, span } of evs) {
+            const mine = Object.entries(state.af || {}).filter(([id, f]) => !used.has(id) && f.p === ev.pos && f.t * 1000 <= at + 600000 && f.t * 1000 >= at - span);
+            for (const [id] of mine) used.add(id);
+            if (mine.length > num(ev.nf)) { const lost = {}; for (const [, f] of mine) addShips(lost, f.l); ev.nf = mine.length; ev.lost = lost; done = true; }
+            const m = (ev.mid && state.mm?.[ev.mid]) || metaByPos(ev.pos), ad = state.ad?.[ev.pos];
+            if (!ev.name && m?.name) { ev.name = m.name; done = true; }
+            if (!num(ev.waves) && num(m?.waves)) { ev.waves = num(m.waves); done = true; }
+            if (!num(ev.deut) && num(ad?.c) && ad.at <= at && ad.at >= at - span) { ev.deut = num(ad.c); done = true; }
+        }
+        return done;
+    }
+    /* Les mêmes données relevées par l'autre appareil. */
+    function anomFightsFrom(target, source) {
+        let done = false; const used = new Set();
+        for (const t of target || []) {
+            const sig = anomEventSig(t), s = (source || []).find(e => e && !used.has(e) && (t.mid && e.mid ? e.mid === t.mid : anomEventSig(e) === sig && (e.pos || '') === (t.pos || '')));
+            if (!s) continue;
+            used.add(s);
+            if (num(s.nf) > num(t.nf)) { t.nf = num(s.nf); t.lost = { ...(s.lost || {}) }; done = true; }
+            if (!t.name && s.name) { t.name = String(s.name).slice(0, 60); done = true; }
+            for (const k of ['waves', 'deut', 'at']) if (!num(t[k]) && num(s[k])) { t[k] = num(s[k]); done = true; }
+        }
+        return done;
+    }
+    /* Envoi vers une anomalie (mission 14) : deutérium par position, et dernière flotte envoyée (combat / transporteurs), qui sert à
+       estimer le carburant des anomalies du scan. */
+    function anomSendNote(body, conso) {
+        const q = body instanceof FormData ? body : new URLSearchParams(typeof body === 'string' ? body : body instanceof URLSearchParams ? body : '');
+        const pos = posOf(`${q.get('galaxy')}:${q.get('system')}:${q.get('position')}`), f = {}, now = Date.now();
+        for (const [k, v] of q.entries()) { const m = /^am(\d+)$/.exec(k); if (m && num(v) > 0) f[m[1]] = num(v); }
+        const all = state.ad && typeof state.ad === 'object' ? state.ad : (state.ad = {});
+        for (const [k, v] of Object.entries(all)) if (now - num(v?.at) > 7 * 86400000) delete all[k];
+        if (pos && conso) all[pos] = { c: conso + (now - num(all[pos]?.at) < 86400000 ? num(all[pos].c) : 0), at: now };
+        const ids = Object.keys(f).map(Number);
+        if (ids.length) (state.anf ||= {})[ids.some(i => ![202, 203, 208, 209, 210].includes(i)) ? 'war' : 'cargo'] = { f, at: now, c: num(conso), from: posOf(document.querySelector('meta[name="ogame-planet-coordinates"]')?.content), to: pos, h: num(q.get('holdingtime')) };
+    }
+    function anomSendMerge(inc) {
+        for (const [k, v] of Object.entries(inc?.ad || {})) if (posOf(k) === k && num(v?.c) && num(v?.at) > num(state.ad?.[k]?.at)) (state.ad ||= {})[k] = { c: num(v.c), at: num(v.at) };
+        for (const k of ['war', 'cargo']) { const v = inc?.anf?.[k]; if (v?.f && typeof v.f === 'object' && num(v.at) > num(state.anf?.[k]?.at)) { const f = {}; addShips(f, v.f); (state.anf ||= {})[k] = { f, at: num(v.at), c: num(v.c), from: posOf(v.from), to: posOf(v.to), h: num(v.h) }; } }
     }
 
     function handleCombat(raw, when) {
@@ -553,6 +659,7 @@
     }
     try { anomalyDedupe(); } catch (e) { console.warn('[OGNova] doublons d’anomalie', e); }
     function handleRewardMessage(msgEl, raw, when) {
+        fightDirty = true; // la récompense peut suivre des rapports déjà notés
         const gain = {}, ships = {}, other = {}, extra = {};
         msgEl.querySelectorAll('.loot-item').forEach(item => {
             const icon = item.querySelector('resource-icon, lithium-icon, technology-icon') || item.firstElementChild;
@@ -588,7 +695,7 @@
         for (const [k, v] of Object.entries(ships)) add(a.ships, k, v);
         for (const [k, v] of Object.entries(other)) add(a.other, k, v);
         a.fromMessages = num(a.fromMessages) + 1;
-        a.events = a.events || []; a.events.push({ type: known?.type || '', kind: known?.kind || '', level: num(known?.level), cost: 0, src: 'msg', ...(pos ? { pos } : {}), res: { ...gain }, ships: { ...ships }, ...(Object.keys(extra).length ? { x: { ...extra } } : {}) }); if (a.events.length > 60) a.events.shift();
+        a.events = a.events || []; a.events.push({ type: known?.type || '', kind: known?.kind || '', level: num(known?.level), cost: 0, src: 'msg', at: when.ts * 1000, ...(pos ? { pos } : {}), res: { ...gain }, ships: { ...ships }, ...(Object.keys(extra).length ? { x: { ...extra } } : {}) }); if (a.events.length > 60) a.events.shift();
         return true;
     }
 
@@ -608,6 +715,7 @@
         if (root === document) safe('résumé messages', decorateMessages);
         let changed = false;
         root.querySelectorAll?.('.msg[data-msg-id]').forEach(m => { if (handleMessage(m)) changed = true; });
+        if (anomFightFlush()) changed = true;
         if (changed) save();
     }
 
@@ -1058,7 +1166,11 @@
         const type = [...m.querySelectorAll('.titleTypeIcon')].map(n => n.textContent.trim()).find(t => t && !/^pv[ep]$/i.test(t)) || '';
         const kind = m.classList.contains('pvp') ? 'pvp' : m.classList.contains('pve') ? 'pve' : '';
         const level = parseAmount(m.querySelector('.nodeLevel, [class*="evel"]')?.textContent || '');
-        return { type, kind, level, pos: missionPos(m) };
+        /* 1.3.100 : nombre de vagues de la mission (« 1 / 6 »). */
+        const waves = num((/\d+\s*\/\s*(\d+)/.exec(m.querySelector('.nodeWave')?.textContent || '') || [])[1]);
+        /* 1.3.105 (DeftFr) : nom de la mission (« Sauvetage », « Mission chaotique »…), la force des vagues peut en dépendre. */
+        const name = (m.querySelector('.missionNameText')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        return { type, kind, level, pos: missionPos(m), ...(waves ? { waves } : {}), ...(name ? { name } : {}) };
     }
     /* 1.2.298 (DeftFr) : position de l'anomalie (2e case du trajet, sinon la première position lue sur la carte). Le message de
        récompense cite cette position : elle relie une récompense au type relevé, quel que soit l'appareil. */
@@ -1084,7 +1196,7 @@
                 const meta = missionMetaRaw(m), id = m.dataset.spaceObjectId;
                 if (!id || !meta.type) continue;
                 const old = seen[id];
-                if (!old || old.type !== meta.type || (meta.level && old.level !== meta.level) || (meta.pos && old.pos !== meta.pos)) { seen[id] = { type: meta.type, kind: meta.kind || old?.kind || '', level: meta.level || old?.level || 0, pos: meta.pos || old?.pos || '', at: Date.now() }; changed = true; }
+                if (!old || old.type !== meta.type || (meta.level && old.level !== meta.level) || (meta.pos && old.pos !== meta.pos) || (meta.waves && num(old.waves) !== meta.waves) || (meta.name && old.name !== meta.name)) { seen[id] = { ...(meta.name || old?.name ? { name: meta.name || old.name } : {}), ...(meta.waves || old?.waves ? { waves: meta.waves || old.waves } : {}), type: meta.type, kind: meta.kind || old?.kind || '', level: meta.level || old?.level || 0, pos: meta.pos || old?.pos || '', at: Date.now() }; changed = true; }
             }
             if (!changed) return;
             for (const k of Object.keys(seen)) if (Date.now() - num(seen[k].at) > 7 * 86400000) delete seen[k];
@@ -1100,8 +1212,8 @@
             if (!id || !v || !v.type) continue;
             const old = mm[id];
             if (old && num(old.at) >= num(v.at) && old.type) continue;
-            if (old && old.type === v.type && (old.kind || '') === (v.kind || '') && num(old.level) === num(v.level) && (old.pos || '') === (posOf(v.pos) || old.pos || '')) continue;
-            mm[id] = { type: String(v.type).slice(0, 60), kind: v.kind === 'pvp' || v.kind === 'pve' ? v.kind : old?.kind || '', level: num(v.level) || num(old?.level), pos: posOf(v.pos) || old?.pos || '', at: num(v.at) || Date.now() }; changed = true;
+            if (old && old.type === v.type && (old.kind || '') === (v.kind || '') && num(old.level) === num(v.level) && (old.pos || '') === (posOf(v.pos) || old.pos || '') && num(old.waves) === (num(v.waves) || num(old.waves)) && (old.name || '') === (v.name || old.name || '')) continue;
+            mm[id] = { ...(v.name || old?.name ? { name: String(v.name || old.name).slice(0, 60) } : {}), ...(num(v.waves) || num(old?.waves) ? { waves: num(v.waves) || num(old.waves) } : {}), type: String(v.type).slice(0, 60), kind: v.kind === 'pvp' || v.kind === 'pve' ? v.kind : old?.kind || '', level: num(v.level) || num(old?.level), pos: posOf(v.pos) || old?.pos || '', at: num(v.at) || Date.now() }; changed = true;
         }
         for (const k of Object.keys(mm)) if (Date.now() - num(mm[k].at) > 7 * 86400000) { delete mm[k]; changed = true; }
         return changed;
@@ -1127,7 +1239,7 @@
         if (!old) old = state.mm?.[id] || null;
         if (!old) for (const other of document.querySelectorAll('.anomalyMission[data-space-object-id]')) { if (other !== m && other.dataset.spaceObjectId === id) { const o = missionMetaRaw(other); if (o.type) { old = o; break; } } }
         if (!old?.type) old = metaByPos(meta.pos) || old;
-        return { type: meta.type || old?.type || '', kind: meta.kind || old?.kind || '', level: meta.level || old?.level || 0, ...(id ? { mid: String(id) } : {}), ...(meta.pos || old?.pos ? { pos: meta.pos || old.pos } : {}) };
+        return { ...(meta.name || old?.name ? { name: meta.name || old.name } : {}), ...(meta.waves || old?.waves ? { waves: meta.waves || old.waves } : {}), type: meta.type || old?.type || '', kind: meta.kind || old?.kind || '', level: meta.level || old?.level || 0, ...(id ? { mid: String(id) } : {}), ...(meta.pos || old?.pos ? { pos: meta.pos || old.pos } : {}) };
     }
     if (/component=orion/.test(location.search)) {
         document.addEventListener('click', rememberMissions, true);
@@ -1139,10 +1251,11 @@
         a.n++;
         // Historique par anomalie (type, PvE/PvP, coût, gains) pour le Bilan « Anomalies par type ».
         let ev = null;
-        if (meta) { a.events = a.events || []; ev = { ...meta, res: { ...rewards.res }, ships: { ...rewards.ships }, ...(Object.keys(rewards.extra || {}).length ? { x: { ...rewards.extra } } : {}) }; a.events.push(ev); if (a.events.length > 60) a.events.shift(); }
+        if (meta) { a.events = a.events || []; ev = { ...meta, at: Date.now(), res: { ...rewards.res }, ships: { ...rewards.ships }, ...(Object.keys(rewards.extra || {}).length ? { x: { ...rewards.extra } } : {}) }; a.events.push(ev); if (a.events.length > 60) a.events.shift(); }
         for (const [k, v] of Object.entries(rewards.res)) add(a.res, k, v);
         for (const [k, v] of Object.entries(rewards.ships)) add(a.ships, k, v);
         for (const [k, v] of Object.entries(rewards.other)) add(a.other, k, v);
+        try { anomLink(); } catch (e) { console.warn('[OGNova] pertes d’anomalie', e); }
         state.clicks = (state.clicks || []).filter(c => Date.now() - c.at < 3 * 86400000).concat({ sig: gainSignature(rewards.res), at: Date.now() });
         return ev;
     }
@@ -1263,6 +1376,7 @@
                 const c = getDay(dayKey()).conso;
                 add(c, 'total', conso);
                 if (mission === 15) add(c, 'expe', conso);
+                if (mission === 14) { try { anomSendNote(body, conso); } catch (e) { console.warn('[OGNova] envoi vers une anomalie', e); } }
                 save();
             });
         }
@@ -1543,11 +1657,11 @@
             let changed = false;
             const myEvents = mine.anomaly?.events;
             for (const cat of SYNC_MSG_CATS) {
-                if (!(num(d[cat]?.n) > num(mine[cat]?.n))) { if (cat === 'anomaly' && syncEnrichEvents(mine[cat]?.events, d[cat]?.events)) changed = true; continue; }
+                if (!(num(d[cat]?.n) > num(mine[cat]?.n))) { if (cat === 'anomaly' && [syncEnrichEvents(mine[cat]?.events, d[cat]?.events), anomFightsFrom(mine[cat]?.events, d[cat]?.events)].some(Boolean)) changed = true; continue; }
                 const keep = {}; for (const [c, f] of Object.values(SYNC_LOCAL)) if (c === cat) keep[f] = mine[cat]?.[f];
                 if (cat === 'anomaly' && !d[cat].events && mine[cat]?.events) keep.events = mine[cat].events;
                 mine[cat] = { ...JSON.parse(JSON.stringify(d[cat])), ...keep }; changed = true;
-                if (cat === 'anomaly' && mine[cat].events !== myEvents) syncEnrichEvents(mine[cat].events, myEvents);
+                if (cat === 'anomaly' && mine[cat].events !== myEvents) { syncEnrichEvents(mine[cat].events, myEvents); anomFightsFrom(mine[cat].events, myEvents); }
             }
             // Jours importés d'un autre outil : pas de part par appareil, on garde le plus grand de chaque compteur.
             if (isImported(mine) || isImported(d)) for (const [c, f] of Object.values(SYNC_LOCAL)) if (num(d[c]?.[f]) > num(mine[c]?.[f])) { (mine[c] ||= {})[f] = num(d[c][f]); changed = true; }
@@ -1581,6 +1695,7 @@
         try { if (inc.r && typeof inc.r === 'object') for (const [k, v] of Object.entries(inc.r)) if (Array.isArray(v) && /^[a-zA-Z]+\d*$/.test(k) && recBump(k, v[0], String(v[1] || ''))) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
         try { if (inc.mm && typeof inc.mm === 'object') metaMerge(inc.mm); if (metaEnrich()) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
         try { if (anomalyDedupe()) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
+        try { anomSendMerge(inc); if (anomLink()) out.updated = Math.max(1, out.updated); } catch { /* rien */ }
         try { syncLandMerge(inc.ld); } catch { /* rien */ }
         return out;
     }
@@ -1622,7 +1737,7 @@
         const seenFrom = Date.now() / 1000 - 8 * 86400;
         const ids = Object.keys(state.seen).filter(i => num(state.seen[i]) >= seenFrom), numeric = ids.every(i => /^\d+$/.test(i));
         let prev = 0; const seen = numeric ? ids.map(Number).sort((a, b) => a - b).map(v => { const d = v - prev; prev = v; return d; }) : ids;
-        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen, ...(state.mm && Object.keys(state.mm).length ? { mm: state.mm } : {}), ...(Object.keys(recPack()).length ? { r: recPack() } : {}), ...(state.sync?.x ? { x: state.sync.x } : {}), ...(Object.keys(syncLandPack()).length ? { ld: syncLandPack() } : {}) };
+        return { v: 1, dev: me, time: Date.now(), trackStart: state.trackStart, classOverrides: state.classOverrides || {}, days, loc, seen, ...(state.mm && Object.keys(state.mm).length ? { mm: state.mm } : {}), ...(state.ad && Object.keys(state.ad).length ? { ad: state.ad } : {}), ...(state.anf ? { anf: state.anf } : {}), ...(Object.keys(recPack()).length ? { r: recPack() } : {}), ...(state.sync?.x ? { x: state.sync.x } : {}), ...(Object.keys(syncLandPack()).length ? { ld: syncLandPack() } : {}) };
     }
     let syncBusy = false;
     // 1.2.6 (DeftFr) : réglages et todolists voyagent aussi par les notes, mais seulement sur demande (« Envoyer ») : l'appareil qui
@@ -1886,6 +2001,8 @@
         storageKey: STORE_KEY,
         days: () => JSON.parse(JSON.stringify(state.days)),
         day: key => dayTotals(key),
+        anomFights: () => anomFights(), anomFightSample: () => state.afx || '',
+        anomFleet: kind => { const v = state.anf?.[kind]; return v?.f ? { ...v, f: { ...v.f } } : null; },
         classOf,
         msu,
         summary,
@@ -2258,6 +2375,7 @@
         onDomChange.mo = new MutationObserver(muts => {
             for (const m of muts) {
                 if (ownNode(m.target)) continue;
+                if (m.target.nodeType === 1 && m.target.classList.contains('OGameClock')) continue; // 1.3.95 : l'horloge du jeu se réécrit chaque seconde (un span ajouté) et réveillait tous les modules
                 const nodes = [...m.addedNodes, ...m.removedNodes];
                 if (nodes.length && nodes.every(ownNode)) continue;
                 domQueue.push(m);
@@ -2266,7 +2384,7 @@
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.87';
+    const VERSION = '1.3.134';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -5065,9 +5183,11 @@
     .${NS}-setSec>summary i{font-style:normal;color:var(--ob-accent);width:16px;text-align:center}.${NS}-setSec>summary b{margin-left:auto;color:var(--ob-dim);font-size:16px;line-height:1;transition:transform .2s}.${NS}-setSec[open]>summary b{transform:rotate(90deg)}.${NS}-setSec>summary:hover{border-color:var(--ob-accent-dim)}
     .${NS}-setSecBody{padding:2px 8px 4px}.${NS}-setSecBody .${NS}-setRow:last-child{border-bottom:0}
     .${NS}-tiles{display:inline-flex;flex-wrap:wrap;gap:4px;vertical-align:middle}.${NS}-tiles button{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;min-height:24px;border:1px solid var(--ob-line2);border-radius:var(--ob-rs);background:var(--ob-bg2);color:var(--ob-muted);font:11px var(--ob-font);cursor:pointer;transition:border-color .12s,color .12s,background .12s}
+    .${NS}-tiles button[data-cfg="menuName"]{padding:3px 6px;white-space:nowrap}
+    .${NS}-recapFl{margin-top:10px;border-top:2px solid var(--ob-line2)}.${NS}-recapFl>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 4px;cursor:pointer;list-style:none;color:var(--ob-text);font:12px var(--ob-font)}.${NS}-recapFl>summary::-webkit-details-marker{display:none}.${NS}-recapFl>summary::after{content:'›';color:var(--ob-muted);font-size:15px;transition:transform .12s}.${NS}-recapFl[open]>summary::after{transform:rotate(90deg)}.${NS}-recapFl>summary>span:first-child{display:inline-flex;align-items:center;gap:6px;flex:1}.${NS}-recapFl small{color:var(--ob-muted)}.${NS}-recapFlSum{display:inline-flex;align-items:center;gap:12px;font-variant-numeric:tabular-nums}
     .${NS}-tiles button i{font-style:normal;font-size:13px;line-height:1}.${NS}-tiles button:hover{border-color:var(--ob-accent);color:var(--ob-text)}.${NS}-tiles button.${NS}-on{border-color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 18%,var(--ob-bg2));color:var(--ob-text)}
     .${NS}-cartAdd{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 0}.${NS}-cartAdd .${NS}-tiles{flex:1 1 auto}.${NS}-cartAdd .${NS}-num{width:64px}.${NS}-plName{text-align:left!important}.${NS}-plName .${NS}-eIcon{margin-right:6px;vertical-align:middle}
-    .${NS}-tiles button.${NS}-tileIcon{padding:2px;width:36px!important;height:36px!important;justify-content:center}.${NS}-tiles button.${NS}-tileIcon .${NS}-misIcon{width:32px;height:32px;overflow:visible}.${NS}-tiles .${NS}-misGlyph i{font-size:15px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="sim"],[data-cfg="converter"]){grid-template-columns:auto 1fr;gap:6px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="sim"],[data-cfg="converter"])>span{max-width:none}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="sim"],[data-cfg="converter"]) .${NS}-tiles{flex-wrap:nowrap;justify-content:flex-end;gap:3px}[data-cfg="defaultMission"] button.${NS}-tileIcon{width:27px!important;height:27px!important;padding:1px;border-radius:6px}[data-cfg="defaultMission"] button.${NS}-tileIcon .${NS}-misIcon{width:23px;height:23px}[data-cfg="defaultMission"] button.${NS}-tileIcon .${NS}-misIcon i{width:23px!important;height:23px!important;background-size:calc(var(--mcols,12) * 23px) auto!important;background-position-x:calc(var(--mcol,0) * -23px)!important}.${NS}-tiles button.${NS}-tileIcon .${NS}-shipIcon{width:30px;height:30px;margin:0}
+    .${NS}-tiles button.${NS}-tileIcon{padding:2px;width:36px!important;height:36px!important;justify-content:center}.${NS}-tiles button.${NS}-tileIcon .${NS}-misIcon{width:32px;height:32px;overflow:visible}.${NS}-tiles .${NS}-misGlyph i{font-size:15px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="menuName"],[data-cfg="sim"],[data-cfg="converter"]){grid-template-columns:auto 1fr;gap:6px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="menuName"],[data-cfg="sim"],[data-cfg="converter"])>span{max-width:none}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has([data-cfg="defaultMission"],[data-cfg="menuLayout"],[data-cfg="menuName"],[data-cfg="sim"],[data-cfg="converter"]) .${NS}-tiles{flex-wrap:nowrap;justify-content:flex-end;gap:3px}[data-cfg="defaultMission"] button.${NS}-tileIcon{width:27px!important;height:27px!important;padding:1px;border-radius:6px}[data-cfg="defaultMission"] button.${NS}-tileIcon .${NS}-misIcon{width:23px;height:23px}[data-cfg="defaultMission"] button.${NS}-tileIcon .${NS}-misIcon i{width:23px!important;height:23px!important;background-size:calc(var(--mcols,12) * 23px) auto!important;background-position-x:calc(var(--mcol,0) * -23px)!important}.${NS}-tiles button.${NS}-tileIcon .${NS}-shipIcon{width:30px;height:30px;margin:0}
     :is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has(.${NS}-btns:not(:has([data-cfg-act^=reset]))){grid-template-columns:auto 1fr;gap:6px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow:has(.${NS}-btns:not(:has([data-cfg-act^=reset])))>span{max-width:none}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow .${NS}-btns:not(:has([data-cfg-act^=reset])){flex-wrap:nowrap;justify-content:flex-end;gap:4px}:is(#${NS}-modal,#${NS}-left).${NS}-sideMode .${NS}-setRow .${NS}-btns .${NS}-pillBtn{padding:2px 7px;white-space:nowrap}
     .${NS}-tiles.${NS}-hide{display:none}
     .${NS}-misIcon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;overflow:hidden}.${NS}-misIcon i{font-style:normal;font-size:14px;transform-origin:center}.${NS}-misGlyph i{font-size:15px}
@@ -5255,6 +5375,10 @@
       html body #${NS}-keys .${NS}-keyRows{gap:4px}html body #${NS}-keys .${NS}-keyGrp{display:contents}
       html body #${NS}-keys .${NS}-keyGrp button{flex:none;height:34px;min-width:36px;padding:0 5px;gap:3px;box-sizing:border-box;border-radius:9px;background:var(--ob-bg2);border:1px solid var(--ob-line2);border-top:2px solid var(--kf);box-shadow:0 3px 8px rgba(0,0,0,.6)}
       html body #${NS}-keys .${NS}-keyGrp button span{min-width:0;height:auto;padding:0;background:none;color:#fff;font-size:13px;line-height:1}
+      /* 1.3.88 (ApO « fixer les cases, comme un dock ») : plus de recentrage ; Entrée à place et taille fixes au bord, touches rangées à partir d'elle, depuis le bas. */
+      html body #${NS}-keys{justify-content:flex-end;align-items:flex-end;padding:0 6px!important}html body #${NS}-keys[data-side=l]{justify-content:flex-start}html body #${NS}-keys:not(:has(>button[data-key="enter"]:not([style*="display: none"]))),html body #${NS}-keys:not(:has(>button[data-key="enter"]:not([style*="display: none"]))) .${NS}-keyRows{justify-content:center}
+      html body #${NS}-keys .${NS}-keyRows{justify-content:flex-end;align-content:flex-end}html body #${NS}-keys[data-side=l] .${NS}-keyRows{justify-content:flex-start}
+      html body #${NS}-keys>button[data-key="enter"]{height:72px;min-height:72px;align-self:flex-end}
       /* 1.2.182 (DeftFr) : Entrée à place fixe, en longue barre (comme la barre d’espace d’un clavier) sur sa propre rangée, tout en bas. */
       /* 1.3.43 (DeftFr « regarde comment c'était avant et applique la nouvelle forme ») : disposition d'avant (34 px, largeur naturelle, centré, Entrée longue dessous), familles et couleurs par-dessus, sans le grand fond du dock. */
       #${NS}-keys button[data-key="enter"]{order:99;flex:0 0 calc(100% - 96px);margin:0 48px;height:34px;min-height:34px;box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys{gap:7px;padding:0;background:none;border:0;box-shadow:none}html #${NS}-keys>button[data-palette]{height:34px;min-width:42px;border:1px solid var(--ob-line2);box-shadow:0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp{flex:0 0 auto;gap:2px;padding:2px 2px 3px;box-shadow:inset 0 -2px 0 var(--kf),0 0 0 1px var(--ob-line2),0 4px 14px rgba(0,0,0,.6)}html #${NS}-keys .${NS}-keyGrp button{flex:none;height:29px;min-width:42px;justify-content:center}html #${NS}-keys .${NS}-keyGrp button i{font-size:16px}html #${NS}-keys .${NS}-keyGrp button span{min-width:20px;height:20px;line-height:20px;font-size:12px;border-radius:10px}
@@ -5407,7 +5531,7 @@
             themePersoApply(c); applyBodyFlags();
             if (e.type !== 'change') return;
             for (const x of box.querySelectorAll('[data-th-c]')) if (themeHex(x.value, '') !== c[x.dataset.thC]) x.value = c[x.dataset.thC];
-            const dd = document.querySelector(`.${NS}-thDd`); if (dd) { const tmp = document.createElement('div'); tmp.innerHTML = themeDdHtml('perso'); dd.replaceWith(tmp.firstChild); tilesInit(); }
+            const dd = document.querySelector(`.${NS}-thDd`); if (dd) { const tmp = document.createElement('div'); tmp.innerHTML = themeDdHtml('perso'); dd.innerHTML = tmp.firstChild.innerHTML; dd.dataset.value = 'perso'; dd.value = 'perso'; /* 1.3.94 : sur place, l'élément garde son écouteur d'enregistrement */ }
         };
         document.addEventListener('input', onColor, true); document.addEventListener('change', onColor, true);
     }
@@ -5470,6 +5594,7 @@
         let errors = [];
         try { errors = lsJson(ERR_KEY) || []; } catch { /* rien */ }
         return {
+            zoom: (() => { try { const vv = window.visualViewport, m = document.querySelector('meta[name="viewport"]'); return { meta: m?.content || null, ours: m?.dataset.ognova || null, early: m?.dataset.early || null, w: m?.dataset.w || null, saved: localStorage.getItem(`${NS}:zoom`), cal: localStorage.getItem(`${NS}:zoomCal`), vw: localStorage.getItem(`${NS}:vw`), need: fitViewport.need || null, vv: vv ? [Math.round(vv.width), Math.round(vv.height), Math.round(vv.pageLeft), Math.round(vv.pageTop), Math.round(vv.scale * 1000) / 1000] : null, screen: [window.screen?.width, window.screen?.height], inner: [window.innerWidth, window.outerWidth], client: document.documentElement.clientWidth, dpr: window.devicePixelRatio, log: JSON.parse(localStorage.getItem(`${NS}:zoomLog`) || '[]') }; } catch (e) { return String(e); } })(),
             perf: (() => { try { const t = performance.timing; return { page: new URLSearchParams(location.search).get('component'), scriptStart: Math.round(PERF_T0), body: PERF_LT.body || null, dcl: t.domContentLoadedEventEnd - t.navigationStart, load: t.loadEventEnd - t.navigationStart, since: Math.round(performance.now() - PERF_T0), top: Object.entries(PERF).sort((x, y) => y[1].ms - x[1].ms).slice(0, 15).map(([l, p]) => `${Math.round(p.ms)}ms n${p.n} max${Math.round(p.max)} ${l}`), longtasks: PERF_LT, cores: navigator.hardwareConcurrency || null }; } catch (e) { return String(e); } })(),
             version: VERSION, devLoaded: window.oglBilanDev || null, ptre: { key: !!ptreKey(), log: pmLoad(PTRE_LOG_KEY, []) }, host: location.host, player: playerId, speed: SPEED, lang: document.documentElement.lang, ua: navigator.userAgent,
             empire: emp ? { planets: Object.values(emp.bodies).filter(b => b.type === 'planet').length, moons: Object.values(emp.bodies).filter(b => b.type === 'moon').length, timePlanets: emp.timePlanets, timeMoons: emp.timeMoons } : null,
@@ -5550,7 +5675,8 @@
                 ])}
                 ${sec('galaxie', '🌌', 'Galaxie', [
                     row('Seuil de débris et de butin', 'champs de débris et cibles mis en valeur à partir de', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="debrisThreshold" value="${fmtFull(debrisThreshold())}">`),
-                    row('Alerte ghost (MSU)', 'planètes et lunes marquées 👻 dans le menu quand ressources au sol + CDR de la flotte à quai (coût × % de débris du serveur) dépassent cette valeur (0 = désactivé)', `<input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" data-cfg="ghostValue" value="${fmtFull(ghostValue())}">`),
+                    row('Alerte ghost planète (MSU)', 'planètes marquées 👻 dans le menu quand ressources au sol + CDR de la flotte à quai dépassent cette valeur', `<span style="display:inline-flex;align-items:center;gap:8px;white-space:nowrap"><input type="checkbox" data-cfg="ghostPlanetOn" title="Activer"${ghostOn(false) ? ' checked' : ''}><input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" style="flex:none;width:120px;min-width:0" data-cfg="ghostValue" value="${fmtFull(num(settings().ghostValue) || 0)}"></span>`),
+                    row('Alerte ghost lune (MSU)', 'même alerte pour les lunes, avec son propre seuil', `<span style="display:inline-flex;align-items:center;gap:8px;white-space:nowrap"><input type="checkbox" data-cfg="ghostMoonOn" title="Activer"${ghostOn(true) ? ' checked' : ''}><input type="text" inputmode="numeric" class="${NS}-num ${NS}-wide" style="flex:none;width:120px;min-width:0" data-cfg="ghostValueMoon" value="${fmtFull(ghostRaw(true))}"></span>`),
                     row('Rappel « déjà espionné »', 'durée en minutes pendant laquelle une position espionnée reste signalée en Galaxie (pastille jaune avec les minutes écoulées, sur la planète ou la lune) ; 0 = désactivé', `<input type="text" inputmode="numeric" class="${NS}-num" data-cfg="spiedMinutes" value="${Math.round(spiedDelay() / 60e3)}">`),
                     sw('colorblind', 'Mode daltonien', 'vacances et cibles honorables sans code couleur', settings().colorblind),
                 ])}
@@ -5563,6 +5689,7 @@
                 ])}
                 ${sec('interface', '▦', 'Interface', [
                     row('Affichage du menu', 'touche v', tilesHtml('data-cfg="menuLayout"', MENU_LAYOUTS.map((l, i) => ({ v: i, label: l })), num(settings().menuLayout) || 0)),
+                    row('Astres', 'ce que le menu des planètes affiche à côté de chaque astre', tilesHtml('data-cfg="menuName"', [{ v: 'cn', label: 'Coord./Nom' }, { v: 'nc', label: 'Nom/Coord.' }, { v: 'c', label: 'Coord.' }, { v: 'n', label: 'Nom' }], menuNameMode())),
                     row('Thème de couleurs', 'couleurs des fenêtres et des pastilles OGNova', themeDdHtml(settings().theme)),
                     row('Crée ton thème', 'fond, cadres, couleur principale, couleur secondaire, texte : « Mon thème » s’active', themeMakerHtml()),
                     sw('minipics', 'Replier les grandes images', 'en-têtes illustrés des pages', settings().minipics),
@@ -5688,6 +5815,7 @@
                 else if (k === 'missionColors') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), missionColors: inp.checked })); document.body.classList.toggle(`${NS}-missionColors`, inp.checked); }
                 else if (k === 'theme') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), theme: THEMES.some(t => t[0] === inp.value) ? inp.value : 'menthe' })); applyBodyFlags(); }
                 else if (k === 'defaultMission') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), defaultMission: Number(inp.value) || 0 }));
+                else if (k === 'menuName') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), menuName: inp.value })); applyMenuLayout(); }
                 else if (k === 'menuLayout') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), menuLayout: Number(inp.value) || 0 })); applyMenuLayout(); }
                 else if (k === 'radar') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), radar: inp.checked }));
                 else if (k === 'alerts') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), alerts: inp.checked }));
@@ -5698,6 +5826,8 @@
                 else if (k === 'briefGap') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), briefGap: Math.max(0.25, Number(inp.value) || 2) }));
                 else if (k === 'spiedMinutes') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), spiedMinutes: Math.max(0, Math.min(1440, Math.round(parseNumber(inp.value) || 0))) })); try { markSpied(); } catch { /* rien */ } }
                 else if (k === 'debrisThreshold') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), debrisThreshold: Math.max(0, parseNumber(inp.value) || 0) }));
+                else if (k === 'ghostPlanetOn' || k === 'ghostMoonOn') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), [k]: inp.checked })); try { renderPlanetMenu(); } catch { /* menu absent */ } }
+                else if (k === 'ghostValueMoon') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ghostValueMoon: Math.max(0, parseNumber(inp.value) || 0) })); try { renderPlanetMenu(); } catch { /* menu absent */ } }
                 else if (k === 'ghostValue') { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), ghostValue: Math.max(0, parseNumber(inp.value) || 0) })); try { renderPlanetMenu(); } catch { /* menu absent */ } }
                 else if (k === 'expeValue') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeValue: inp.value.trim() }));
                 else if (k === 'expeRandom') localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), expeRandom: Math.max(0, Math.min(50, Number(inp.value) || 0)) }));
@@ -5806,10 +5936,11 @@
         if (m.dataset.w === w) return;
         m.dataset.w = w;
         const c = zoom ? `${w}, initial-scale=${zoom.z}` : w;
-        if (m.content !== c) m.content = c;
+        const zEarly = m.content === c; /* 1.3.97 : échelle déjà posée au tout début du chargement, donc appliquée à coup sûr */
+        if (m.content !== c) { ognovaZoomLog(`page ${m.content} =>`, c); m.content = c; } else ognovaZoomLog('page gardée', c);
         if (zoom && !fitViewport.placed) { fitViewport.placed = true; const go = () => { try { window.scrollTo(zoom.x, window.scrollY); } catch { /* rien */ } }; go(); setTimeout(go, 120); }
         /* 1.2.133 : à chaque pose d'un zoom (première fois ou page élargie par un ajout), le résultat est mesuré et corrigé. */
-        if (zoom && zoom.w) zoomCheck(m, w, zoom, 0, 0);
+        if (zoom && zoom.w) zoomCheck(m, w, zoom, 0, 0, zEarly, 0);
     }
     // Zoom du téléphone : `z` = taille à l'écran d'un pixel de la page, `x` = bord gauche de la zone regardée. Mémorisé à chaque geste.
     const ZOOM_KEY = `${NS}:zoom`;
@@ -5818,19 +5949,22 @@
     const ZOOM_CAL_KEY = `${NS}:zoomCal`;
     const zoomCal = () => { const c = Number(localStorage.getItem(ZOOM_CAL_KEY)); return c > 0.2 && c < 5 ? c : 1; };
     const zoomNow = () => { const vv = window.visualViewport, sw = window.screen?.width; return vv && sw ? { z: Math.round(sw / vv.width * zoomCal() * 1000) / 1000, w: Math.round(vv.width * 10) / 10, x: Math.round(vv.pageLeft), sw } : null; };
-    function zoomCheck(m, w, zoom, n, prev) {
+    function zoomCheck(m, w, zoom, n, prev, trust, pend) {
         setTimeout(() => { try {
             const vv = window.visualViewport, sw = window.screen?.width; if (!vv || !sw || !m.isConnected || m.dataset.w !== w) return;
-            const got = vv.width; if (!(got > 0) || Math.abs(got / zoom.w - 1) < 0.04) return; /* bon zoom */
+            const got = vv.width; ognovaZoomLog(`mesure ${n} voulu ${Math.round(zoom.w)}`, m.content); if (!(got > 0)) return; if (Math.abs(got / zoom.w - 1) < 0.04) { if (pend) localStorage.setItem(ZOOM_CAL_KEY, String(pend)); return; } /* bon zoom ; 1.3.97 : un étalonnage en attente n'est gardé que s'il a donné le bon zoom */
             /* 1.3.78 (Ponycorn) : après trois essais toujours loin du compte : on efface zoom mémorisé et étalonnage, page entière. */
             if (n >= 2 && Math.abs(got / zoom.w - 1) > 0.3) { m.content = w; localStorage.removeItem(ZOOM_CAL_KEY); localStorage.removeItem(ZOOM_KEY); return; }
             if (n > 0 && Math.abs(got / prev - 1) < 0.01) return; /* la correction n'a rien changé : on n'insiste pas */
             const cal = zoom.z * got / sw; if (!(cal > 0.2 && cal < 5)) return;
-            localStorage.setItem(ZOOM_CAL_KEY, String(Math.round(cal * 1000) / 1000));
+            /* 1.3.97 (gros zoom en haut à gauche, Ponycorn puis DeftFr) : une échelle posée après le chargement n'est pas toujours appliquée ;
+               la mesure ne dit alors rien et l'étalonnage enregistré faussait le zoom de la page suivante. Enregistré tout de suite
+               seulement pour l'échelle posée au début du chargement, sinon après vérification du résultat. */
+            const calR = Math.round(cal * 1000) / 1000; if (trust && n === 0) localStorage.setItem(ZOOM_CAL_KEY, String(calR));
             const z2 = Math.min(5, Math.round(sw / zoom.w * cal * 1000) / 1000);
             m.content = `${w}, initial-scale=${z2}`;
             try { window.scrollTo(zoom.x, window.scrollY); } catch { /* rien */ }
-            if (n < 2) zoomCheck(m, w, { ...zoom, z: z2 }, n + 1, got);
+            if (n < 2) zoomCheck(m, w, { ...zoom, z: z2 }, n + 1, got, false, trust && n === 0 ? 0 : calR);
         } catch { /* rien */ } }, 220);
     }
     function zoomWanted(need) {
@@ -5840,13 +5974,13 @@
         let z = null; try { z = JSON.parse(localStorage.getItem(ZOOM_KEY) || 'null'); } catch { /* rien */ }
         const sw = window.screen?.width;
         const zw = z && (num(z.w) || (z.z > 0 ? sw / z.z : 0)); // largeur visible mémorisée (anciennes mémoires : déduite de l'échelle)
-        if (!z || !sw || z.sw !== sw || !(zw > 0) || !(zw < need / 1.05) || zw < need * 0.25) return null; // autre orientation, ou page entière : rien à reprendre
+        if (!z || !sw || z.sw !== sw || !(zw > 0) || !(zw < need / 1.05) || zw < need * 0.36) return null; /* 1.3.98 : 36 % (25 % laissait passer l'état transitoire à l'échelle 1 d'un téléphone) */ // autre orientation, ou page entière : rien à reprendre
         return { z: Math.min(5, Math.round(sw / zw * zoomCal() * 1000) / 1000), x: Math.max(0, num(z.x)), w: zw };
     }
     function installKeepZoom() {
         const vv = window.visualViewport; if (!TOUCH || !vv) return;
         let t = null;
-        const save = () => { if (!settings().keepZoom || !fitViewport.ready) return; const z = zoomNow(); if (z && !(z.w < num(fitViewport.need) * 0.25)) localStorage.setItem(ZOOM_KEY, JSON.stringify({ ...z, on: true, n: num(fitViewport.need) })); };
+        const save = () => { if (!settings().keepZoom || !fitViewport.ready) return; const z = zoomNow(); if (z && !(z.w < num(fitViewport.need) * 0.36)) localStorage.setItem(ZOOM_KEY, JSON.stringify({ ...z, on: true, n: num(fitViewport.need) })); };
         const soon = () => { clearTimeout(t); t = setTimeout(save, 250); };
         vv.addEventListener('resize', soon); vv.addEventListener('scroll', soon);
         window.addEventListener('pagehide', save);
@@ -6781,8 +6915,8 @@
         list.classList.add(`${NS}-pmList`);
         document.body.classList.add(`${NS}-pmOn`);
         // Alerte ghost (DeftFr) : valeur MSU d'un corps = ressources au sol + vaisseaux à quai (coût unitaire, Empire) ; au-dessus du seuil → 👻.
-        const ghostMin = ghostValue();
-        if (ghostMin && serverData().debrisFactor === undefined && !renderPlanetMenu.sdPending && typeof refreshServerData === 'function') { renderPlanetMenu.sdPending = true; refreshServerData(true).then(() => renderPlanetMenu()).catch(() => { /* hors ligne */ }); } const empBodies = ghostMin ? (loadEmpire()?.bodies || {}) : {}; const ratio = msuRatio();
+        const ghostAny = ghostMin2(false) || ghostMin2(true);
+        if (ghostAny && serverData().debrisFactor === undefined && !renderPlanetMenu.sdPending && typeof refreshServerData === 'function') { renderPlanetMenu.sdPending = true; refreshServerData(true).then(() => renderPlanetMenu()).catch(() => { /* hors ligne */ }); } const empBodies = ghostAny ? (loadEmpire()?.bodies || {}) : {}; const ratio = msuRatio();
         const bodyValue = (id, isMoon, resBody) => {
             const r = resBody ? [num(resBody.m), num(resBody.c), num(resBody.d)] : [0, 0, 0];
             const body = empBodies[isMoon ? `m${id}` : String(id)] || {}; const ships = [0, 0, 0];
@@ -6806,6 +6940,7 @@
             if (!id) return;
             const txt = x => fmtUnit(x).replace(/<[^>]+>/g, '');
             const items = [];
+            const ghostMin = ghostMin2(!!isMoon); /* 1.3.126 (DeftFr) : case et seuil par type d'astre */
             if (ghostMin) {
                 const v = bodyValue(id, isMoon, resBody); const total = v.res + v.ships;
                 if (v.known && total >= ghostMin) { link.classList.add(`${NS}-pmGhostOn`); items.push(`<i class="${NS}-pmGhost" title="${esc(`À ghoster : ${txt(total)} MSU (ressources ${txt(v.res)} + CDR de la flotte ${txt(v.ships)} à ${Math.round(v.cdr * 100)} %) ≥ seuil ${txt(ghostMin)}`)}">👻</i>`); }
@@ -6857,7 +6992,15 @@
             // retour → corps d'origine (2e ligne, icône retournée). La ligne retour du jeu garde l'orientation de l'aller.
             const inc = active.filter(l => !l.isBack && l.to.coords === coords && (l.to.own || !l.from.own)), out = active.filter(l => l.isBack && l.from.coords === coords && !backWait.has(l));
             /* 1.3.16 (DeftFr) : flotte partie de cet astre vers un astre qui n'est pas au joueur (expédition, attaque…) : visible pendant l'aller, étage du bas. */
-            const away = active.filter(l => !l.isBack && !l.hostile && l.from.coords === coords && l.from.own !== false && !l.to.own && l.arrival > now);
+            /* 1.3.134 (L'ogre, DeftFr) : une expédition à l'aller a deux lignes dans la liste du jeu (aller, puis fin du stationnement) : une seule flotte.
+               Par trajet, on garde autant de lignes qu'il y a de retours, les plus proches d'abord. */
+            const away = (() => {
+                const all = active.filter(l => !l.isBack && !l.hostile && l.from.coords === coords && l.from.own !== false && !l.to.own && l.arrival > now).sort((a, b) => num(a.arrival) - num(b.arrival));
+                const kOf = l => `${l.from.coords}|${l.from.moon ? 1 : 0}|${l.to.coords}`;
+                const backs = {}; for (const l of active) if (l.isBack && Number(l.mission) === 15) backs[kOf(l)] = (backs[kOf(l)] || 0) + 1;
+                const kept = {};
+                return all.filter(l => { if (Number(l.mission) !== 15) return true; const k = kOf(l), max = backs[k]; if (!max) return true; kept[k] = (kept[k] || 0) + 1; return kept[k] <= max; });
+            })();
             for (const l of active) if ((l.to.coords === coords) || (l.from.coords === coords && !l.isBack && !l.to.own)) { /* comptées dans le total en vol ci-dessous */ }
             let fl = row.querySelector(`.${NS}-pmFleets:not(.${NS}-pmFleetsB):not(.${NS}-pmFleetsT)`);
             if (!fl) { fl = document.createElement('span'); fl.className = `${NS}-pmFleets`; row.appendChild(fl); }
@@ -7088,7 +7231,10 @@
         const r = d.r;
         const mi = g => `<i class="${NS}-mi">${g}</i>`;
         const card = (title, v, extra = '', attrs = '') => `<div${/class=/.test(attrs) ? '' : ` class="${NS}-pmCard"`}${attrs}><h4>${title}</h4><b class="${NS}-m">${pmFmt(v[0])}</b><b class="${NS}-c">${pmFmt(v[1])}</b><b class="${NS}-d">${pmFmt(v[2])}</b><small>MSU ${pmFmt(toMsu(v, r))}</small>${extra}</div>`;
-        const flights = d.events.slice().sort((a, b) => a.arrival - b.arrival).map(l => `<tr class="${l.hostile ? NS + '-pmHostileRow' : ''}"><td>${pmTime(l.arrival)}</td><td>${esc(MISSION_NAMES[l.mission] || 'mission ' + l.mission)}${l.isBack ? ' <small>retour</small>' : ''}</td><td>${esc(l.from.coords)}${l.from.moon ? ' ☾' : ''} → ${esc(l.to.coords)}${l.to.moon ? ' ☾' : ''}</td><td>${l.ships.toLocaleString('fr-FR')}</td><td class="${NS}-m">${fmt(l.m)}</td><td class="${NS}-c">${fmt(l.c)}</td><td class="${NS}-d">${fmt(l.d)}</td></tr>`).join('');
+        /* 1.3.133 (DeftFr) : seules les flottes chargées, dans un bloc repliable avec le total transporté. */
+        const loaded = d.events.filter(l => num(l.m) + num(l.c) + num(l.d) > 0);
+        const flSum = loaded.reduce((t, l) => [t[0] + num(l.m), t[1] + num(l.c), t[2] + num(l.d)], [0, 0, 0]);
+        const flights = loaded.slice().sort((a, b) => a.arrival - b.arrival).map(l => `<tr class="${l.hostile ? NS + '-pmHostileRow' : ''}"><td>${pmTime(l.arrival)}</td><td>${esc(MISSION_NAMES[l.mission] || 'mission ' + l.mission)}${l.isBack ? ' <small>retour</small>' : ''}</td><td>${esc(l.from.coords)}${l.from.moon ? ' ☾' : ''} → ${esc(l.to.coords)}${l.to.moon ? ' ☾' : ''}</td><td>${l.ships.toLocaleString('fr-FR')}</td><td class="${NS}-m">${fmt(l.m)}</td><td class="${NS}-c">${fmt(l.c)}</td><td class="${NS}-d">${fmt(l.d)}</td></tr>`).join('');
         const todo = todoTotalsAll();
         const cap = cargoCapacityOf(203) || 25000;
         const days = todo.cost.map((v, i) => d.prod[i] > 0 ? Math.ceil(Math.max(0, v - d.total[i]) / d.prod[i]) : 0);
@@ -7120,9 +7266,11 @@
         const grpBlock = `${recapEdit ? groupEditorHtml(recapEdit) : ''}${grpTable}<div class="${NS}-grpBtns">${recapEdit ? '' : `<button type="button" class="${NS}-pillBtn" data-grp-new>＋ Nouveau groupe</button>`}${todo.n ? `<button type="button" class="${NS}-pillBtn ${NS}-pillBtnDanger" data-todo-clear title="Deux clics">🗑 Supprimer toutes les todolists (${todo.n})</button>` : ''}</div>`;
         const html = `<div class="${NS}-pmCards ${NS}-pmCards2">${totalCard}${todoCard}</div><div class="${NS}-pmCards ${NS}-pmCards2">${buildCard}${card(`${mi('send')}En vol`, d.totals.fly)}</div>
             <div class="${NS}-grpCard"><h4>${mi('account_balance')}Todolist par groupe</h4>${grpBlock}</div>
-            ${flights ? `<table class="${NS}-table"><thead><tr><th>Arrivée</th><th>Mission</th><th>Trajet</th><th>Vaisseaux</th><th>Métal</th><th>Cristal</th><th>Deut.</th></tr></thead><tbody>${flights}</tbody></table>` : ''}`;
+            ${d.events.length ? `<details class="${NS}-recapFl" data-recap-fl${uiState().recapFlOpen ? ' open' : ''}><summary><span>${mi('send')}<b>${loaded.length}</b> flotte${loaded.length > 1 ? 's' : ''} avec ressources <small>sur ${d.events.length} en vol</small></span><span class="${NS}-recapFlSum"><b class="${NS}-m">${pmFmt(flSum[0])}</b><b class="${NS}-c">${pmFmt(flSum[1])}</b><b class="${NS}-d">${pmFmt(flSum[2])}</b><small>MSU ${pmFmt(toMsu(flSum, r))}</small></span></summary>${flights ? `<table class="${NS}-table"><thead><tr><th>Arrivée</th><th>Mission</th><th>Trajet</th><th>Vaisseaux</th><th>Métal</th><th>Cristal</th><th>Deut.</th></tr></thead><tbody>${flights}</tbody></table>` : `<div class="${NS}-empty">Aucune flotte en vol ne transporte de ressources.</div>`}</details>` : ''}`;
         openModal('Ressources du compte', html);
         const box = document.getElementById(MODAL_ID);
+        const recapFl = box?.querySelector('[data-recap-fl]');
+        recapFl?.addEventListener('toggle', () => { const st = uiState(); st.recapFlOpen = recapFl.open; localStorage.setItem(UI_KEY, JSON.stringify(st)); });
         box?.querySelector('[data-grp-new]')?.addEventListener('click', () => { recapEdit = { name: '', picked: new Set(), isNew: true }; openPlanetRecap(); });
         const editGroup = name => { const g = todoGroups(); recapEdit = { name, picked: new Set(Object.keys(g).filter(p => g[p] === name)), isNew: false }; openPlanetRecap(); };
         box?.querySelectorAll('[data-grp-edit]').forEach(b => b.addEventListener('click', () => editGroup(b.dataset.grpEdit)));
@@ -7870,7 +8018,11 @@
         const tick = async () => {
             try { await refreshPlanetResources(false); } catch (e) { logError('menu : ressources', e); }
             try { await refreshEvents(false); } catch (e) { logError('menu : événements', e); }
-            try { await refreshQueue(false); } catch (e) { logError('menu : file', e); }
+            /* 1.3.131 (L'ogre) : recherche tout juste lancée ici et pas encore dans la file enregistrée → relue de suite, pour rester sur cet astre. */
+            let qNow = false;
+            try { if (!refreshQueue.once && /component=research/.test(location.search) && document.querySelector('#productionboxresearchcomponent time, #productionboxresearchcomponent .countdown')) { const tNow = Date.now(); qNow = !Object.values(pmLoad(PM_QUEUE_KEY, { planets: {} }).planets || {}).some(items => (items || []).some(x => x.kind === 'research' && x.end > tNow)); } } catch { /* page sans file */ }
+            if (qNow) refreshQueue.once = true;
+            try { await refreshQueue(qNow); } catch (e) { logError('menu : file', e); }
             renderPlanetMenu();
         };
         setTimeout(tick, 1200);
@@ -8822,12 +8974,25 @@
         const keyBtn = x => `<button type="button" data-key="${esc(x.key)}" data-fam="${famOf(x)}" title="${esc(x.label)}">${x.icon ? `<i${x.color ? ` style="color:${x.color}"` : ''}>${x.icon}</i>` : ''}<span>${x.key === 'enter' ? '' : esc(x.key)}</span></button>`;
         const fams = []; for (const x of list) { const f = famOf(x); if (f === 'ent') continue; let g = fams.find(y => y[0] === f); if (!g) { g = [f, []]; fams.push(g); } g[1].push(x); }
         wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + `<div class="${NS}-keyRows">` + fams.map(([f, xs]) => `<div class="${NS}-keyGrp" data-fam="${f}">${xs.map(keyBtn).join('')}</div>`).join('') + '</div>' + list.filter(x => famOf(x) === 'ent').map(keyBtn).join('');
-        wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } const b = e.target.closest('[data-key]'); const sc = b && byKey.get(b.dataset.key); if (sc && shortcutStepOk(sc)) sc.run(); });
+        /* 1.3.89 (DeftFr) : au doigt, rester appuyé répète l'action comme une touche maintenue au clavier. Mêmes limites : galaxie seulement,
+           mêmes raccourcis, deux fois par seconde au plus ; jamais la découverte, l'espionnage ni un envoi. */
+        let holdT = 0, holdI = 0, holdDid = false;
+        const holdStop = () => { clearTimeout(holdT); clearInterval(holdI); holdT = holdI = 0; };
+        wrap.addEventListener('pointerdown', e => {
+            holdStop(); holdDid = false;
+            const b = e.target.closest('[data-key]'), sc = b && byKey.get(b.dataset.key);
+            if (!sc || !['marks', 'galaxyUp', 'galaxyLeft', 'galaxyDown', 'galaxyRight', 'galaxyReload', 'nextPlanet'].includes(sc.kid) || (new URLSearchParams(location.search)).get('component') !== 'galaxy') return;
+            const fire = () => { if (!wrap.isConnected || !shortcutStepOk(sc)) { holdStop(); return; } holdDid = true; try { if (sc.kid === 'marks') nextPlayerPosition(); else sc.run(); } catch (err) { logError('raccourci maintenu', err); } };
+            holdT = setTimeout(() => { fire(); holdI = setInterval(fire, 500); }, 500);
+        });
+        ['pointerup', 'pointercancel', 'pointerleave'].forEach(t => wrap.addEventListener(t, holdStop));
+        wrap.addEventListener('contextmenu', e => { if (e.target.closest('[data-key]')) e.preventDefault(); });
+        wrap.addEventListener('click', e => { if (e.target.closest('[data-palette]')) { openPalette(); return; } if (holdDid) { holdDid = false; return; } const b = e.target.closest('[data-key]'); const sc = b && byKey.get(b.dataset.key); if (sc && shortcutStepOk(sc)) sc.run(); });
         document.body.appendChild(wrap);
         // Page Flotte : les boutons d'une autre étape sont masqués (simple lecture de l'étape affichée, aucune requête).
         if (list.some(x => x.step || x.show)) {
             let last = null;
-            const paint = () => { if (!wrap.isConnected) return; const cp = list.map(x => shortcutStepOk(x) ? 1 : 0).join(''); if (cp === last) return; last = cp; wrap.querySelectorAll('[data-key]').forEach(b => { const sc = byKey.get(b.dataset.key); b.style.display = sc && !shortcutStepOk(sc) ? 'none' : ''; }); safe('raccourcis : écran', pinShortcuts); };
+            const paint = () => { if (!wrap.isConnected) return; const cp = list.map(x => shortcutStepOk(x) ? 1 : 0).join(''); if (cp === last) return; last = cp; wrap.querySelectorAll('[data-key]').forEach(b => { const sc = byKey.get(b.dataset.key); /* 1.3.90 (DeftFr) : une touche d'une autre étape reste à sa place, grisée ; seule une condition « show » la masque. */ let shown = true; if (sc?.show) { try { shown = !!sc.show(); } catch { shown = false; } } b.style.display = shown ? '' : 'none'; b.classList.toggle(`${NS}-keyOff`, !!sc && shown && !shortcutStepOk(sc)); }); safe('raccourcis : écran', pinShortcuts); };
             paint(); clearInterval(installShortcuts.stepT); installShortcuts.stepT = setInterval(paint, 500);
         }
         safe('raccourcis : écran', pinShortcuts);
@@ -8892,8 +9057,9 @@
     @keyframes ${NS}-spin{to{transform:rotate(360deg)}}
     #${NS}-keys{position:fixed;left:50%;bottom:33px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:7px;z-index:10;pointer-events:none;max-width:60vw}
     #${NS}-keys button{pointer-events:all;display:inline-flex;align-items:center;justify-content:space-evenly;gap:4px;min-width:34px;height:26px;padding:0 8px;border-radius:999px;border:1px solid var(--ob-line2);background:#0a1512;color:#eafff8;font:11px/26px var(--ob-font);text-transform:uppercase;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.6);white-space:nowrap;transition:border-color .12s,color .12s;border-width:1.5px;border-color:var(--ob-accent)}
-    #${NS}-keys button i{font-style:normal;font-size:14px;line-height:1}#${NS}-keys button span:empty{display:none}
+    #${NS}-keys button{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation}#${NS}-keys button i{font-style:normal;font-size:14px;line-height:1}#${NS}-keys button span:empty{display:none}
     #${NS}-keys button:hover{color:var(--ob-accent);border-color:var(--ob-accent)}
+    html body #${NS}-keys button.${NS}-keyOff{opacity:.35;cursor:default}
     #${NS}-keys{pointer-events:all;gap:6px;align-items:stretch;background:var(--ob-bg0);border:1px solid var(--ob-line2);border-radius:14px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.6);box-sizing:border-box}
     #${NS}-keys:not(:has(button:not([style*="display: none"]))){display:none}
     /* 1.3.37 (DeftFr) : marge en bas de page, le dock ne cache plus les dernières lignes (événements, retours). Le téléphone a déjà la sienne. */
@@ -9207,6 +9373,10 @@
     // ---------------------------------------------------------------- page Flotte : aides au remplissage
     // Préremplit le formulaire du jeu (vaisseaux, cible, mission) ; l'envoi reste au joueur.
     const SERVER_KEY = `${STORE_KEY}:server`;
+    /* 1.3.126 (DeftFr) : alerte ghost réglée à part pour les planètes et les lunes. L'ancien choix Tout / Lune / Planète sert d'état de départ. */
+    function ghostOn(moon) { const st = settings(), v = moon ? st.ghostMoonOn : st.ghostPlanetOn; return typeof v === 'boolean' ? v : st.ghostScope !== (moon ? 'planet' : 'moon'); }
+    function ghostRaw(moon) { const st = settings(); return Math.max(0, Number(moon && st.ghostValueMoon != null ? st.ghostValueMoon : st.ghostValue) || 0); }
+    function ghostMin2(moon) { return settings().ghostMode === false || !ghostOn(moon) ? 0 : ghostRaw(moon); }
     function serverData() { return pmLoad(SERVER_KEY, { time: 0, topScore: 0, probeCargo: 0 }); }
     async function refreshServerData(force) {
         const st = serverData();
@@ -9270,6 +9440,9 @@
     const itemChip = (x, short) => `<span class="${NS}-itm${short && x.end > 0 && x.end - Date.now() < 86400e3 ? ` ${NS}-itmEnd` : ''}" title="${esc(x.n)}${x.end > 0 ? ` · reste ${itemLeftTxt(x.end)}` : x.end ? '' : ' · permanent'}">${x.img ? `<img src="${esc(x.img)}" alt="">` : '◆'}${x.end > 0 && !short ? `<small${x.end - Date.now() < 86400e3 ? ` class="${NS}-itmSoon"` : ''}>${itemLeftTxt(x.end, short)}</small>` : ''}</span>`;
     function expeditionMax() {
         const sv = serverData();
+        /* 1.3.119 (L'ogre, installation neuve) : le score du serveur n'était lu qu'à l'ouverture de la page Flotte ; sans lui le palier
+           le plus bas était pris (maximum 100 fois trop faible). Lu dès qu'il manque, une seule fois. */
+        if (!sv.topScore && !expeditionMax.svAsked) { expeditionMax.svAsked = true; refreshServerData(true).then(() => { try { window.dispatchEvent(new CustomEvent(`${NS}:serverData`)); } catch { /* rien */ } }).catch(e => logError('serverData', e)); }
         const tier = expeTier(sv.topScore);
         const explorer = !!document.querySelector('#characterclass .explorer');
         const lfAll = loadLfLevels(), lf = lfAll.expe || {};
@@ -10537,6 +10710,66 @@
     `;
     (function installGalaxyCss() { const s = document.createElement('style'); s.textContent = GALAXY_CSS; document.head.appendChild(s); })();
     safe('galaxy', installGalaxy);
+    /* 1.3.91 (DeftFr) : durée de vol vers le système affiché, sous la galaxie. Aucune requête : distance par hvDist (systèmes ignorés
+       compris), vitesses par simSpeeds, facteur de l'univers lu dans les balises de la page. Position d'arrivée comptée : 16. */
+    const GF_SHIPS = [202, 203, 204, 205, 206, 207, 215, 211, 213, 214, 218, 219, 208, 209, 210];
+    function installGalaxyFlight() {
+        if ((new URLSearchParams(location.search)).get('component') !== 'galaxy') return;
+        const meta = n => num(document.querySelector(`meta[name="ogame-universe-speed-fleet-${n}"]`)?.content) || 1;
+        const facs = [['war', 'Guerre'], ['peaceful', 'Pacifique'], ['holding', 'Stationnement']].map(([k, l]) => ({ k, l, f: meta(k) }));
+        const sameFac = facs.every(x => x.f === facs[0].f);
+        const MODES = ['Aller', 'Aller-retour', 'Arrivée', 'Retour'];
+        const st = () => { const u = uiState().galFlight || {}; return { pct: Math.min(100, Math.max(5, num(u.pct) || 100)), mode: Math.min(3, Math.max(0, num(u.mode))), kind: facs.some(x => x.k === u.kind) ? u.kind : 'war', ships: Array.isArray(u.ships) && u.ships.length === 5 && u.ships.every(i => GF_SHIPS.includes(i)) ? u.ships : [203, 215, 218, 209, 210] }; };
+        const stepPct = () => document.querySelector('#characterclass .warrior, #characterclass .general') ? 5 : 10;
+        const target = () => ({ g: num(document.querySelector('#galaxy_input')?.value), s: num(document.querySelector('#system_input')?.value), p: 16 });
+        const here = () => { const m = (document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '').split(':').map(Number); return m.length === 3 && m.every(Boolean) ? { g: m[0], s: m[1], p: m[2] } : null; };
+        const clock = ms => { const d = new Date(ms), t = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} ${t}`; };
+        let bar = null, sig = '', speeds = null, secs = [], pickIdx = -1;
+        const save = p => { const u = uiState(); u.galFlight = { ...st(), ...p }; localStorage.setItem(UI_KEY, JSON.stringify(u)); draw(); };
+        const cellText = (sec, mode) => !(sec > 0) ? '–' : mode === 0 ? durText(sec) : mode === 1 ? durText(sec * 2) : clock(Date.now() + sec * (mode === 2 ? 1000 : 2000));
+        function draw() {
+            const host = document.querySelector('#galaxyContent'); const a = here(), b = target(); if (!host || !a || !b.g || !b.s) return;
+            if (!bar || !bar.isConnected) { bar = document.createElement('div'); bar.className = `${NS}-gf`; bar.innerHTML = `<div class="${NS}-gfMain"></div><div class="${NS}-gfPick" hidden></div>`; host.insertAdjacentElement('afterend', bar); bar.addEventListener('click', onClick); bar.addEventListener('change', e => { const sel = e.target.closest('[data-gf-sel]'); if (sel) save({ pct: Number(sel.value) }); }); sig = ''; }
+            if (!(draw.n = ((draw.n || 0) + 1) % 4) || !bar.style.width) { const row = document.querySelector('#galaxyContent .galaxyRow, #galaxyRow1'), rr = row?.getBoundingClientRect(), pr = bar.parentElement?.getBoundingClientRect(); if (rr?.width > 200 && pr) { const w = `${Math.round(rr.width)}px`, ml = `${Math.round(rr.left - pr.left - (parseFloat(getComputedStyle(bar.parentElement).paddingLeft) || 0))}px`; if (bar.style.width !== w) bar.style.width = w; if (bar.style.marginLeft !== ml) bar.style.marginLeft = ml; } }
+            const s = st(), key = [a.g, a.s, a.p, b.g, b.s, s.pct, s.mode, s.kind, s.ships.join('.')].join('|');
+            if (key === sig) { if (s.mode >= 2) bar.querySelectorAll('[data-gf-t]').forEach((el, i) => { el.textContent = cellText(secs[i], s.mode); }); return; }
+            sig = key;
+            speeds ||= simSpeeds(Object.fromEntries(GF_SHIPS.map(i => [i, 1])));
+            const dist = hvDist(a, b), fac = facs.find(x => x.k === s.kind).f;
+            let skip = 0;
+            if (a.g === b.g && a.s !== b.s) { const sv = serverData(), S = sv.systems || 499, raw = Math.abs(a.s - b.s), d = sv.donutS !== false ? Math.min(raw, S - raw) : raw; skip = Math.max(0, Math.round(d - (dist - 2700) / 95)); }
+            secs = s.ships.map(id => speeds[id] > 0 ? Math.round((10 + 3500 / (s.pct / 100) * Math.sqrt(10 * dist / speeds[id])) / fac) : 0);
+            const kindBtn = sameFac ? '' : `<button type="button" class="${NS}-gfPill" data-gf-kind title="Vitesse de flotte de l’univers selon la mission. Clic : suivante">${esc(facs.find(x => x.k === s.kind).l)} ×${fac}</button>`;
+            bar.firstChild.innerHTML = `<span class="${NS}-gfDist" title="Depuis la planète active, position 16 du système affiché">Distance <b>${fmtFull(dist)}</b>${skip ? `<small>${skip} système${skip > 1 ? 's' : ''} ignoré${skip > 1 ? 's' : ''}</small>` : ''}</span>
+                <select class="${NS}-gfPct" data-gf-sel title="Vitesse de la flotte">${(() => { const n = stepPct(), o = []; for (let v = 100; v >= n; v -= n) o.push(v); if (!o.includes(s.pct)) o.push(s.pct); return o.sort((x, y) => y - x).map(v => `<option value="${v}"${v === s.pct ? ' selected' : ''}>${v} %</option>`).join(''); })()}</select>${kindBtn}
+                <span class="${NS}-gfSeg">${MODES.map((m, i) => `<button type="button" data-gf-mode="${i}"${i === s.mode ? ` class="${NS}-on"` : ''}>${m}</button>`).join('')}</span>
+                <span class="${NS}-gfShips">${s.ships.map((id, i) => `<button type="button" data-gf-ship="${i}" title="${esc(`${SHIP_NAMES[id] || ''}${speeds[id] > 0 ? ` · vitesse ${fmtFull(Math.round(speeds[id]))}` : ' · vitesse inconnue (ouvre la page Recherche)'} · clic : changer de vaisseau`)}">${shipIcon(id)}<b data-gf-t>${cellText(secs[i], s.mode)}</b></button>`).join('')}</span>`;
+        }
+        function onClick(e) {
+            const s = st(), pick = bar.lastChild;
+            const m = e.target.closest('[data-gf-mode]'); if (m) { save({ mode: Number(m.dataset.gfMode) }); return; }
+            if (e.target.closest('[data-gf-kind]')) { save({ kind: facs[(facs.findIndex(x => x.k === s.kind) + 1) % facs.length].k }); return; }
+            const sh = e.target.closest('[data-gf-ship]');
+            if (sh) { const i = Number(sh.dataset.gfShip); if (!pick.hidden && pickIdx === i) { pick.hidden = true; return; } pickIdx = i; pick.innerHTML = GF_SHIPS.map(id => `<button type="button" data-gf-set="${id}" title="${esc(SHIP_NAMES[id] || '')}"${id === s.ships[i] ? ` class="${NS}-on"` : ''}>${shipIcon(id)}</button>`).join(''); pick.hidden = false; return; }
+            const set = e.target.closest('[data-gf-set]'); if (set && pickIdx >= 0) { const ships = s.ships.slice(); ships[pickIdx] = Number(set.dataset.gfSet); pick.hidden = true; save({ ships }); }
+        }
+        const css = document.createElement('style');
+        css.textContent = `.${NS}-gf{box-sizing:border-box;margin:4px 0 0;padding:6px 8px;border:1px solid var(--ob-line2);border-radius:var(--ob-rs);background:var(--ob-bg0);color:var(--ob-text);font:11px var(--ob-font);position:relative;z-index:2}
+            .${NS}-gfMain{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}.${NS}-gf button{font:inherit;color:inherit;cursor:pointer}
+            .${NS}-gfDist{color:var(--ob-text2)}.${NS}-gfDist b{color:#fff;font-variant-numeric:tabular-nums}.${NS}-gfDist small{margin-left:5px;color:var(--ob-accent);font-size:10px}
+            select.${NS}-gfPct{border:1px solid var(--ob-accent);border-radius:999px;background:var(--ob-bg0);color:var(--ob-accent);font:700 11px var(--ob-font);padding:1px 6px;height:auto;width:auto;cursor:pointer;font-variant-numeric:tabular-nums}select.${NS}-gfPct option{background:var(--ob-bg0);color:var(--ob-text)}
+            .${NS}-gfPill{border:1px solid var(--ob-line2);border-radius:999px;background:var(--ob-bg2);padding:1px 9px}.${NS}-gfPill:hover{border-color:var(--ob-accent)}
+            .${NS}-gfSeg{display:inline-flex;border:1px solid var(--ob-line2);border-radius:999px;overflow:hidden}.${NS}-gfSeg button{border:0;background:none;padding:1px 8px;color:var(--ob-text2)}.${NS}-gfSeg button:hover{color:#fff}.${NS}-gfSeg button.${NS}-on{background:var(--ob-accent);color:#06221b;font-weight:700}
+            .${NS}-gfShips{flex:1 0 100%;display:grid;grid-template-columns:repeat(5,1fr);gap:6px;border-top:1px solid var(--ob-line);padding-top:6px}
+            .${NS}-gfShips button{display:flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:var(--ob-rs);background:none;padding:2px 3px;min-width:0}.${NS}-gfShips button:hover{border-color:var(--ob-accent);background:var(--ob-bg2)}
+            .${NS}-gfShips .${NS}-shipIcon{width:34px;height:24px;background-size:cover;background-position:center}.${NS}-gfShips b{color:#fff;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+            .${NS}-gfPick{display:grid;grid-template-columns:repeat(15,1fr);gap:4px;margin-top:6px;border-top:1px solid var(--ob-line);padding-top:6px}.${NS}-gfPick[hidden]{display:none}
+            .${NS}-gfPick button{padding:1px;border:2px solid var(--ob-line);border-radius:var(--ob-rs);background:var(--ob-bg0);opacity:.7;display:flex;justify-content:center}.${NS}-gfPick button:hover,.${NS}-gfPick button.${NS}-on{opacity:1;border-color:var(--ob-accent)}.${NS}-gfPick .${NS}-shipIcon{width:100%;height:24px;background-size:cover;background-position:center}
+            @media (hover:none){.${NS}-gf{font-size:12px}.${NS}-gfPick{grid-template-columns:repeat(8,1fr)}}`;
+        document.head.appendChild(css);
+        setInterval(() => safe('galaxie : durée de vol', draw), 500); // premier tracé différé : hvDist lit des constantes déclarées plus bas
+    }
+    safe('galaxie : durée de vol', installGalaxyFlight);
     // --- « espionné récemment » : chaque bouton sonde du jeu porte ses coordonnées ; après un clic,
     // ou une sonde système réussie, le bouton reste marqué 30 min (bordure menthe).
     // 1.2.36 (haribo) : durée du rappel réglable (Réglages › Galaxie, en minutes, 0 = désactivé) et rappel bien visible dans la
@@ -11112,7 +11345,7 @@
         const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
         return sumCard({ kind: 'spy', title, res: resList({ m: r.res[0], c: r.res[1], d: r.res[2] }), total: tot, rows: [kv, meter], actions: acts }, '🔭', `${NS}-mOk`);
     }
-    function counterSpyCardHtml(d, text, msgId) {
+    function counterSpyCardHtml(d, text, msgId, head) {
         const uid = num(d.rawSourceplayerid), name = d.rawSourceplayername || '?', from = d.rawSourceplanetcoordinates || '';
         const f = PIN_FLAGS[pinFlagOf(uid)];
         const pct = (text.match(/(\d+)\s*%/) || [])[1];
@@ -11122,7 +11355,11 @@
         const title = `Espionné par <a href="#" class="${NS}-gName" data-uid="${uid}" data-tip-card="${uid}">${esc(name)}</a>${f ? `<span class="${NS}-mFlag" style="color:${f[1]};border-color:${f[1]}">${f[0]} ${esc(f[2])}</span>` : ''}`;
         // Faits en pastilles lisibles (DeftFr 19 déc. : « pas très lisible ») : d'où, sur quel corps à nous, répétition, sondes, contre-espionnage.
         const pctN = pct == null ? null : num(pct);
-        const kv = `<div class="${NS}-mFacts"><span>Depuis <b>${esc(from)}</b></span><span>Sur ${d.rawTargetplanettype == 3 ? 'ta lune' : 'ta planète'} <b>${esc(d.rawCoordinates || '')}</b></span></div>${probes || pct ? `<div class="${NS}-mFacts">${probes ? `<span>Sondes <b>${probes}</b></span>` : ''}${pct ? `<span class="${pctN > 0 ? `${NS}-mFactOk` : ''}">Contre-espionnage <b>${pct} %</b></span>` : ''}</div>` : ''}`;
+/* 1.3.123 (demande d'un joueur) : nom de l'astre après les coordonnées, le nôtre lu dans le menu des planètes, celui d'origine dans le titre du message. */
+        let myName = '', srcName = '';
+        try { const co = String(d.rawCoordinates || '').replace(/[[\]\s]/g, ''), ty = d.rawTargetplanettype == 3 ? 'moon' : 'planet'; myName = fsBodies().find(b => b.type === ty && b.coords === co)?.name || ''; } catch { myName = ''; }
+        try { const i = from ? String(head || '').indexOf(`[${from}]`) : -1; if (i > 0) srcName = String(head).slice(0, i).trim().split(/\s+/).pop().slice(0, 24); } catch { srcName = ''; }
+        const kv = `<div class="${NS}-mFacts"><span>Depuis <b>${esc(from)}</b>${srcName ? ` ${esc(srcName)}` : ''}</span><span>Sur ${d.rawTargetplanettype == 3 ? 'ta lune' : 'ta planète'} <b>${esc(d.rawCoordinates || '')}</b>${myName ? ` ${esc(myName)}` : ''}</span></div>${probes || pct ? `<div class="${NS}-mFacts">${probes ? `<span>Sondes <b>${probes}</b></span>` : ''}${pct ? `<span class="${pctN > 0 ? `${NS}-mFactOk` : ''}">Contre-espionnage <b>${pct} %</b></span>` : ''}</div>` : ''}`;
         const acts = `<a class="ogGains-sumW ${NS}-mW" href="/game/index.php?page=ingame&component=fleetdispatch">⇄ Save flotte</a>${g ? `<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>` : ''}<a href="#" data-tip-card="${uid}">☺ Fiche joueur</a><a href="#" data-pin-flag="${uid}">⚑ Épingler</a>`;
         return sumCard({ kind: 'counterspy', title, rows: [kv], actions: acts }, '👁', `${NS}-mWarn`);
     }
@@ -11227,7 +11464,7 @@
                     if (target === me) {
                         const id = m.getAttribute('data-msg-id'); const log = pmLoad(COUNTER_SPY_KEY, []);
                         if (!log.some(x => x.id === id)) { log.push({ id, uid: num(d.rawSourceplayerid), t: num(d.rawTimestamp) * 1000 || Date.now() }); pmSave(COUNTER_SPY_KEY, log.slice(-200)); }
-                        html = counterSpyCardHtml(d, m.querySelector('.msgContent')?.textContent || '', m.dataset.msgId);
+                        html = counterSpyCardHtml(d, m.querySelector('.msgContent')?.textContent || '', m.dataset.msgId, m.querySelector('.msgTitle, .msg_title, .msgHead')?.textContent || '');
                     } else if (target && target !== 99999) {
                         // Carte depuis le message lui-même : les rapports de plus de 24 h ne sont plus dans le tableau (DeftFr 19 déc. : un seul rapport mis en forme).
                         readSpyReports(m.parentElement || document); const stored = spyDb()[m.getAttribute('data-msg-id')], fresh = parseSpyMsg(m, me);
@@ -12602,9 +12839,9 @@
             if (free > 0 && pmLoad(PM_EVENTS_KEY, { time: 0 }).time) out.push({ id: 'expe', level: free === slots ? 2 : 1, title: `${free} créneau${free > 1 ? 'x' : ''} d’expédition libre${free > 1 ? 's' : ''} sur ${slots}`, body: `<a href="/game/index.php?page=ingame&component=fleetdispatch&bilan=expe">Lancer une expédition</a> · <a href="#" data-expe-calc>calculateur</a>` });
         }
         // Flotte au sol : valeur des vaisseaux stationnés par planète (hors satellites / foreuses), signalée au-dessus d'un seuil.
-        const thr = ghostValue() || 50e6; /* 1.3.53 (DeftFr) : même seuil que l'alerte ghost */
-        const docked = bodies.map(b => ({ b, pts: EMP_SHIPS.filter(id => id !== 212 && id !== 217).reduce((s, id) => s + unitPoints(id, num(b[id])) * 1000, 0) })).filter(x => x.pts >= thr);
-        if (docked.length) out.push({ id: 'docked', level: 1, title: `Flotte au sol d’une valeur ≥ ${fmtUnit(thr)} sur ${docked.length} corps`, body: docked.sort((a, b) => b.pts - a.pts).map(x => `${link(x.b)}${x.b.type === 'moon' ? ' ☾' : ''} <small>${fmtUnit(x.pts)}</small>`).join(', ') });
+        const thrOf = b => ghostMin2(b.type === 'moon') || (ghostOn(b.type === 'moon') ? 50e6 : Infinity); /* même seuil que l'alerte ghost, par type d'astre */
+        const docked = bodies.map(b => ({ b, pts: EMP_SHIPS.filter(id => id !== 212 && id !== 217).reduce((s, id) => s + unitPoints(id, num(b[id])) * 1000, 0) })).filter(x => x.pts >= thrOf(x.b));
+        if (docked.length) out.push({ id: 'docked', level: 1, title: `Flotte au sol d’une valeur ≥ ${fmtUnit(Math.min(...docked.map(x => thrOf(x.b))))} sur ${docked.length} corps`, body: docked.sort((a, b) => b.pts - a.pts).map(x => `${link(x.b)}${x.b.type === 'moon' ? ' ☾' : ''} <small>${fmtUnit(x.pts)}</small>`).join(', ') });
         // Missions d'anomalie en cours (lues sur « Aperçu des missions ») : récompense à collecter, prochaine vague, fin.
         const ms = pmLoad(MISSIONS_KEY, { time: 0, list: [] });
         if (ms.time && Date.now() - ms.time < 12 * 3600e3 && ms.list.length) {
@@ -13615,19 +13852,23 @@
         const costCell = card.querySelector('.scannerResultRow:not(.header) lithium-icon')?.closest('.cell') || cells[col(/co[uû]t|cost|kosten/)];
         const costEl = costCell;
         const stars = card.querySelectorAll('.scannerResultStars img').length;
-        return { level: parseInt(levelText) || 0, coords, seconds: parseDurationText(durationText), durationText, waves: parseInt(wavesText) || 0, type, kind, stars, cost: anomCostOf(costEl) };
+        /* 1.3.100 : nom (titre sans étiquettes) et distance de la carte. */
+        const titleEl = card.querySelector('.scannerResultTitle'), walk = titleEl && document.createTreeWalker(titleEl, 4);
+        let name = ''; while (walk && !name && walk.nextNode()) name = walk.currentNode.textContent.replace(/\s+/g, ' ').trim();
+        name ||= type; const dist = anomAmount(at(col(/distan/), ''));
+        return { name, dist, level: parseInt(levelText) || 0, coords, seconds: parseDurationText(durationText), durationText, waves: parseInt(wavesText) || 0, type, kind, stars, cost: anomCostOf(costEl) };
     }
     function anomRead(card) {
         const f = anomFacts(card);
         const rw = anomReadRewards(card.querySelectorAll('.scannerResultRewards .rewardLine, .possibleRewardsCell .rewardLine'));
         return { ...f, ...rw, ...anomReport(rw, f.cost, f.seconds), card };
     }
-    const anomPass = (d, st) => !(st.kind && d.kind !== st.kind) && !(st.type && d.type !== st.type) && !(st.minRate > 0 && d.rate > 0 && d.rate < st.minRate);
+    const anomPass = (d, st) => !(st.kind && d.kind !== st.kind) && !(st.type && d.type !== st.type) && !(st.minRate > 0 && d.cost > 0 && d.rate < st.minRate);
     function anomBar(holder, list, st, shown, ref) {
         let bar = document.getElementById(`${NS}-anomBar`);
         if (!bar) { bar = document.createElement('div'); bar.id = `${NS}-anomBar`; holder.parentNode.insertBefore(bar, holder); }
         const types = [...new Set(list.map(d => d.type).filter(Boolean))].sort();
-        const sig = JSON.stringify([types, st, shown, list.length, ref?.rate, ref?.src]);
+        const sig = JSON.stringify([types, st, shown, list.length, ref]);
         if (bar.dataset.sig === sig) return;
         bar.dataset.sig = sig;
         const pill = (k, l) => `<button type="button" class="${NS}-pillBtn${st.sort === k ? ' active' : ''}" data-anom-sort="${k}">${l}</button>`;
@@ -13635,8 +13876,7 @@
             <select class="${NS}-sel" data-anom-kind><option value="">PvE et PvP</option><option value="pve"${st.kind === 'pve' ? ' selected' : ''}>PvE</option><option value="pvp"${st.kind === 'pvp' ? ' selected' : ''}>PvP</option></select>
             <select class="${NS}-sel" data-anom-type><option value="">Tous les types</option>${types.map(t => `<option value="${esc(t)}"${st.type === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
             <label>≥ <input type="number" class="${NS}-num" data-anom-min min="0" step="0.5" value="${st.minRate || ''}" placeholder="MSU/Li"></label>
-            <small>${shown} / ${list.length}</small>
-            ${ref?.rate ? `<span class="${NS}-anRef" title="Référence des verdicts : chaque mission est comparée à ${esc(ref.src)}. Ta moyenne mesurée (collectes des 30 derniers jours, lithium des scans compris) prend le relais dès 5 anomalies ; sinon la médiane des missions scannées.">réf. <b>${fmt1(ref.rate)}×</b> <i>${esc(ref.src)}</i></span>` : ''}`;
+            <small>${shown} / ${list.length}</small>`; // 1.3.114 : la référence se lit dans le bandeau du Plan lithium juste au-dessus
         bar.querySelectorAll('[data-anom-sort]').forEach(b => b.addEventListener('click', () => { setAnomState({ sort: b.dataset.anomSort }); anomScanner(); }));
         bar.querySelector('[data-anom-kind]').addEventListener('change', e => { setAnomState({ kind: e.target.value }); anomScanner(); });
         bar.querySelector('[data-anom-type]').addEventListener('change', e => { setAnomState({ type: e.target.value }); anomScanner(); });
@@ -13645,13 +13885,6 @@
     // Couleur par type : combat (rouge comme le jeu), livraison (bleu), autres (lavande).
     const anomTypeCls = t => /combat|kampf|fight/i.test(t || '') ? 'type-combat' : /livraison|transport|deliver|liefer/i.test(t || '') ? 'type-delivery' : 'type';
     // Niveau de l'anomalie par rapport au niveau de scan choisi (le jeu tire à ±20 %) : haut (≥ +7 %) or, proche menthe, bas (≤ −7 %) orange.
-    function anomLevelTag(level, scanLevel) {
-        if (!level) return '';
-        const q = scanLevel > 0 ? level / scanLevel - 1 : 0;
-        const band = q >= 0.07 ? 'high' : q <= -0.07 ? 'low' : 'mid';
-        const pct = `${q >= 0 ? '+' : '−'}${Math.round(Math.abs(q) * 100)} %`;
-        return `<span class="${NS}-anTag ${NS}-anTag-lv ${NS}-anTag-lv-${band}" title="${esc(scanLevel > 0 ? `${pct} par rapport au niveau de scan ${fmtFull(scanLevel)}` : 'Niveau de l’anomalie')}">niv. ${fmtFull(level)}${scanLevel > 0 ? ` <small>${pct}</small>` : ''}</span>`;
-    }
     const anomTag = (cls, l) => l ? `<span class="${NS}-anTag ${NS}-anTag-${cls}">${esc(l)}</span>` : '';
     const anomTile = (cls, label, value, title) => `<div class="${NS}-anTile ${NS}-anTile-${cls}"${title ? ` title="${esc(title)}"` : ''}><small>${label}</small><b>${value}</b></div>`;
     const anomNet = v => `<span class="${v < 0 ? `${NS}-anLoss` : `${NS}-anGain`}">${v >= 0 ? '+' : '−'}${fmtUnit(Math.abs(v))}</span>`;
@@ -13659,25 +13892,273 @@
     // référence du joueur (MSU par lithium réellement obtenu sur ses anomalies, sinon la médiane de la liste scannée) et
     // au coût du lithium ; chaque raison est une puce. Prendre : rendement ≥ 120 % de la référence et gain net positif ;
     // éviter : gain net négatif ou rendement < 60 % de la référence ; correct entre les deux.
-    function anomReference(list) {
-        try {
-            const inc = incomeStats({ ignoreSince: true, days: 30 });
-            const msu = toMsu(inc.anomaly, msuRatio());
-            if (inc.anomalyCount >= 5 && inc.lithiumSpent > 0 && msu > 0) return { rate: msu / inc.lithiumSpent, src: `ta moyenne sur ${inc.anomalyCount} anomalies (30 j)` };
-        } catch { /* pas de suivi */ }
-        const rates = list.map(d => d.rate).filter(v => v > 0).sort((a, b) => a - b);
-        return rates.length ? { rate: rates[Math.floor(rates.length / 2)], src: 'la médiane des anomalies scannées' } : { rate: 0, src: '' };
+    /* 1.3.100 (DeftFr, Plan lithium) : historique des anomalies terminées, une valeur nette par anomalie.
+       Pertes : rapports de combat rattachés à l'anomalie. Pour les anciennes, dont les pertes ne sont connues que par jour, le reste de
+       la période (pertes non attribuées, débris recyclés) est réparti à parts égales entre elles. */
+    const anomKindOf = t => { const c = anomTypeCls(t); return c === 'type-combat' ? 'combat' : c === 'type-delivery' ? 'delivery' : ''; };
+    const anomNameKey = t => String(t || '').replace(/[`’´]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+    /* 1.3.105 (DeftFr : « une mission chaotique sera plus énergivore qu'un sauvetage ») : force des vagues ennemies relevée sur chaque
+       mission de combat ouverte, rangée par nom. Rapportée au lithium de la mission, elle se compare d'un niveau à l'autre. */
+    const ANOM_FOE_KEY = `${STORE_KEY}:anomFoes`;
+    const anomFoeMsu = waves => { const v = [0, 0, 0]; for (const w of waves) for (const [id, n] of Object.entries(w)) (UNIT_COST[id] || [0, 0, 0]).forEach((c, i) => { v[i] += c * num(n); }); return toMsu(v, msuRatio()); };
+    function anomFoeNote(m, type, kind, cost, total) {
+        const mid = m.dataset.spaceObjectId; if (!mid || !(cost > 0) || pmLoad(ANOM_FOE_KEY, {})[mid]) return;
+        const sim = simMissionData(m), w = sim?.waves || []; if (!w.length || w.length !== total || w.some(x => !Object.keys(x).length)) return;
+        const st = pmLoad(ANOM_FOE_KEY, {}), t = sim.enemyTech || {};
+        st[mid] = { name: (m.querySelector('.missionNameText')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60), type, kind, level: anomAmount(m.querySelector('.nodeLevel, [class*="evel"]')?.textContent || ''), waves: total, cost: Math.round(cost), at: Date.now(), t: [num(t.weapons), num(t.shields), num(t.armour)], w };
+        pmSave(ANOM_FOE_KEY, Object.fromEntries(Object.entries(st).sort((a, b) => b[1].at - a[1].at).slice(0, 300)));
+    }
+    /* Tout ce qui est connu : missions ouvertes (vagues complètes), puis rapports de combat des missions collectées. */
+    function anomFoes() {
+        const st = pmLoad(ANOM_FOE_KEY, {}), sig = JSON.stringify(Object.keys(st));
+        if (anomFoeCache?.sig === sig && Date.now() - anomFoeCache.at < 5000) return anomFoeCache.v;
+        const v = [...Object.values(st).map(x => ({ ...x, src: 'mission' })), ...(window.ogGains?.anomFights?.() || []).filter(x => !st[x.mid]).map(x => ({ ...x, src: 'rapports' }))].sort((a, b) => a.at - b.at);
+        anomFoeCache = { sig, at: Date.now(), v }; return v;
+    }
+    let anomFoeCache = null;
+    function anomFoeOf(d) {
+        if (anomKindOf(d.type) !== 'combat' || !(d.cost > 0)) return null;
+        /* Rapports manquants : complétés au prorata des vagues si la moitié au moins est lue. */
+        const all = anomFoes().filter(x => x.cost > 0 && anomKindOf(x.type) === 'combat' && x.w.length * 2 >= num(x.waves)).map(x => ({ key: anomNameKey(x.name), q: anomFoeMsu(x.w) * Math.max(1, num(x.waves) / x.w.length) / x.cost }));
+        const key = anomNameKey(d.name), mine = key ? all.filter(x => x.key === key) : [], rest = all.filter(x => x.key && x.key !== key); if (!mine.length) return null;
+        const avg = l => l.reduce((t, x) => t + x.q, 0) / l.length;
+        return { v: avg(mine) * d.cost, n: mine.length, q: rest.length ? avg(mine) / avg(rest) : 0 };
+    }
+    /* Relevé à partager (fichier CSV) : univers et missions, ni pseudo ni position. */
+    function anomFoeCsv() {
+        const q = t => `"${String(t ?? '').replace(/"/g, '""')}"`, two = n => String(n).padStart(2, '0'), day = t => { const x = new Date(t); return `${x.getFullYear()}-${two(x.getMonth() + 1)}-${two(x.getDate())}`; };
+        const rows = anomFoes().map(x => [location.host.split('.')[0], day(x.at), q(x.name), q(x.type), x.kind, x.level || '', x.waves || '', x.w.length, x.cost || '', Math.round(anomFoeMsu(x.w)), q(x.w.map(w => Math.round(anomFoeMsu([w]))).join(' ')), q((x.t || []).join(' ')), q(x.w.map(w => Object.entries(w).map(([id, n]) => `${id}:${Math.round(n)}`).join(' ')).join(' | ')), x.src].join(';'));
+        const bad = window.ogGains?.anomFightSample?.() || '';
+        return ['univers;date;nom;type;camp;niveau;vagues;vagues_lues;lithium;force_msu;force_par_vague;technos;vaisseaux;source', ...rows, ...(bad ? [`# format non lu : ${bad}`] : [])].join('\n');
+    }
+    function anomFoeExport() {
+        const n = anomFoes().length, url = URL.createObjectURL(new Blob(['\ufeff' + anomFoeCsv()], { type: 'text/csv' })), a = document.createElement('a');
+        a.href = url; a.download = `ognova_vagues_${location.host.split('.')[0]}_${dayKey(new Date())}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+        return n;
+    }
+    function anomHistoryOf(rows, r) {
+        const shipsMsu = o => { const v = [0, 0, 0]; for (const [id, n] of Object.entries(o || {})) if (UNIT_COST[id]) UNIT_COST[id].forEach((c, i) => { v[i] += c * num(n); }); return toMsu(v, r); };
+        const list = []; let rest = 0, lostAll = 0, nAll = 0, msuAll = 0, liAll = 0;
+        for (const x of rows) {
+            const evs = x.anomEvents || [], day = toMsu(x.anomaly, r), whole = num(x.anomalyCount) <= evs.length;
+            lostAll += toMsu(x.anomalyLost, r); nAll += num(x.anomalyCount); msuAll += day; liAll += Math.max(0, num(x.lithiumSpent) - num(x.scanLi));
+            let known = 0;
+            for (const ev of evs) {
+                const reward = toMsu([num(ev.res?.m), num(ev.res?.c), num(ev.res?.d)], r) + shipsMsu(ev.ships), nf = num(ev.nf), waves = num(ev.waves);
+                const read = nf > 0 ? shipsMsu(ev.lost) : 0;
+                // Rapports manquants (au moins la moitié lus) : complétés au prorata des vagues.
+                const loss = nf > 0 && nf * 2 >= waves ? read * (waves > nf ? waves / nf : 1) : null;
+                known += reward - read;
+                list.push({ name: anomNameKey(ev.name), kind: ev.kind || '', type: anomKindOf(ev.type), waves, cost: num(ev.cost), reward, read, loss, nf, deut: num(ev.deut) ? toMsu([0, 0, num(ev.deut)], r) : 0, share: 0, whole });
+            }
+            if (whole) rest += day - known;
+        }
+        const own = list.filter(e => e.whole), fights = own.filter(e => e.type !== 'delivery'), open = fights.filter(e => !e.nf);
+        const to = open.length ? open : fights.length ? fights : own;
+        for (const e of to) e.share = rest / to.length;
+        for (const e of list) e.net = e.reward - e.read + e.share; // deutérium : inconnu avant la 1.3.100, laissé hors de la moyenne
+        const rate = l => { const c = l.filter(e => e.cost > 0), li = c.reduce((t, e) => t + e.cost, 0); return { n: c.length, rate: li > 0 ? c.reduce((t, e) => t + e.net, 0) / li : 0 }; };
+        const all = rate(list), byDay = all.n < 5 && nAll >= 5 && liAll > 0;
+        const deliveries = list.filter(e => e.type === 'delivery').length;
+        return { list, all: byDay ? { n: Math.round(nAll), rate: msuAll / liAll } : all, pve: rate(list.filter(e => e.kind === 'pve')), pvp: rate(list.filter(e => e.kind === 'pvp')), lostAvg: nAll - deliveries > 0 ? lostAll / (nAll - deliveries) : null, lostN: Math.max(0, Math.round(nAll - deliveries)) };
+    }
+    let anomHistCache = null;
+    window.addEventListener('ogGains:update', () => { anomHistCache = null; });
+    function anomHistory() {
+        const now = new Date(), r = msuRatio(), key = `${dayKey(now)}|${r.join(':')}`;
+        if (anomHistCache?.key === key) return anomHistCache.v;
+        const from = n => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n + 1), rows = statRange(from(365), now);
+        const v = anomHistoryOf(rows, r), last = n => rows.filter(x => x.dt >= from(n));
+        v.month = anomHistoryOf(last(30), r).all; v.recent = anomHistoryOf(last(90), r); // pertes : 90 jours, la flotte change
+        anomHistCache = { key, v };
+        return v;
+    }
+    /* Pertes estimées : d'abord les missions du même nom (1.3.105) ; sinon même type, même camp, nombre de vagues à ± 2 ; sinon même type et même camp ; sinon inconnues. */
+    function anomLossOf(d, h) {
+        const t = anomKindOf(d.type), plur = n => `${fmtFull(n)} mission${n > 1 ? 's' : ''}`, side = d.kind === 'pvp' ? ' PvP' : d.kind === 'pve' ? ' PvE' : '';
+        const same = h.list.filter(e => e.loss != null && e.type === t && e.kind === d.kind), near = d.waves ? same.filter(e => e.waves && Math.abs(e.waves - d.waves) <= 2) : [];
+        const key = anomNameKey(d.name), named = key ? same.filter(e => e.name === key) : [];
+        if (named.length > 1 || (named.length && !near.length)) { // une seule mission de ce nom ne remplace pas des missions proches
+            const n = named.length;
+            return { v: named.reduce((a, e) => a + e.loss, 0) / n, sub: plur(n), tip: `Pertes moyennes de ${plur(n)}${side} « ${d.name} » (90 jours)`, thin: n < 3 ? `Estimation fragile : seulement ${plur(n)} de ce nom dans ton historique.` : '' };
+        }
+        const base = near.length ? near : same;
+        if (base.length) {
+            const n = base.length, v = base.reduce((a, e) => a + e.loss, 0) / n;
+            return { v, sub: plur(n), tip: `Pertes moyennes de ${plur(n)}${side} du même type${near.length ? `, ${Math.max(1, d.waves - 2)} à ${d.waves + 2} vagues` : ', tous nombres de vagues'} (90 jours)`, thin: !near.length ? `Estimation fragile : aucune mission avec un nombre de vagues proche, moyenne de ${plur(n)} du même type.` : n < 3 ? `Estimation fragile : seulement ${plur(n)} comparable${n > 1 ? 's' : ''} dans ton historique.` : '' };
+        }
+        if (t === 'delivery') return { v: 0, sub: 'livraison', tip: 'Livraison : aucun combat contre les vagues. Aucune perte relevée dans ton historique.', thin: '' };
+        /* 1.3.107 (DeftFr) : plus de moyenne générale, la même pour des missions très différentes : l'historique manque, on le dit. */
+        const what = `anomalie${t === 'combat' ? ' de combat' : ''}${side} avec ses rapports de combat lus`;
+        return { v: null, sub: 'inconnu', tip: `Pas encore d’${what}. Pertes non comptées dans le gain net${h.lostAvg != null && h.lostN > 0 ? `. Pour repère, ta moyenne tous types confondus : ${fmtUnitTxt(h.lostAvg)} MSU par anomalie` : ''}`, thin: `Pertes non déduites du gain net : pas encore d’${what}.` };
+    }
+    /* Deutérium : dernière flotte réellement envoyée vers une anomalie du même genre (combat / livraison), calée sur le deutérium payé
+       ce jour-là (vitesse choisie comprise). 1.3.102 (DeftFr) : la flotte du simulateur, souvent bien plus grosse, ne sert plus. */
+    /* 1.3.103 (DeftFr : « je scanne sur 10 systèmes, je ne vais pas faire 4 galaxies ») : trajet depuis l'astre du joueur le plus proche,
+       pas depuis l'astre affiché. Pour celui-ci, la distance écrite par le jeu fait foi. */
+    function anomNear(d) {
+        const here = normCoords(document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '');
+        let best = { dist: num(d.dist) || simTripDist(here, d.coords), from: here };
+        for (const r of harvestRows()) { if (r.coords === here) continue; const v = simTripDist(r.coords, d.coords); if (v > 0 && (!best.dist || v < best.dist)) best = { dist: v, from: r.coords }; }
+        return best;
+    }
+    /* Stationnement : les vagues sont régulières et la dernière tombe à la fin ; de la première à la dernière, 5 min de marge, choix du jeu 1, 2 ou 4 h. */
+    function anomHold(d) {
+        if (!(d.seconds > 0 && d.waves > 0)) return d.waves > 6 ? 2 : 1;
+        const h = (d.seconds * (d.waves - 1) / d.waves + 300) / 3600; return [1, 2, 4].find(x => h <= x) || Math.ceil(h);
+    }
+    /* Livraison : GT à envoyer. L'aperçu de la mission donne le fret exact (plus grosse vague) ; ici les vagues sont inconnues, donc les
+       ressources promises, corrigées par le rapport fret exact / promis relevé sur les livraisons déjà ouvertes. */
+    const ANOM_FREIGHT_KEY = `${STORE_KEY}:anomFreight`;
+    function anomFreightNote(mid, peak, units) {
+        if (!mid || !(peak > 0) || !(units > 0)) return;
+        const st = pmLoad(ANOM_FREIGHT_KEY, {}); if (st[mid]) return;
+        st[mid] = [Math.round(peak), Math.round(units), Date.now()];
+        pmSave(ANOM_FREIGHT_KEY, Object.fromEntries(Object.entries(st).sort((a, b) => b[1][2] - a[1][2]).slice(0, 20)));
+    }
+    function anomFreight(d) {
+        const units = num(d.gain?.m) + num(d.gain?.c) + num(d.gain?.d), cap = cargoCapacityOf(203); if (!(units > 0) || !(cap > 0)) return null;
+        const q = Object.values(pmLoad(ANOM_FREIGHT_KEY, {})).map(x => x[0] / x[1]).filter(x => x > 0 && Number.isFinite(x)).sort((a, b) => a - b);
+        const k = q.length ? q[Math.floor(q.length / 2)] : 1, need = units * k;
+        return { n: Math.ceil(need / cap), tip: `${fmtFull(Math.round(need))} de fret à ${fmtFull(cap)} par GT, ${q.length ? `d’après les ressources promises et ${q.length > 1 ? `tes ${q.length} dernières livraisons` : 'ta dernière livraison'}` : 'd’après les ressources promises'}. Le nombre exact s’affiche sur l’aperçu de la mission` };
+    }
+    function anomFuelOf(d) {
+        const cargo = anomKindOf(d.type) === 'delivery', factor = serverData().fuel, { dist, from } = anomNear(d), hold = anomHold(d);
+        const trip = `depuis ${from || 'cet astre'}${from ? ', ton astre le plus proche' : ''}, distance ${fmtFull(dist)}, ${hold} h de stationnement`;
+        const gt = cargo ? anomFreight(d) : null; d.gt = gt;
+        if (gt && dist) { const v = simFuel({ 203: gt.n }, dist, factor, undefined, hold); return { v, msu: toMsu([0, 0, v], msuRatio()), tip: `≈ ${fmtFull(Math.round(v))} deutérium, soit ${fmtUnitTxt(toMsu([0, 0, v], msuRatio()))} MSU dans le gain net. ${fmtFull(gt.n)} GT ${trip}, vitesse 100 %` }; }
+        let ref = window.ogGains?.anomFleet?.(cargo ? 'cargo' : 'war');
+        if (!ref) {
+            const l = pmLoad(LAST_FLEET_KEY, null), f = Object.fromEntries((l?.ships || []).filter(x => num(x.n) > 0).map(x => [x.id, num(x.n)]));
+            if (num(l?.mission) === 14 && Object.keys(f).length && Object.keys(f).every(i => SIM_CIVIL.includes(Number(i))) === cargo) ref = { f };
+        }
+        if (!ref || !dist) return { v: null, msu: 0, tip: ref ? 'Distance illisible : deutérium non compté' : `Inconnu tant que tu n’as pas envoyé de flotte vers une anomalie ${cargo ? 'de livraison' : 'de combat'}. Non compté dans le gain net` };
+        const d0 = ref.c > 0 ? simTripDist(ref.from, ref.to) : 0, c0 = d0 ? simFuel(ref.f, d0, factor, undefined, num(ref.h) || 1) : 0;
+        const k = c0 > 0 ? Math.max(0.02, Math.min(1.5, ref.c / c0)) : 1, v = simFuel(ref.f, dist, factor, undefined, hold) * k;
+        return { v, msu: toMsu([0, 0, v], msuRatio()), tip: `≈ ${fmtFull(Math.round(v))} deutérium, soit ${fmtUnitTxt(toMsu([0, 0, v], msuRatio()))} MSU dans le gain net. Avec ta dernière flotte envoyée vers une anomalie, ${trip}, ${c0 > 0 ? 'calé sur le deutérium payé à cet envoi' : 'vitesse 100 %'}` };
+    }
+    function anomCosts(d, h) {
+        d.gross = d.rate; d.loss = anomLossOf(d, h.recent); d.foe = anomFoeOf(d); d.fuel = anomFuelOf(d);
+        const out = num(d.loss.v) + d.fuel.msu;
+        d.plus = d.msu - out; d.net -= out; // net : lithium déduit aussi, sert au verdict et au plan
+        d.rate = d.cost > 0 ? d.plus / d.cost : 0;
+        d.cmp = d.cost > 0 ? (d.msu - num(d.loss.v)) / d.cost : 0; // comparé à la moyenne, qui ne connaît pas le deutérium des anomalies passées
+        d.perHour = d.seconds > 0 ? d.net / (d.seconds / 3600) : 0;
+    }
+    /* 1.3.110 (DeftFr : « je fais des anomalies du haut de ma moyenne de scan, ça fausse le truc ») : la référence est la moyenne de TOUTES les
+       anomalies proposées par les scans (30 jours), faites ou non. Chaque carte affichée est notée une seule fois. */
+    const ANOM_SEEN_KEY = `${STORE_KEY}:anomSeen`;
+    function anomReference(list, kind = '', h = null) {
+        const st = pmLoad(ANOM_SEEN_KEY, {}), now = Date.now(); let done = false;
+        for (const d of list) {
+            if (!(d.cost > 0) || !Number.isFinite(d.cmp)) continue;
+            const k = [d.coords, d.level, Math.round(d.cost), d.type].join('|'), v = Math.round(d.cmp * 100) / 100, old = st[k];
+            if (!old || old[1] !== v) { st[k] = [old?.[0] || now, v, d.kind || '']; done = true; }
+        }
+        if (done) { const keep = Object.entries(st).filter(([, x]) => now - x[0] < 30 * 86400000).sort((x, y) => y[1][0] - x[1][0]).slice(0, 600); for (const k of Object.keys(st)) delete st[k]; Object.assign(st, Object.fromEntries(keep)); pmSave(ANOM_SEEN_KEY, st); }
+        const all = Object.values(st).filter(x => now - x[0] < 30 * 86400000 && (!kind || x[2] === kind)), camp = { pve: 'PvE', pvp: 'PvP' }[kind] || '', avg = l => l.length ? l.reduce((t, x) => t + x[1], 0) / l.length : 0, rate = avg(all);
+        /* 1.3.120 (DeftFr : « vraiment plus restrictif ») : Priorité = les 10 % meilleures des scans, vert = les 25 %, jamais sous la moyenne. */
+        const best = part => { const o = all.map(x => x[1]).sort((a, b) => b - a); return Math.max(rate, o[Math.max(0, Math.ceil(o.length * part) - 1)] || 0); };
+        /* 1.3.115 (DeftFr) : la référence suit le filtre du scanner. « PvE et PvP » = tout ensemble ; un seul camp choisi = ce camp seul. */
+        // 1.3.121 (DeftFr : « 20× est en dessous de ma moyenne et s'affiche en doré ») : le doré doit aussi battre la moyenne des anomalies faites (dès 5).
+        const own = (kind && h?.[kind]?.n >= 5 ? h[kind] : h?.all), mine = own?.n >= 5 && own.rate > 0 ? own.rate : 0;
+        return rate > 0 ? { rate, mine, top: Math.max(best(.1), Math.round(mine * 100) / 100), good: best(.25), n: all.length, camp, src: `la moyenne de tes scans${camp ? ` ${camp}` : ''} (${fmtFull(all.length)} anomalies proposées)` } : { rate: 0, top: 0, good: 0, n: 0, camp, src: '' };
+    }
+
+    /* Missions libres : compteur « n / max » de la page (petits nombres), hors cartes et hors blocs d'OGNova. */
+    function anomSlots(holder) {
+        const root = document.querySelector('#orioncomponent') || holder.parentNode?.parentNode || document.body, hits = [];
+        for (const el of root.querySelectorAll('*')) {
+            if (el.children.length > 3 || holder.contains(el) || el.matches('script, style')) continue;
+            const own = el.closest('[id^="oglBilan"], [class*="oglBilan-"]'); if (own && own !== root && root.contains(own)) continue; // nos blocs (la page elle-même porte nos classes)
+            const t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (!t || t.length > 90) continue;
+            const m = /(?:^|[^\d.,])(\d{1,2}) ?\/ ?(\d{1,2})(?![\d.,])/.exec(t); if (m && num(m[2]) > 0 && num(m[1]) <= num(m[2])) hits.push({ t, used: num(m[1]), max: num(m[2]) });
+        }
+        const h = hits.find(x => /anomal/i.test(x.t)) || hits[hits.length - 1];
+        return h ? { free: h.max - h.used, max: h.max } : null;
+    }
+    /* Lithium déjà promis : coût des missions en cours ou à collecter (payé à la collecte), relevé sur l'aperçu des missions. */
+    function anomLithiumHeld() {
+        const ms = pmLoad(MISSIONS_KEY, { list: [] }), costs = pmLoad(ANOM_TIMES_KEY, {}), now = Date.now();
+        return (ms.list || []).reduce((t, x) => { const until = num(x.expAt) || (x.endAt ? num(x.endAt) + ANOM_KEEP : num(ms.time) + ANOM_KEEP); return until > now ? t + num(costs[x.id]?.cost) : t; }, 0);
+    }
+    /* Le plan : l'ensemble d'anomalies au plus grand gain (lithium déduit) qui tient dans le lithium et les missions libres. Écartées
+       d'avance : gain négatif, ou rendement sous la référence (moyenne des scans). */
+    function anomPlan(list, { stock, held, slots, ref }) {
+        const free = stock == null ? Infinity : Math.max(0, stock - num(held)), room = slots ? slots.free : Infinity;
+        const all = list.filter(d => d.cost > 0), good = all.filter(d => d.net > 0 && d.plus > 0), low = good.filter(d => ref.good > 0 && Math.round(d.cmp * 100) / 100 < ref.good);
+        /* 1.3.111 (DeftFr : « oui ») : d'abord les « Priorité », puis les vertes avec ce qui reste. */
+        const first = d => ref.top > 0 && Math.round(d.cmp * 100) / 100 >= ref.top;
+        const pick = (from, money, places) => {
+            const pool = from.slice().sort((a, b) => b.net - a.net).slice(0, 14); let best = { v: 0, cost: 0, set: [] };
+            for (let k = 1; k < 1 << pool.length; k++) {
+                let v = 0, cost = 0; const set = [];
+                for (let i = 0; i < pool.length; i++) if (k >> i & 1) { v += pool[i].net; cost += pool[i].cost; set.push(pool[i]); }
+                if (set.length <= places && cost <= money && v > best.v) best = { v, cost, set };
+            }
+            return best;
+        };
+        const ok = good.filter(d => !low.includes(d)), p1 = pick(ok.filter(first), free, room), p2 = pick(ok.filter(d => !first(d)), free - p1.cost, room - p1.set.length);
+        const best = { cost: p1.cost + p2.cost, set: [...p1.set, ...p2.set] };
+        const left = free - best.cost;
+        for (const d of list) d.plan = null;
+        for (const d of all) {
+            /* 1.3.111 (DeftFr) : trois niveaux, chacun avec sa raison sur la carte. Priorité (or) ; Si lithium en trop (vert) ; À laisser (estompée :
+               gain négatif, ou hors des 25 % meilleures des scans). Hors du plan, le niveau reste et la raison dit ce qui manque. */
+            const x = `${fmt1(d.cmp).replace('-', '−')}× par lithium`, camp = ref.camp ? ` ${ref.camp}` : '', mean = ref.rate > 0 ? ` Moyenne : ${fmt1(ref.rate)}×.` : '', out = num(d.loss.v) + d.fuel.msu;
+            const risk = d.loss.v == null ? 'pertes pas encore connues' : d.loss.v > 0 ? `pertes estimées à ${fmtFull(Math.max(1, Math.round(d.loss.v / d.msu * 100)))} % de la récompense` : 'aucune perte prévue';
+            const p = first(d), k = p ? 'top' : 'more', label = p ? 'Priorité' : 'Si lithium en trop', good1 = `${x}${p || ref.good > 0 ? `, parmi les ${p ? 10 : 25} % meilleures de tes scans${camp}${p && ref.mine ? ` et au-dessus de ta moyenne d’anomalies faites (${fmt1(ref.mine)}×)` : ` (dès ${fmt1(p ? ref.top : ref.good)}×)`}` : ''}`;
+            const near = p ? (ref.mine ? `Mieux que ta moyenne de ${fmt1(ref.mine)}×` : '10 % meilleures de tes scans') : ref.good > 0 ? '25 % meilleures de tes scans' : '', say = t => [near, t].filter(Boolean).join(' · ');
+            if (!good.includes(d)) d.plan = { k: 'avoid', label: 'À laisser', short: d.plus <= 0 ? 'Pertes et deut dépassent la récompense' : 'Rapporte moins que le lithium dépensé', why: d.plus <= 0 ? `pertes et deutérium estimés (${fmtUnitTxt(out)}) dépassent la récompense (${fmtUnitTxt(d.msu)}).` : `${x} : la récompense vaut moins que le lithium dépensé.` };
+            else if (low.includes(d)) d.plan = { k: 'low', label: 'À laisser', short: `Sous le seuil de ${fmt1(ref.good)}×`, why: `${x}, hors des 25 % meilleures de tes scans${camp} (dès ${fmt1(ref.good)}×).${mean} Garde ton lithium pour une meilleure mission.` };
+            else if (best.set.includes(d)) d.plan = { k, label, short: say('dans le plan'), why: `${good1}, ${risk}. Dans le plan conseillé.` };
+            else if (d.cost > left) d.plan = { k, label, short: say(`manque ${fmtUnitTxt(d.cost - left)} de lithium`), why: `${good1}, mais il manque ${fmtUnitTxt(d.cost - left)} de lithium${best.set.length ? ' après le plan conseillé' : ''}.` };
+            else d.plan = { k, label, short: say('aucune mission libre'), why: `${good1}, mais aucune mission libre${best.set.length ? ' après le plan conseillé' : ''}.` };
+        }
+        return { stock, held: num(held), free, slots, set: best.set, cost: best.cost, left, plus: best.set.reduce((t, d) => t + d.plus, 0) };
+    }
+    /* 1.3.104 (DeftFr) : pastilles en alternance au-dessus et en dessous, la pointe marque la valeur. Deux voisines du même côté trop proches
+       s'écartent (3,2 % ≈ une pastille), la pointe reste à sa place. */
+    // Une seule barre : 50 = le seuil vert (25 % meilleures), 75 = le seuil doré (10 % meilleures) ; les traits ont la couleur des cartes.
+    const anomSpot = (v, x) => v < x.good ? Math.max(3, v / x.good * 50) : v < x.top ? 50 + (v - x.good) / (x.top - x.good) * 25 : Math.min(97, 75 + (v / x.top - 1) * 40);
+    function anomPins(list, ref, no) {
+        const pins = list.map(d => ({ d, x: anomSpot(Math.round(d.cmp * 100) / 100, ref) })).sort((a, b) => a.x - b.x || no(b.d) - no(a.d));
+        for (const side of [0, 1]) {
+            const row = pins.filter((_, i) => i % 2 === side); let p = -9, q = 101.7;
+            for (const o of row) p = o.p = Math.max(o.x, p + 3.2);
+            for (const o of row.slice().reverse()) q = o.p = Math.min(o.p, q - 3.2);
+        }
+        return pins.map(({ d, x, p }, i) => { const c = `class="${NS}-ap-k-${d.look || 'ok'}${i % 2 ? ` ${NS}-ap-low` : ''}"`; return `<s ${c} style="left:${x}%"></s><i ${c} style="left:${p}%" title="${esc(`${d.name} : ${fmt1(d.cmp)}× hors deutérium`)}">${no(d)}</i>`; }).join('');
+    }
+    function anomPlanBox(holder, list, ranked, plan, ref, h) {
+        const id = `${NS}-anomPlan`; let box = document.getElementById(id);
+        if (!ranked.length) { box?.remove(); return; }
+        const no = d => ranked.indexOf(d) + 1, set = plan.set.slice().sort((a, b) => no(a) - no(b));
+        const tile = (cls, l, v, tip) => `<div class="${NS}-apTile ${NS}-ap-${cls}" title="${esc(tip)}"><small>${l}</small><b>${v}</b></div>`;
+        const foes = anomFoes().length, mine = ref.camp ? h[ref.camp.toLowerCase()] : h.all;
+        const html = `<div class="${NS}-apHead">Plan lithium<button type="button" class="${NS}-pillBtn" data-anom-foes title="${esc('Télécharge le relevé des vagues ennemies (nom, niveau, vagues, lithium, flottes), sans pseudo ni position.\nPour le remplir : ouvre tes missions en cours, puis les pages de rapports de combat de tes messages.')}">⤓ Vagues ennemies : ${foes ? `${fmtFull(foes)} mission${foes > 1 ? 's' : ''}` : 'rien encore'}</button></div>
+            <div class="${NS}-apTiles">${tile('li', plan.held ? 'Lithium disponible' : 'Lithium en stock', plan.stock == null ? '?' : fmtUnit(plan.free), plan.stock == null ? 'Stock illisible sur cette page : le plan n’en tient pas compte' : `Stock ${fmtFull(Math.round(plan.stock))}${plan.held ? `, moins ${fmtFull(Math.round(plan.held))} à payer pour les missions en cours` : ''}`)}
+                ${tile('slot', 'Missions libres', plan.slots ? `${plan.slots.free} / ${plan.slots.max}` : '?', plan.slots ? 'D’après la limite d’anomalies affichée par le jeu' : 'Limite illisible sur cette page : le plan n’en tient pas compte')}
+                ${tile('set', 'Plan conseillé', set.length ? set.map(d => `#${no(d)}`).join(' + ') : 'Aucune', 'Les « Priorité » d’abord, puis les « Si lithium en trop » avec le lithium et les missions libres qui restent')}
+                ${tile('sum', 'Gain net estimé', set.length ? anomNet(plan.plus) : '–', 'Récompenses − pertes estimées − deutérium, en MSU')}</div>
+            <div class="${NS}-apScale" title="${esc(`${fmtFull(ref.n)} anomalie${ref.n > 1 ? 's' : ''}${ref.camp ? ` ${ref.camp}` : ''} affichée${ref.n > 1 ? 's' : ''} par tes scans depuis 30 jours, faites ou non. Récompenses − pertes estimées, par lithium (deutérium non compris)`)}">${ref.rate > 0 ? `<div class="${NS}-apCamp"><span class="${NS}-apMoreN"><em class="${NS}-apKey ${NS}-apMore"></em>Si lithium en trop dès <b>${fmt1(ref.good)}×</b></span><span class="${NS}-apTopN"><em class="${NS}-apKey ${NS}-apTop"></em>Priorité dès <b>${fmt1(ref.top)}×</b></span></div>
+                <div class="${NS}-apLine"><u class="${NS}-apMore"></u><u class="${NS}-apTop" style="left:75%"></u>${anomPins(ranked, ref, no)}</div>` : ''}
+                <div class="${NS}-apFoot"><span>${ref.rate > 0 ? `moyenne de tes scans${ref.camp ? ` ${ref.camp}` : ''} <b>${fmt1(ref.rate)}×</b>` : ''}</span><span>${mine?.n ? `tes ${fmtFull(mine.n)} anomalie${mine.n > 1 ? 's' : ''}${ref.camp ? ` ${ref.camp}` : ''} faite${mine.n > 1 ? 's' : ''} <b>${fmt1(mine.rate)}×</b>` : ''}</span></div></div>`;
+        if (!box) { box = document.createElement('div'); box.id = id; box.addEventListener('click', e => { if (e.target.closest('[data-anom-foes]') && anomFoes().length) anomFoeExport(); }); }
+        const bar = document.getElementById(`${NS}-anomBar`) || holder;
+        if (bar.previousElementSibling !== box) bar.parentNode.insertBefore(box, bar);
+        if (box._html !== html) { box._html = html; box.innerHTML = html; }
     }
     function anomProdMsuPerHour() { try { const p = Object.values(loadProd()); return toMsu(p.reduce((t, x) => [t[0] + num(x.m), t[1] + num(x.c), t[2] + num(x.d)], [0, 0, 0]), msuRatio()); } catch { return 0; } }
     function anomVerdict(d, ref, prodH, ready) {
         const why = [];
         let score = 0;
-        if (d.net <= 0) { why.push({ k: 'bad', t: `gain net négatif : le lithium vaut plus que la récompense` }); score -= 3; }
-        if (ref.rate > 0 && d.rate > 0) {
-            const q = d.rate / ref.rate;
-            if (q >= 1.2) { why.push({ k: 'good', t: `${fmt1(d.rate)} MSU/Li = ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` }); score += q >= 2 ? 3 : 2; }
-            else if (q < 0.6) { why.push({ k: 'bad', t: `${fmt1(d.rate)} MSU/Li, seulement ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` }); score -= 2; }
-            else why.push({ k: 'mid', t: `${fmt1(d.rate)} MSU/Li, ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` });
+        if (d.net <= 0) { why.push({ k: 'bad', t: d.plus <= 0 ? 'gain net négatif : pertes et deutérium estimés dépassent la récompense' : 'gain net négatif : le lithium vaut plus que ce que la mission rapporte' }); score -= 3; }
+        if (ref.rate > 0 && d.cmp > 0) {
+            const q = d.cmp / ref.rate;
+            if (q >= 1.2) { why.push({ k: 'good', t: `${fmt1(d.cmp)} MSU/Li = ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` }); score += q >= 2 ? 3 : 2; }
+            else if (q < 0.6) { why.push({ k: 'bad', t: `${fmt1(d.cmp)} MSU/Li, seulement ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` }); score -= 2; }
+            else why.push({ k: 'mid', t: `${fmt1(d.cmp)} MSU/Li, ${Math.round(q * 100)} % de ${ref.src} (${fmt1(ref.rate)})` });
         }
         const fu = v => fmtUnit(v).replace(/<[^>]+>/g, '');
         if (prodH > 0 && d.net > 0) { const h = d.net / prodH; why.push({ k: h >= 6 ? 'good' : 'mid', t: `gain net = ${h >= 48 ? `${fmt1(h / 24)} j` : h >= 1 ? `${fmt1(h)} h` : `${Math.round(h * 60)} min`} de ta production (${fu(prodH)} MSU/h)` }); if (h >= 6) score += 1; }
@@ -13690,9 +14171,9 @@
     }
     function anomBriefing(d, rank, ctx = {}) {
         const host = d.card.querySelector('.scannerResultBriefing') || d.card.querySelector('.scannerResultContentData') || d.card;
-        const sig = JSON.stringify([rank, d.rate, d.net, d.cost, d.waves, ctx.ref?.rate, ctx.prodH, ctx.scanLevel]);
+        const sig = JSON.stringify([rank, d.rate, d.net, d.cost, d.waves, ctx.ref?.rate, ctx.ref?.src, ctx.prodH, ctx.scanLevel, d.loss, d.fuel, d.gt, d.foe, d.plan]);
         let panel = host.querySelector(`.${NS}-anPanel`);
-        if (panel?.dataset.sig === sig) return;
+        if (panel?.dataset.sig === sig) { d.look = panel.dataset.look; return; }
         if (!panel) {
             const text = host.querySelector('.scannerResultBriefingText'), title = host.querySelector('.scannerResultBriefingTitle');
             if (text && title && !title.querySelector(`.${NS}-anInfo`)) { const i = document.createElement('span'); i.className = `${NS}-anInfo`; i.textContent = 'ⓘ'; i.title = text.textContent.trim(); title.appendChild(i); text.classList.add(`${NS}-anHidden`); }
@@ -13706,19 +14187,27 @@
         const ready = anomReadyIn(d.cost);
         const verdict = anomVerdict(d, ctx.ref || { rate: 0, src: '' }, ctx.prodH || 0, ready);
         const extras = [d.gain.li ? `+${fmtUnit(d.gain.li)} Li` : '', d.gain.dm ? `+${fmtUnit(d.gain.dm)} MN` : '', ...d.others].filter(Boolean).join(' · ');
+        const noLoss = d.loss.v == null, noFuel = d.fuel.v == null, out = num(d.loss.v) + num(d.fuel.msu);
+        const outSub = [d.gt ? `≈${fmtFull(d.gt.n)} GT` : '', noLoss && noFuel ? 'historique manquant' : noLoss ? 'flotte inconnue' : noFuel ? 'deut inconnu' : ''].filter(Boolean).join(' · ');
+        const outTip = `Flotte + deutérium, en MSU.\nFlotte : ${noLoss ? 'inconnue' : `${fmtUnitTxt(num(d.loss.v))} MSU`}. ${d.loss.tip}\nDeutérium : ${noFuel ? 'inconnu' : `${fmtUnitTxt(d.fuel.v)} (${fmtUnitTxt(d.fuel.msu)} MSU)`}. ${d.fuel.tip}${d.gt ? `\nGT à envoyer : ${d.gt.tip}` : ''}`;
+        /* 1.3.118 (DeftFr) : camp, étoiles, niveau, durée ; puis MSU/Li, récompense, pertes estimées (flotte + deut, en MSU) et gain net. Le reste est déjà
+           dans la carte du jeu, juste au-dessus. */
+        const tags = `${anomTag(d.kind || 'pve', d.kind === 'pvp' ? 'PvP' : d.kind === 'pve' ? 'PvE' : '')}${anomTag('stars', d.stars ? '★'.repeat(d.stars) : '')}${anomTag('lv', d.level ? `niv. ${fmtFull(d.level)}` : '')}${anomTag('time', d.durationText)}${d.foe ? `<span class="${NS}-anTag" title="${esc(`Vagues ennemies estimées : ${fmtUnitTxt(d.foe.v)} MSU en tout, d’après ${fmtFull(d.foe.n)} mission${d.foe.n > 1 ? 's' : ''} « ${d.name} » déjà ouverte${d.foe.n > 1 ? 's' : ''}${d.foe.q ? `. Pour le même lithium, ${fmt1(d.foe.q)}× la force des autres missions de combat` : ''}`)}">ennemis ≈${fmtUnitTxt(d.foe.v)}</span>` : ''}${Object.keys(simEnemyFromCard(host)).length ? `<a href="#" class="${NS}-anTag ${NS}-anTag-sim" data-anom-sim title="Simulateur de combat">⚔ simuler</a>` : ''}`;
         panel.innerHTML = `<div class="${NS}-anRank">${rank ? '#' + rank : '–'}</div><div class="${NS}-anBody">
-            <div class="${NS}-anTags">${anomTag('waves', d.waves ? `${d.waves} vague${d.waves > 1 ? 's' : ''}` : '')}${anomTag('time', d.durationText)}${anomTag(d.kind || 'pve', d.kind === 'pvp' ? 'PvP' : d.kind === 'pve' ? 'PvE' : '')}${anomTag(anomTypeCls(d.type), d.type)}${anomLevelTag(d.level, ctx.scanLevel)}${anomTag('stars', d.stars ? '★'.repeat(d.stars) : '')}${Object.keys(simEnemyFromCard(host)).length ? `<a href="#" class="${NS}-anTag ${NS}-anTag-sim" data-anom-sim title="Simulateur de combat">⚔ simuler</a>` : ''}</div>
+            ${tags ? `<div class="${NS}-anTags">${tags}</div>` : ''}
             <div class="${NS}-anTiles">
-                ${anomTile('rate', 'MSU / Li', d.rate ? `${d.approx ? '≈' : ''}${fmt1(d.rate)}×` : '–', `${fmtFull(Math.round(d.msu))} MSU pour ${fmtFull(Math.round(d.cost))} lithium${extras ? ' · ' + extras : ''}`)}
-                ${anomTile('hour', 'MSU / h', d.perHour ? fmtUnit(d.perHour) : '–', 'Gain net rapporté à la durée de la mission')}
-                ${anomTile('net', 'Gain net', d.cost ? anomNet(d.net) : '–', `1 lithium compté ${fmt1(d.liMsu)} MSU`)}
-                ${d.gain.fleet ? `<div class="${NS}-anTile ${NS}-anTile-fleet" data-anom-fleet><small>Vaisseaux</small><b>${shipIcon(d.gain.fleet.rows[0]?.id || 204)} +${fmtUnit(d.gain.fleet.msu)}</b></div>` : ''}
-                ${d.cost ? anomTile(`li${ready && !ready.ready ? ` ${NS}-anTile-liShort` : ''}`, 'Lithium', fmtUnit(d.cost), `${fmtFull(Math.round(d.cost))} lithium nécessaires` + (ready ? ready.ready ? ' · stock suffisant' : Number.isFinite(ready.seconds) ? ` · ${fmtFull(Math.round(ready.missing))} manquants, prêt dans ${durText(ready.seconds)}` : ` · ${fmtFull(Math.round(ready.missing))} manquants` : '')) : ''}
-            </div></div>`;
+                ${anomTile('rate', 'MSU / Li', d.cost ? `${d.approx ? '≈' : ''}${fmt1(d.rate).replace('-', '−')}×` : '–', `Gain net par lithium. Récompense seule : ${fmt1(d.gross)}×${extras ? ' · ' + extras : ''}`)}
+                ${d.gain.fleet ? `<div class="${NS}-anTile ${NS}-anTile-fleet" data-anom-fleet><small>Récompense</small><b>+${fmtUnit(d.msu)}</b><i>dont ${shipIcon(d.gain.fleet.rows[0]?.id || 204)} ${fmtUnit(d.gain.fleet.msu)}</i></div>` : anomTile('msu', 'Récompense', `+${fmtUnit(d.msu)}`, `${fmtFull(Math.round(d.msu))} MSU${extras ? ' · ' + extras : ''}`)}
+                ${anomTile('cost', 'Pertes est.', noLoss && noFuel ? '–' : out > 0 ? `<span class="${NS}-anLoss">−${fmtUnit(out)}</span>` : '0', outTip).replace('</div>', `${outSub ? `<i${noLoss || noFuel ? ` class="${NS}-anMiss"` : ''}>${outSub}</i>` : ''}</div>`)}
+                ${anomTile('net', 'Gain net', d.cost ? anomNet(d.plus) : '–', `Récompense − flotte estimée − deutérium, en MSU${d.loss.thin ? `\n${d.loss.thin}` : ''}${d.perHour ? `\n${fmtUnitTxt(d.perHour)} MSU par heure de mission` : ''}\nLithium déduit aussi (1 Li = ${fmt1(d.liMsu)} MSU) : ${fmtUnitTxt(d.net)}`)}
+            </div>${d.plan?.short ? `<div class="${NS}-anThin" title="${esc(d.plan.why)}">${esc(d.plan.short)}</div>` : ''}</div>`;
         // Verdict = contour du briefing (vert / orange / rouge / or) + étiquette dans le coin, raisons en infobulle (DeftFr).
-        for (const k of ['gold', 'take', 'ok', 'avoid']) panel.classList.toggle(`${NS}-anP-${k}`, verdict.v === k);
+        const look = d.plan ? { top: 'gold', more: 'take' }[d.plan.k] || 'dim' : verdict.v, tag = d.plan ? d.plan.label : verdict.label;
+        panel.dataset.look = d.look = look; // 1.3.108 : la pastille du bandeau prend la couleur de la carte
+        if (d.plan?.why) verdict.why.unshift({ k: 'mid', t: d.plan.why });
+        for (const k of ['gold', 'take', 'ok', 'avoid', 'dim']) panel.classList.toggle(`${NS}-anP-${k}`, look === k);
         d.card.querySelector(`.${NS}-anVerdict`)?.remove();
-        panel.insertAdjacentHTML('beforeend', `<span class="${NS}-anVerdictTag" title="${esc(verdict.why.map(w => w.t).join('\n'))}">${verdict.label}</span>`);
+        panel.insertAdjacentHTML('beforeend', `<span class="${NS}-anVerdictTag" title="${esc(verdict.why.map(w => w.t).join('\n'))}">${tag}</span>`);
     }
     // Détail des vaisseaux estimés d'une récompense (valeur, nombre, répartition par type).
     function openAnomFleet(anchor, fl, hover) {
@@ -13752,11 +14241,15 @@
         if (!holder) return;
         const st = anomState();
         const list = [...holder.querySelectorAll('.scannerResultCard')].map(card => { try { return anomRead(card); } catch (e) { logError('anomalie : carte', e); return null; } }).filter(d => d && (d.cost > 0 || d.msu > 0));
+        const hist = anomHistory();
+        for (const d of list) anomCosts(d, hist);
         const key = { rate: 'rate', hour: 'perHour', level: 'level' }[st.sort];
         // Mémo du scan pour « Prochaine évolution » : médiane et meilleure des MSU/Li proposés (référence sans collecte).
-        { const rates = list.map(d => d.rate).filter(v => v > 0).sort((a, b) => a - b); if (rates.length) pmSave(ANOM_SCAN_KEY, { time: Date.now(), n: rates.length, median: rates[Math.floor(rates.length / 2)], best: rates[rates.length - 1] }); }
-        const ctx = { ref: anomReference(list), prodH: anomProdMsuPerHour(), scanLevel: num(document.querySelector('#anomalyLevelInput')?.value) || Math.max(0, ...list.map(d => num(d.level))) };
-        const ranked = list.filter(d => d[key] > 0).sort((a, b) => b[key] - a[key]);
+        { const rates = list.map(d => d.gross).filter(v => v > 0).sort((a, b) => a - b); if (rates.length) pmSave(ANOM_SCAN_KEY, { time: Date.now(), n: rates.length, median: rates[Math.floor(rates.length / 2)], best: rates[rates.length - 1] }); }
+        const ctx = { ref: anomReference(list, st.kind, hist), prodH: anomProdMsuPerHour(), scanLevel: num(document.querySelector('#anomalyLevelInput')?.value) || Math.max(0, ...list.map(d => num(d.level))) };
+        const seen = list.filter(d => anomPass(d, st)); for (const d of list) d.plan = null; // 1.3.115 : rang, plan et pastilles = les anomalies que le filtre laisse voir
+        const ranked = seen.filter(d => d.cost > 0).sort((a, b) => b[key] - a[key]);
+        const plan = anomPlan(seen, { stock: anomLithiumStock(), held: anomLithiumHeld(), slots: anomSlots(holder), ref: ctx.ref });
         holder.classList.add(`${NS}-anSorted`);
         let shown = 0;
         for (const d of list) {
@@ -13769,6 +14262,7 @@
             anomBriefing(d, rank, ctx);
         }
         anomBar(holder, list, st, shown, ctx.ref);
+        safe('anomalies : plan', () => anomPlanBox(holder, list, ranked, plan, ctx.ref, hist));
     }
     // Missions en cours : vague, acquis à collecter, reste à venir, coût, gain net prévu.
     function anomMission(m) {
@@ -13791,6 +14285,7 @@
         //   Règle DeftFr : fret à envoyer = capacité de la flotte PNJ de la vague (PT 5 000, GT 25 000, sans bonus), vague par vague.
         const delivery = /livraison|transport|deliver|liefer/i.test(type);
         const wavesData = delivery ? simMissionData(m) : null;
+        safe('anomalies : vagues ennemies', () => anomFoeNote(m, type, kind, cost, num(wv?.[2])));
         const waveCaps = (wavesData?.waves || []).map(w => Object.entries(w).reduce((t, [id, n]) => t + n * (CARGO_BASE[id] || 0), 0));
         const curWave = Math.max(1, num(wv?.[1]) || 1);
         // Fret à envoyer = pic de demande (comme Nexus) : la plus grosse vague restante, pour qu'une seule flotte couvre toutes les vagues.
@@ -13798,6 +14293,7 @@
         const peakIdx = left.length ? left.indexOf(Math.max(...left)) + curWave : 0;
         const needUnits = delivery ? (left.length ? Math.max(...left) : waveCaps[0] || possible.gain.m + possible.gain.c + possible.gain.d || anomTransportNeed(m).total) : 0;
         const gtCap = cargoCapacityOf(203), ptCap = cargoCapacityOf(202), gtCount = needUnits && gtCap ? Math.ceil(needUnits / gtCap) : 0;
+        if (delivery && curWave === 1 && left.length) anomFreightNote(mid, needUnits, num(possible.gain.m) + num(possible.gain.c) + num(possible.gain.d));
         const gtTip = waveCaps.length ? `Pic de fret vague ${peakIdx} : ${fmtFull(needUnits)} (capacité de la flotte PNJ de la plus grosse vague restante). Par vague : ${waveCaps.map((c, i) => `${i + 1} : ${fmtFull(c)}`).join(' · ')} · total ${fmtFull(waveCaps.reduce((a, b) => a + b, 0))}` : `≈${fmtFull(needUnits)} promis`;
         // Rappel de durée (DeftFr) : fin de mission et prochaine vague, lus sur les compteurs du jeu (data-seconds), à la minute.
         const secOf = id => { const el = m.querySelector(`#${id}_${mid}`); return el ? num(el.dataset.seconds) : 0; };
@@ -14026,9 +14522,13 @@
     .${NS}-anHidden{display:none!important}
     .${NS}-anPanel{position:relative;display:flex;align-items:center;gap:10px;padding:8px 8px 6px;margin:4px 0;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:var(--ob-rs);font:11px var(--ob-font);color:var(--ob-text2)}
     .${NS}-anP-gold{border-color:#f0c419;box-shadow:0 0 12px -4px #f0c419,inset 0 0 0 1px rgba(240,196,25,.25)}.${NS}-anP-take{border-color:var(--ob-accent);box-shadow:0 0 10px -5px var(--ob-accent)}.${NS}-anP-ok{border-color:#e67e22}.${NS}-anP-avoid{border-color:#e74c3c}
+    .${NS}-anP-dim>:not(.${NS}-anVerdictTag){opacity:.55;transition:opacity .15s}.${NS}-anP-dim:hover>*{opacity:1}
+    /* Traits et chiffres de la couleur des cartes : vert = Si lithium en trop, or = Priorité. */
+    .${NS}-apCamp{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px}
+    .${NS}-apKey{display:inline-block;width:2px;height:11px;margin-right:5px;vertical-align:-1px;background:#fff}.${NS}-apKey.${NS}-apTop{background:#f0c419}.${NS}-apLine u.${NS}-apTop{background:#f0c419}.${NS}-apTopN b{color:#f0c419!important}.${NS}-apMoreN b{color:var(--ob-accent)!important}.${NS}-apKey.${NS}-apMore,.${NS}-apLine u.${NS}-apMore{background:var(--ob-accent)}.${NS}-apLine s.${NS}-ap-k-dim{background:#6b7480}.${NS}-apLine i.${NS}-ap-k-dim{background:#6b7480;color:#fff}
     .${NS}-anVerdictTag{position:absolute;top:-7px;right:10px;padding:0 7px;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:999px;font:700 9px/13px var(--ob-font);letter-spacing:.6px;text-transform:uppercase;color:var(--ob-text2);cursor:help}
     .${NS}-anP-gold .${NS}-anVerdictTag{border-color:#f0c419;color:#f0c419}.${NS}-anP-take .${NS}-anVerdictTag{border-color:var(--ob-accent);color:var(--ob-accent)}.${NS}-anP-ok .${NS}-anVerdictTag{border-color:#e67e22;color:#e67e22}.${NS}-anP-avoid .${NS}-anVerdictTag{border-color:#e74c3c;color:#e74c3c}
-    .${NS}-anBest .${NS}-anRank{color:#f0c419;text-shadow:0 0 8px rgba(240,196,25,.6)}
+    .${NS}-anP-gold .${NS}-anRank{color:#f0c419;text-shadow:0 0 8px rgba(240,196,25,.6)}
     .${NS}-anTile-fleet{cursor:pointer}.${NS}-anTile-fleet b{display:flex;align-items:center;justify-content:center;gap:4px}.${NS}-anTile-fleet .${NS}-shipIcon{width:18px;height:18px;flex:none}.${NS}-anTile-fleet:hover{border-color:var(--ob-accent)}
     .${NS}-anFleet{position:fixed;z-index:100002;width:320px;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:var(--ob-r);box-shadow:0 14px 40px rgba(0,0,0,.7);font:11px var(--ob-font);color:var(--ob-text2);overflow:hidden}
     .${NS}-anFleetRows{display:flex;flex-direction:column;gap:3px;padding:4px 8px 8px}.${NS}-anFleetRow{display:grid;grid-template-columns:26px 1fr auto 40px;align-items:center;gap:6px;padding:3px 6px;background:var(--ob-bg2);border:1px solid var(--ob-line);border-radius:var(--ob-rx)}
@@ -14043,8 +14543,19 @@
     .${NS}-anTile small{display:block;color:var(--ob-muted);font-size:9px;font-weight:700;letter-spacing:.4px;text-transform:uppercase}.${NS}-anTile b{display:block;color:var(--ob-text);font-size:12px;line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}.${NS}-anTile b small{display:inline;text-transform:none;font-weight:normal;letter-spacing:0;color:var(--ob-dim)}
     .${NS}-anBack{position:absolute;left:50%;top:-17px;transform:translateX(-50%);z-index:3;min-width:22px;height:18px;padding:0 5px;border-radius:5px;border:1px solid #3a4a63;background:#101826;color:#cfe0ff;font:600 11px/16px Verdana,Arial,sans-serif;cursor:pointer;white-space:nowrap}.${NS}-anBack:hover{border-color:#7fb0ff;color:#fff}.${NS}-anBack[data-arm="1"]{border-color:#e8a23c;color:#ffd08a;background:#2a1d08}
     .${NS}-anTile-rate{border-color:var(--ob-accent-dim)}.${NS}-anTile-rate b{color:var(--ob-accent)}a.${NS}-anTile-gt .${NS}-empIcon,a.${NS}-anTile-gt img{width:22px;height:22px;border-radius:4px}.${NS}-anStrip{display:flex;align-items:center;gap:6px;margin:4px 10px 6px;padding:5px 8px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-rs)}.${NS}-anStrip .${NS}-anTile{padding:1px 8px}.${NS}-anNodeAt{display:block;margin-top:2px;font-size:10px;font-weight:700;letter-spacing:.04em;color:var(--ob-accent);font-variant-numeric:tabular-nums;font-family:var(--ob-font)}.${NS}-anStripPill.${NS}-anStripImpact{font-variant-numeric:tabular-nums;text-transform:none;letter-spacing:0;font-size:11px;color:var(--ob-text)}.${NS}-anStripPill{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px solid var(--ob-line);font-size:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--ob-text2);text-decoration:none;white-space:nowrap}.${NS}-anStripRate{border-color:var(--ob-accent-dim);color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 8%,transparent)}a.${NS}-anStripSim{border-color:rgba(240,121,107,.5);color:#f0796b;background:rgba(240,121,107,.08)}a.${NS}-anStripSim:hover{background:rgba(240,121,107,.18)}.${NS}-anStrip-win{border-color:var(--ob-accent-dim);color:var(--ob-accent)}.${NS}-anStrip-loss{border-color:rgba(230,126,34,.5);color:#e67e22}.${NS}-anTiles6{grid-template-columns:auto auto repeat(5,1fr)}a.${NS}-anTile-gt{display:flex;align-items:center;justify-content:center;gap:5px;padding:2px 8px;text-decoration:none;border-color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 14%,var(--ob-bg2))}a.${NS}-anTile-gt b{color:var(--ob-accent);font-size:13px}a.${NS}-anTile-gt:hover{background:color-mix(in srgb,var(--ob-accent) 26%,var(--ob-bg2))}
+    /* 1.3.100 : Plan lithium (bandeau, tuiles de coût, écart à la moyenne). */
+    .${NS}-anTile i{display:block;font-style:normal;font-size:8px;line-height:10px;color:var(--ob-muted);white-space:nowrap}.${NS}-anTile i small{display:inline!important;font-size:8px;font-weight:normal;text-transform:none}.${NS}-anTile-fleet i .${NS}-shipIcon{width:11px!important;height:11px!important;margin:0 1px;vertical-align:-2px}
+    .${NS}-anSorted .${NS}-anPanel{padding-top:12px}
+    .${NS}-anSorted .${NS}-anTiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}.${NS}-anSorted .${NS}-anTile small{letter-spacing:0;font-size:8px}.${NS}-anSorted .${NS}-anTile b small{font-size:9px}
+    .${NS}-anTile-cost{border-color:color-mix(in srgb,var(--ob-accent2) 55%,transparent)}
+    .${NS}-anThin{margin-top:4px;font-size:11px;line-height:14px;color:var(--ob-text2)}
+    #${NS}-anomPlan{margin:6px 0;padding:8px 10px;background:var(--ob-bg0);border:1px solid var(--ob-line);border-top:2px solid var(--ob-accent);border-radius:var(--ob-rs);font:11px/1.45 var(--ob-font);color:var(--ob-text2)}#${NS}-anomPlan b{color:var(--ob-text)}
+    .${NS}-apHead .${NS}-pillBtn{font-size:10px}.${NS}-anTile i.${NS}-anMiss{white-space:normal;color:#e6a23c;line-height:9px}.${NS}-apHead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:13px;font-weight:700;color:var(--ob-text)}
+    .${NS}-apTiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.${NS}-apTile{padding:5px 8px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-rx)}.${NS}-apTile small{display:block;font-size:10px;color:var(--ob-muted)}.${NS}-apTile>b{font-size:14px;font-variant-numeric:tabular-nums}.${NS}-apTile b small{display:inline;font-size:10px}#${NS}-anomPlan .${NS}-ap-li>b{color:var(--ob-accent2)}
+    .${NS}-apScale{margin:6px 0;padding:6px 10px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:var(--ob-rx)}.${NS}-apFoot{display:flex;justify-content:space-between;gap:8px}.${NS}-apScale strong{color:var(--ob-accent2);font-size:13px}.${NS}-apFoot{font-size:10px;color:var(--ob-muted)}
+    .${NS}-apLine{position:relative;height:3px;margin:25px 0 24px;border-radius:2px;background:linear-gradient(90deg,#e74c3c 5%,#e67e22 35%,var(--ob-accent) 52%,var(--ob-accent) 62%,#f0c419 76%)}.${NS}-apLine u{position:absolute;left:50%;top:-8px;width:2px;height:19px;margin-left:-1px;background:#fff}.${NS}-apLine s{position:absolute;top:-6px;width:9px;height:6px;margin-left:-4px;background:#e67e22;clip-path:polygon(0 0,100% 0,50% 100%)}.${NS}-apLine s.${NS}-ap-low{top:3px;clip-path:polygon(50% 0,100% 100%,0 100%)}.${NS}-apLine i{position:absolute;top:-21px;width:17px;height:17px;margin-left:-8px;border-radius:50%;font:700 10px/17px var(--ob-font);text-align:center;color:#10181a;background:#e67e22}.${NS}-apLine i.${NS}-ap-low{top:7px}.${NS}-apLine .${NS}-ap-k-take{background:var(--ob-accent)}.${NS}-apLine .${NS}-ap-k-gold{background:#f0c419}.${NS}-apLine .${NS}-ap-k-avoid{background:#e74c3c}
     .${NS}-anGain{color:var(--ob-accent)}.${NS}-anLoss{color:#e67e22}
-    .${NS}-anTile-liShort{border-color:rgba(230,126,34,.6)}.${NS}-anTile-liShort b{color:#e67e22}
+    
     .${NS}-anInfo{margin-left:6px;cursor:help;color:var(--ob-muted)}
     .${NS}-anDone{display:flex;gap:6px;align-items:center;margin-top:4px;font-size:11px;color:var(--ob-muted)}.${NS}-anDone b{color:#c7d3e0;margin-right:8px}.${NS}-anStrip .${NS}-bell,.${NS}-anDone .${NS}-bell{margin-left:auto;flex:none}
     `;
@@ -14724,7 +15235,8 @@
     function pmBodyOf(id, type) { return pmBodies().find(b => String(b.id) === String(id) && b.type === type) || null; }
     // B. Disposition du menu (touche v) : 0 tout, 1 nom + coordonnées, 2 ressources seules.
     const MENU_LAYOUTS = ['Tout', 'Coordonnées', 'Ressources'];
-    function applyMenuLayout() { document.body.dataset.oglbilanMenulayout = String(num(settings().menuLayout) % 3); }
+    function menuNameMode() { const v = settings().menuName; return ['nc', 'c', 'n'].includes(v) ? v : 'cn'; } /* 1.3.129 (DeftFr) : ordre coordonnées / nom au choix */
+    function applyMenuLayout() { document.body.dataset.oglbilanMenulayout = String(num(settings().menuLayout) % 3); document.body.dataset.oglbilanPmname = menuNameMode(); }
     function cycleMenuLayout() {
         const v = (num(settings().menuLayout) + 1) % 3;
         localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), menuLayout: v }));
@@ -15499,8 +16011,8 @@
                     const fsMine = fsAsked && fsAsked === tgtKey(); fsAsked = '';
                     /* 1.2.331 (DeftFr) : un Ghost choisi après la touche déplace la cible de quelques systèmes ; même mission vers la même position = toujours l'envoi du raccourci. */
                     const serT = fd()?.targetPlanet || {}; const serMine = serAsked && (serAsked.key === tgtKey() || (serAsked.mission && num(fd()?.mission) === serAsked.mission && num(serT.position) === serAsked.pos)) ? serAsked : null; serAsked = null;
-                    if (serMine) { const next = serNextUrl(serMine.cid); if (next) setTimeout(() => { location.href = next; }, 400); }
-                    if (fsMine) { const next = fsNextBody(); if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&bilan=fs&cp=${next}`; }, 400); }
+                    if (serMine) { const next = serNextUrl(serMine.cid); if (next) setTimeout(() => { location.href = next; }, 0); } /* 1.3.122 : sans délai, comme les expéditions (le jeu rechargeait la page avant) */
+                    if (fsMine) { const next = fsNextBody(); if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&bilan=fs&cp=${next}`; }, 0); }
                     // Enchaînement d'expéditions : après un envoi en mission 15, page Flotte
                     // du corps suivant, préremplie (bilan=expe) tant qu'il reste des créneaux. Le départ reste au joueur.
                     // Jamais quand une série d'expéditions est active ou que ce corps en fait partie : la série choisit elle-même le
@@ -15570,6 +16082,10 @@
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmGhostOn{box-shadow:inset 0 0 0 2px #e67e22!important}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet.${NS}-pmDest .planetlink,body[data-oglbilan-menulayout] #planetList.${NS}-pmList .smallplanet.${NS}-pmDestM .moonlink{box-shadow:inset 0 0 0 2px var(--ob-accent2)!important;background:color-mix(in srgb,var(--ob-accent2) 14%,transparent)}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .planet-koords{font-weight:600!important}
+    html body[data-oglbilan-menulayout][data-oglbilan-pmname="nc"] #planetList.${NS}-pmList .planetlink .planet-name{top:2px!important;font-size:12.5px!important;font-weight:600!important;line-height:13px!important;height:auto!important;letter-spacing:0!important;text-transform:none!important;color:var(--ob-text)!important}html body[data-oglbilan-menulayout][data-oglbilan-pmname="nc"] #planetList.${NS}-pmList .planetlink .planet-koords{top:16px!important;font-size:9px!important;font-weight:600!important;line-height:11px!important;height:11px!important;letter-spacing:.3px!important;color:var(--ob-muted)!important}
+    html body[data-oglbilan-menulayout][data-oglbilan-pmname="c"] #planetList.${NS}-pmList .planetlink .planet-name{display:none!important}html body[data-oglbilan-menulayout][data-oglbilan-pmname="c"] #planetList.${NS}-pmList .planetlink .planet-koords{top:9px!important}
+    html body[data-oglbilan-menulayout][data-oglbilan-pmname="n"] #planetList.${NS}-pmList .planetlink .planet-koords{display:none!important}html body[data-oglbilan-menulayout][data-oglbilan-pmname="n"] #planetList.${NS}-pmList .planetlink .planet-name{top:9px!important;font-size:12.5px!important;font-weight:600!important;line-height:13px!important;height:auto!important;letter-spacing:0!important;text-transform:none!important;color:var(--ob-text)!important}
+    html body[data-oglbilan-menulayout][data-oglbilan-pmname^="n"] #planetList.${NS}-pmList .planetlink.active .planet-name{color:var(--ob-accent)!important}html body[data-oglbilan-menulayout][data-oglbilan-pmname="nc"] #planetList.${NS}-pmList .planetlink.active .planet-koords{color:var(--ob-muted)!important}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge{border:0;background:var(--ob-bg0);border-radius:6px;left:0;top:-2px;font:bold 11px/14px var(--ob-font);min-width:12px}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue i{width:9px;height:4px;border-radius:2px;box-shadow:none}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmQueue i[data-on]{border-radius:2px;box-shadow:none}
@@ -16038,7 +16554,7 @@
         const html = `${envoisListHtml('')}<div class="${NS}-envCard"><div class="${NS}-envHead"><b>✦ Expéditions${exchTotalHtml()}</b><small>position 16 · composition automatique</small></div>
             <div class="${NS}-setRow"><label>Vaisseaux et touches <small>touche une image pour activer ou désactiver son raccourci</small></label><span class="${NS}-envKeys ${NS}-envShips">${keys}</span></div>
             <div class="${NS}-setRow"><label>Astres de la série <small>les astres d’où partent tes expéditions, et combien par astre</small></label><span><button type="button" class="${NS}-pillBtn active" data-envx-pick>Choisir dans le menu ⛓ ${exN}</button></span></div>
-            <div class="${NS}-setRow"><label>Butin visé <small>vide = calcul automatique, maximum actuel ${fmtFull(expeditionMax().max)} ; sinon une valeur ou un % du palier</small></label><span><input type="text" class="${NS}-num ${NS}-wide" data-envx="expeValue" value="${esc(val)}" placeholder="${fmtFull(expeditionMax().max)}"></span></div>
+            <div class="${NS}-setRow"><label>Butin visé <small title="${(() => { const m = expeditionMax(), d = m.detail; return esc(`Calcul : palier ${fmtFull(d.palier)}${m.known ? '' : ' (score du serveur pas encore lu)'} × classe ${d.classe} × vitesse ${d.vitesse} × formes de vie +${fmt1(d.lfClasse + d.lfExpe)} % × objets +${d.objets} %`); })()}">vide = calcul automatique, maximum calculé ${fmtFull(expeditionMax().full)} ; sinon une valeur ou un % du palier</small></label><span><input type="text" class="${NS}-num ${NS}-wide" data-envx="expeValue" value="${esc(val)}" placeholder="${fmtFull(expeditionMax().full)}"></span></div>
             <div class="${NS}-setRow ${NS}-fsShipsRow"><label>Gros vaisseaux autorisés <small>le plus gros disponible accompagne les transporteurs</small></label></div>
             <div class="${NS}-shipPickGrid ${NS}-fsShips">${EXPE_BIG.map(id => `<button type="button" data-envx-big="${id}" class="${settingsExpeBig().includes(id) ? `${NS}-picked` : ''}" title="${esc(SHIP_NAMES[id] || id)}">${shipIcon(id)}</button>`).join('')}</div>
             <div class="${NS}-setRow"><label>Système aléatoire <small>écart ± autour du système choisi</small></label><span><input type="number" class="${NS}-num" data-envx="expeRandom" min="0" max="50" value="${num(s0.expeRandom)}"></span></div>
@@ -16056,6 +16572,7 @@
             shortcutToast('Expéditions : réglage enregistré');
         }));
         box.querySelector('[data-envx-pick]').addEventListener('click', () => envoisPick('ex'));
+        if (!serverData().topScore) window.addEventListener(`${NS}:serverData`, () => { if (envoisCur === 'expe' && box.isConnected) openEnvoisExpe(); }, { once: true });
         box.querySelectorAll('[data-envx-shipkey]').forEach(b => b.addEventListener('click', () => {
             const id = b.dataset.envxShipkey; const o = { ...(settings().keysOff || {}) }; const was = !!keysOffAll()[id];
             if (was) { const key = kb(id); const off = keysOffAll(); const taken = KEY_DEFS.find(d => d[0] !== id && KEY_FLEET.test(d[0]) && !off[d[0]] && kb(d[0], d[2]) === key) || customKeys().find(x => x.on !== false && x.key === key); if (taken) { shortcutToast(`Touche ${key.toUpperCase()} prise entre-temps : choisis-en une autre pour ce vaisseau`); const ks = { ...(settings().keys || {}) }; const free = 'slfxwzyjknbvu'.split('').find(c => !KEY_DEFS.some(d => KEY_FLEET.test(d[0]) && !off[d[0]] && kb(d[0], d[2]) === c) && !customKeys().some(x => x.key === c)); if (free) ks[id] = free; o[id] = false; keysStore({ keysOff: o, keys: ks }); openEnvoisExpe(); return; } }
@@ -16631,6 +17148,7 @@
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.134', '30/12/2026', [['new', 'Scanner d’anomalies : « Plan lithium ». Un bandeau propose les anomalies à faire selon ton lithium et tes missions libres ; chaque carte est classée « Priorité », « Si lithium en trop » ou « À laisser », et dit pourquoi. Chaque carte affiche les pertes de flotte estimées d’après tes anomalies passées, la force des vagues ennemies déjà vue sous ce nom de mission, le deutérium du trajet depuis ton astre le plus proche, le gain net qui en résulte, et l’écart avec la moyenne des anomalies proposées par tes scans. Le filtre PvE / PvP s’applique à la moyenne et au plan.'], ['new', 'Galaxie : sous le système affiché, la durée de vol depuis la planète active pour cinq vaisseaux au choix (clic sur un vaisseau pour le changer), avec la distance, la vitesse réglable et l’aller, l’aller-retour, l’heure d’arrivée ou de retour. Aucune requête au jeu.'], ['new', 'Alerte ghost : une ligne pour les planètes et une pour les lunes, chacune avec sa case et son seuil.'], ['new', 'Menu des planètes : choix entre coordonnées puis nom, nom puis coordonnées, coordonnées seules ou nom seul (Réglages › Interface).'], ['new', 'Téléphone : dans la galaxie, rester appuyé sur une touche de déplacement, de rechargement, de position suivante ou de planète suivante répète l’action.'], ['imp', 'Ressources du compte : la liste des flottes ne montre que celles qui transportent des ressources, et se replie en une ligne avec leur nombre et le total transporté.'], ['imp', 'Fluidité : le script ne se réveille plus chaque seconde à cause de l’horloge du jeu, et les boîtes de production se redessinent moins souvent.'], ['fix', 'Expéditions : sur une installation neuve, le butin maximum calculé était beaucoup trop bas tant que la page Flotte n’avait pas été ouverte. Le score du serveur est maintenant lu dès qu’il manque.'], ['fix', 'Menu des planètes : une expédition encore à l’aller ne compte plus pour deux flottes.'], ['fix', 'Une recherche lancée depuis une colonie reste affichée sur cette colonie, même en changeant d’astre juste après.'], ['fix', 'Thèmes : après avoir créé « Mon thème », on peut de nouveau revenir à un thème de la liste.'], ['fix', 'Affichage : la barre de raccourcis garde les mêmes touches et la même place d’une étape à l’autre de la page Flotte (PC et téléphone) ; téléphone, « Garder le zoom » : le gros zoom qui apparaissait parfois au changement de page (cause probable corrigée).']]],
         ['Bêta 1.3.87', '29/12/2026', [['imp', 'Téléphone : barre de raccourcis sans cadres, touches serrées avec un trait de couleur par famille, touche Entrée sur le côté (réglage pour la placer à gauche) ; elle couvre moins le jeu.'], ['fix', 'Téléphone : la liste des thèmes s’ouvre sur place dans les réglages, et la page peut de nouveau être déplacée avec le doigt posé sur le volet des réglages.'], ['fix', 'Tableau d’espionnage : un clic n’importe où sur la barre de butin ouvre le rapport.'], ['fix', 'Affichage : « Répéter × » ne chevauche plus le choix du chantier méca ; durée de plusieurs semaines affichée en entier dans la fiche d’un bâtiment.']]],
         ['Bêta 1.3.80', '29/12/2026', [['fix', 'Aperçu : les boutons « Actualiser » et « Empire » sont de nouveau toujours affichés.'], ['fix', 'Prochaine évolution : les niveaux de bâtiments sont mis à jour en passant sur les pages Ressources, Installations et Formes de vie, sans attendre une relecture de l’Empire.'], ['fix', 'Téléphone : sur une page zoomée, les fenêtres du jeu (phalange, fin d’anomalie…) s’ouvrent dans la zone visible ; avec « Garder le zoom », un zoom énorme n’est plus repris tout seul.'], ['fix', 'Menu des planètes : le nom de l’astre reste affiché quand une construction est en cours.'], ['imp', 'Fenêtre des gains : nouvelle présentation en un seul panneau continu (chiffres clés en bandeau, camemberts côte à côte, sections séparées par des traits fins).']]],
         ['Bêta 1.3.73', '29/12/2026', [['new', 'Menu des planètes : nouvelle présentation en liste continue, sur PC et téléphone. À droite de chaque astre, trois étages : todolist, allers, retours, avec de vraies flèches ; carte de la construction au survol.'], ['new', 'Marques de joueur : Allié, Cible, Menace, Farm, À surveiller, Flotteur, Mineur, Commerce. Les joueurs déjà marqués gardent la marque la plus proche.'], ['new', 'Tableau des espionnages : une cible déjà en cours d’attaque a une ligne orangée et une pastille ⚔ avec le temps avant l’impact ; butin en jauge, âge en pastille.'], ['new', 'Porte de saut : interrupteur « Limiteur » dans la boîte, vaisseaux gardés affichés à côté de chaque quantité, toujours respectés même avec le bouton « tous les vaisseaux » du jeu.'], ['imp', 'Affichage : fiche joueur, tableaux des fenêtres et réglages dans le même style en liste continue ; barre des raccourcis en dock, par familles de couleurs ; séparateur de milliers dans les cases de nombre ; réglages allégés (plusieurs interrupteurs inutiles retirés).'], ['imp', 'Galaxie : rester appuyé sur une touche de déplacement, de rechargement ou de position suivante répète l’action, deux fois par seconde au plus.'], ['imp', 'Lien vers le simulateur de combat : tes bonus de formes de vie et ta classe d’alliance sont transmis.'], ['imp', 'Menu Flotte › Expéditions : compteur « expéditions programmées / créneaux ». La ligne « Série expé » de la page Flotte et la palette de commandes (Ctrl+K) sont retirées.'], ['fix', 'Simulateur d’anomalie : le deutérium compte le temps de stationnement et la vitesse de chaque vaisseau, comme le jeu.'], ['fix', 'Todolist : la pastille passe bien au vert une fois le nécessaire envoyé ou arrivé ; la lune a sa propre pastille.'], ['fix', 'Page Flotte : les ressources présélectionnées restent chargées quand tu modifies le nombre de vaisseaux ; plus rien ne dépasse du cadre.'], ['fix', 'Menu des planètes : un retour n’est affiché que lorsque la flotte revient vraiment ; expéditions et attaques visibles pendant l’aller.'], ['fix', 'Gains : la tuile de total à côté du camembert compte les expéditions seules ; import d’un fichier d’export sans extension possible sur téléphone.']]],
@@ -16744,7 +17262,7 @@
         #${NS}-msgNews h3{margin:0 0 4px;font-size:14px;color:var(--ob-text)}#${NS}-msgNews h3 small{color:var(--ob-dim);font-weight:normal;margin-left:6px}
         #${NS}-msgNews p{margin:2px 0;color:var(--ob-text2)}#${NS}-msgNews p b{font-weight:700;margin-right:4px}`; document.head.appendChild(s); })();
     safe('onglet OGNova (messages)', installMessagesNewsTab);
-    safe('boîtes de production', () => { installProductionBoxes(); const mo = new MutationObserver(() => installProductionBoxes()); const host = document.querySelector('#productionboxes, #middle'); if (host) mo.observe(host, { childList: true, subtree: true }); });
+    safe('boîtes de production', () => { installProductionBoxes(); let pbLast = Date.now(), pbT = 0; /* 1.3.95 : une fois par seconde au plus (l'observateur était réveillé 2 à 3 fois par seconde, y compris par nos propres écritures) */ const mo = new MutationObserver(() => { if (pbT) return; pbT = window.setTimeout(() => { pbT = 0; pbLast = Date.now(); safe('boîtes de production', installProductionBoxes); }, Math.max(60, 1000 - (Date.now() - pbLast))); }); const host = document.querySelector('#productionboxes, #middle'); if (host) mo.observe(host, { childList: true, subtree: true }); });
     // F2. « Disponible dans » (fiche technologie) : temps avant de pouvoir payer le niveau suivant avec la
     //     production horaire lue de la planète (page Ressources), sinon rien.
     function availableIn(cost, have, hourly) {
