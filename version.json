@@ -1,5 +1,5 @@
 {
-  "version": "1.3.134",
+  "version": "1.3.192",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -24,14 +24,15 @@
     "1.3.73",
     "1.3.80",
     "1.3.87",
-    "1.3.134"
+    "1.3.134",
+    "1.3.192"
   ],
   "notes": [
-    "Scanner d’anomalies : Plan lithium",
-    "Galaxie : durée de vol sous le système",
-    "Alerte ghost séparée planète et lune",
-    "Menu des planètes : coordonnées ou nom au choix",
-    "Butin maximum d’expédition corrigé sur installation neuve",
-    "Corrections d’affichage et téléphone"
+    "Simulateur de combat OGNova depuis un rapport d’espionnage",
+    "Empire : tableaux FdV et Orion, colonnes surveillées, retards",
+    "Barre d’icônes au choix",
+    "Dock spatial compté dans le bilan",
+    "Synchronisation PC et téléphone : anomalies et dock corrigés",
+    "Corrections d’affichage"
   ]
 }
