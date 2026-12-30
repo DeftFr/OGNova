@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.134
+// @version      1.3.192
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -165,7 +165,7 @@ function ognovaZoomLog(tag, content) {
     function emptyDay() {
         return {
             expe: { n: 0, res: { m: 0, c: 0, d: 0, dm: 0 }, ships: {}, lost: {}, lossValue: 0, results: {} },
-            combat: { n: 0, res: { m: 0, c: 0, d: 0 }, lost: {}, lossValue: 0 },
+            combat: { n: 0, res: { m: 0, c: 0, d: 0 }, lost: {}, lossValue: 0, dock: {} },
             debris: { n: 0, res: { m: 0, c: 0, d: 0 } },
             anomaly: { n: 0, res: { m: 0, c: 0, d: 0, li: 0 }, ships: {}, lost: {}, other: {}, spent: 0, scan: 0, scanCount: 0, lossValue: 0, found: 0, foundN: 0 },
             conso: { total: 0, expe: 0 },
@@ -314,6 +314,59 @@ function ognovaZoomLog(tag, content) {
         state.unknown = state.unknown.slice(0, 15);
     }
 
+    /* 1.3.154 (DeftFr) : message « Épave créée » (vaisseaux amenés au dock spatial). Balisage jamais lu en jeu : on le reconnaît à sa forme,
+       un type non géré, deux positions dans le texte et un bloc de butin fait seulement de vaisseaux. Les vaisseaux attendent le clic
+       « Récupérer » du dock (dockCollect), sur l'astre du dock = la 2e position citée. */
+    function dockMessage(id, msgEl, raw, type) {
+        /* 1.3.159 : lu sur le PTS. Type 54, « data-raw-technologiesrecovered » = {"215":{"name":"…","amount":2700}}, « sourceplanetcoordinates » = astre du
+           joueur (celui du dock), « targetplanetcoordinates » = cible ; le bloc de butin est hors de « .msgContent ». */
+        const rec = json(raw.getAttribute('data-raw-technologiesrecovered'));
+        if (type === '54' || rec) {
+            const when54 = msgDay(raw); if (!when54 || when54.ts < Date.now() / 1000 - MSG_MAX_AGE_DAYS * 86400) return false;
+            const sh = {}; for (const [sid, o] of Object.entries(rec || {})) { const q = num(o && typeof o === 'object' ? o.amount : o); if (!isNaN(sid) && q > 0) add(sh, sid, q); }
+            const co = posOf(raw.getAttribute('data-raw-sourceplanetcoordinates')) || [...(msgEl.textContent || '').matchAll(/\[(\d+:\d+:\d+)\]/g)].map(x => x[1]).pop();
+            if (!Object.keys(sh).length || !co) return false;
+            const d54 = state.dockIn = state.dockIn || {}; const e54 = d54[co] = d54[co] || { ships: {}, at: 0 };
+            addShips(e54.ships, sh); e54.at = when54.ts;
+            for (const k of Object.keys(d54)) if (num(d54[k].at) < Date.now() / 1000 - 15 * 86400) delete d54[k];
+            state.seen[id] = when54.ts;
+            return true;
+        }
+        const body = msgEl, txt = (msgEl.querySelector('.msgContent') || msgEl).textContent || '';
+        const pos = [...txt.matchAll(/\[(\d+:\d+:\d+)\]/g)].map(x => x[1]);
+        if (pos.length < 2 || !body.querySelector('technology-icon, .loot-item')) return false;
+        const when = msgDay(raw); if (!when || when.ts < Date.now() / 1000 - MSG_MAX_AGE_DAYS * 86400) return false;
+        const ships = {}; let other = 0;
+        body.querySelectorAll('.loot-item').forEach(item => {
+            const icon = item.querySelector('resource-icon, lithium-icon, technology-icon') || item.firstElementChild;
+            const amount = parseAmount(item.querySelector('.amount')?.textContent); if (!amount) return;
+            const k = rewardKeyOf(icon); if (k?.ship) add(ships, k.ship, amount); else other++;
+        });
+        if (other) return false;
+        if (!Object.keys(ships).length) {
+            const why = 'épave ? balisage non lu';
+            if (!state.unknown.some(u => u.type === type && u.why === why)) { state.unknown.unshift({ type, why, attrs: (body.innerHTML || '').replace(/\s+/g, ' ').slice(0, 900), at: dayKey() }); state.unknown = state.unknown.slice(0, 15); state.seen[id] = when.ts; return true; }
+            return false;
+        }
+        const dockPos = pos[pos.length - 1];
+        const d = state.dockIn = state.dockIn || {};
+        const e = d[dockPos] = d[dockPos] || { ships: {}, at: 0 };
+        addShips(e.ships, ships); e.at = when.ts;
+        for (const k of Object.keys(d)) if (num(d[k].at) < Date.now() / 1000 - 15 * 86400) delete d[k];
+        state.seen[id] = when.ts;
+        return true;
+    }
+    // Clic « Récupérer » du dock : les vaisseaux en attente pour cet astre sont crédités au jour, au prorata réparé (faits / total).
+    function dockCollect(coords, done, total) {
+        const e = state.dockIn?.[coords]; if (!e || !Object.keys(e.ships || {}).length) return { ok: false, n: 0 };
+        const ratio = total > 0 && done < total ? Math.max(0, done / total) : 1;
+        const day = getDay(dayKey()); day.combat.dock = day.combat.dock || {};
+        let n = 0;
+        for (const [sid, q] of Object.entries(e.ships)) { const take = Math.floor(num(q) * ratio); if (take > 0) { add(day.combat.dock, sid, take); n += take; } e.ships[sid] = num(q) - take; if (e.ships[sid] <= 0) delete e.ships[sid]; }
+        if (!Object.keys(e.ships).length) delete state.dockIn[coords];
+        save();
+        return { ok: true, n };
+    }
     function handleMessage(msgEl) {
         const id = msgEl.getAttribute('data-msg-id');
         const raw = msgEl.querySelector('.rawMessageData');
@@ -324,7 +377,7 @@ function ognovaZoomLog(tag, content) {
         try { anomFightNote(id, raw); } catch (e) { console.warn('[OGNova] pertes d’anomalie', e); }
         if (state.seen[id]) return false;
         const type = raw.getAttribute('data-raw-messagetype') || raw.getAttribute('data-raw-messageType');
-        if (!['41', '25', '48', '32', '76', '61'].includes(type)) return false;
+        if (!['41', '25', '48', '32', '76', '61'].includes(type)) { try { return dockMessage(id, msgEl, raw, type); } catch (e) { console.warn('[OGNova] message d’épave', e); return false; } }
         const when = msgDay(raw);
         if (!when) return false;
         if (when.key < state.trackStart || when.ts < Date.now() / 1000 - MSG_MAX_AGE_DAYS * 86400) return false;
@@ -689,6 +742,7 @@ function ognovaZoomLog(tag, content) {
             const have = (state.days[dk]?.anomaly?.events || []).filter(e => e && e.src !== 'msg' && anomEventSig(e) === full).length;
             if (have > num(used[k2])) { used[k2] = num(used[k2]) + 1; tag(); return true; }
         }
+        syncUrgentAt = Date.now();
         const a = getDay(when.key).anomaly;
         a.n++;
         for (const [k, v] of Object.entries(gain)) add(a.res, k, v);
@@ -1246,7 +1300,10 @@ function ognovaZoomLog(tag, content) {
         setTimeout(rememberMissions, 1500);
         setTimeout(rememberMissions, 5000);
     }
+    // 1.3.139 (DeftFr : « écriture de la note à chaque récompense ») : une récompense part dans les notes tout de suite, sans les 5 s d'attente.
+    let syncUrgentAt = 0;
     function recordCollect(rewards, meta) {
+        syncUrgentAt = Date.now();
         const a = getDay(dayKey()).anomaly;
         a.n++;
         // Historique par anomalie (type, PvE/PvP, coût, gains) pour le Bilan « Anomalies par type ».
@@ -1419,7 +1476,7 @@ function ognovaZoomLog(tag, content) {
                     } else if (target.other && g !== 'metal') add(target.other, g, v);
                 }
             };
-            for (const key2 of ['expe', 'debris16']) if (src[key2]) { put(day.expe, src[key2].gain, day.expe.lost); if (key2 === 'expe') day.expe.n += num(src[key2].count); }
+            for (const key2 of ['expe', 'debris16']) if (src[key2]) { put(day.expe, src[key2].gain, day.expe.lost); if (key2 === 'expe') { day.expe.n += num(src[key2].count); /* 1.3.137 : répartition par type, pour le graphique des expéditions */ for (const [t, v] of Object.entries(src[key2].occurence || src[key2].occurrence || {})) if (num(v) > 0) add(day.expe.results, String(t).toLowerCase(), num(v)); } }
             if (src.raid) { put(day.combat, src.raid.gain); day.combat.n += num(src.raid.count); }
             if (src.debris) { put(day.debris, src.debris.gain); day.debris.n += num(src.debris.count); }
             if (src.anomaly) {
@@ -1539,6 +1596,7 @@ function ognovaZoomLog(tag, content) {
             }
             if (day.combat?.n) e.raid = { count: day.combat.n, gain: gain(day.combat.res, null, day.combat.lost) };
             if (day.debris?.n) e.debris = { count: day.debris.n, gain: gain(day.debris.res) };
+            if (Object.keys(day.combat?.dock || {}).length) e.dock = { count: 0, gain: gain(null, day.combat.dock) };
             const a = day.anomaly;
             if (a && (a.n || a.spent || a.scan || a.found)) e.anomaly = { count: a.n, gain: gain(a.res, a.ships, a.lost), spent: num(a.spent), scan: num(a.scan), scanCount: num(a.scanCount), found: num(a.found), foundN: num(a.foundN), fromMessages: num(a.fromMessages), events: (a.events || []).map(ev => ({ ...ev })) };
             if (day.disco?.n) e.discovery = { count: day.disco.n, occurence: { ...day.disco.results }, artefacts: num(day.disco.art), xp: { ...day.disco.xp } };
@@ -1639,6 +1697,27 @@ function ognovaZoomLog(tag, content) {
         }
         return done;
     }
+    // 1.3.138 (Bowromir, DeftFr : récompense collectée sur le téléphone, absente du bilan du PC) : la règle « le plus grand nombre gagne »
+    // perd les anomalies de l'appareil qui en a le moins quand les deux ont joué sans s'être lus. Les anomalies ont une liste d'événements :
+    // celles de l'autre appareil qui manquent ici (même gain et mêmes vaisseaux = même anomalie) sont ajoutées une à une au jour.
+    function anomUnion(a, others) {
+        if (!a || typeof a !== 'object' || !Array.isArray(others) || !others.length) return false;
+        const mineEv = Array.isArray(a.events) ? a.events : [];
+        if (mineEv.length >= 60 || others.length >= 60) return false; // listes pleines : les plus anciennes ont été retirées, comparaison sans valeur
+        const have = {}; for (const e of mineEv) if (e) { const g = anomEventSig(e); have[g] = num(have[g]) + 1; }
+        let done = false;
+        for (const e of others) {
+            if (!e || typeof e !== 'object') continue;
+            const g = anomEventSig(e); if (!g || g === '#') continue;
+            if (have[g]) { have[g]--; continue; }
+            a.n = num(a.n) + 1; a.res = a.res || {}; a.ships = a.ships || {};
+            for (const [k, v] of Object.entries(e.res || {})) add(a.res, k, v);
+            for (const [k, v] of Object.entries(e.ships || {})) add(a.ships, k, v);
+            if (e.src === 'msg') a.fromMessages = num(a.fromMessages) + 1;
+            (a.events = mineEv).push(JSON.parse(JSON.stringify(e))); done = true;
+        }
+        return done;
+    }
     function syncMerge(inc, me) {
         try { anomalyDedupe(); } catch { /* rien */ } // avant le rapprochement des types, qui efface la marque « message »
         const peers = state.sync?.peers || {};
@@ -1656,13 +1735,17 @@ function ognovaZoomLog(tag, content) {
             }
             let changed = false;
             const myEvents = mine.anomaly?.events;
+            // 1.3.155 : les vaisseaux récupérés au dock (combat.dock) ne sont pas comptés par les messages ; on garde, par vaisseau, le plus
+            // grand des deux appareils, quel que soit celui dont la catégorie Combats est retenue.
+            const dockBoth = {}; for (const src of [mine.combat?.dock, d.combat?.dock]) for (const [sid, q] of Object.entries(src || {})) dockBoth[sid] = Math.max(num(dockBoth[sid]), num(q));
             for (const cat of SYNC_MSG_CATS) {
-                if (!(num(d[cat]?.n) > num(mine[cat]?.n))) { if (cat === 'anomaly' && [syncEnrichEvents(mine[cat]?.events, d[cat]?.events), anomFightsFrom(mine[cat]?.events, d[cat]?.events)].some(Boolean)) changed = true; continue; }
+                if (!(num(d[cat]?.n) > num(mine[cat]?.n))) { if (cat === 'anomaly' && [syncEnrichEvents(mine[cat]?.events, d[cat]?.events), anomFightsFrom(mine[cat]?.events, d[cat]?.events), anomUnion(mine[cat], d[cat]?.events)].some(Boolean)) changed = true; continue; }
                 const keep = {}; for (const [c, f] of Object.values(SYNC_LOCAL)) if (c === cat) keep[f] = mine[cat]?.[f];
                 if (cat === 'anomaly' && !d[cat].events && mine[cat]?.events) keep.events = mine[cat].events;
                 mine[cat] = { ...JSON.parse(JSON.stringify(d[cat])), ...keep }; changed = true;
-                if (cat === 'anomaly' && mine[cat].events !== myEvents) { syncEnrichEvents(mine[cat].events, myEvents); anomFightsFrom(mine[cat].events, myEvents); }
+                if (cat === 'anomaly' && mine[cat].events !== myEvents) { syncEnrichEvents(mine[cat].events, myEvents); anomFightsFrom(mine[cat].events, myEvents); anomUnion(mine[cat], myEvents); }
             }
+            if (Object.keys(dockBoth).length && mine.combat && typeof mine.combat === 'object' && JSON.stringify(mine.combat.dock || {}) !== JSON.stringify(dockBoth)) { mine.combat.dock = dockBoth; changed = true; }
             // Jours importés d'un autre outil : pas de part par appareil, on garde le plus grand de chaque compteur.
             if (isImported(mine) || isImported(d)) for (const [c, f] of Object.values(SYNC_LOCAL)) if (num(d[c]?.[f]) > num(mine[c]?.[f])) { (mine[c] ||= {})[f] = num(d[c][f]); changed = true; }
             if (!mine.cls && d.cls) mine.cls = d.cls;
@@ -1744,8 +1827,25 @@ function ognovaZoomLog(tag, content) {
     // envoie fige une copie datée ; les autres l'appliquent à leur prochaine synchro si elle est plus récente que la dernière reçue.
     // Jamais d'envoi implicite : un téléphone tout neuf ne peut pas écraser les réglages du PC.
     const SYNC_X_BASE = `oglBilan:${location.host}:${playerId}`, SYNC_X_KEYS = ['settings', 'todo', 'todoGroups', 'limiter', 'fs'];
+    // 1.3.148 (DeftFr : « pas la même répartition des expéditions entre l'ordinateur et le téléphone ») : les astres de la série
+    // d'expéditions et le nombre par astre voyagent aussi, comme un élément « exp ». Le reste de cette clé (série en cours, pause,
+    // compteurs) est l'état de l'appareil et ne voyage pas.
+    const SYNC_X_EXP = `${SYNC_X_BASE}:expeChain`;
+    function syncXExpRead() {
+        try { const o = JSON.parse(localStorage.getItem(SYNC_X_EXP) || 'null'); if (!o || typeof o !== 'object') return null;
+            const planets = Array.isArray(o.planets) ? o.planets : [], counts = o.counts && typeof o.counts === 'object' ? o.counts : {};
+            if (!planets.length && !Object.keys(counts).length) return null;
+            const sorted = {}; for (const k of Object.keys(counts).sort()) sorted[k] = counts[k];
+            return JSON.stringify({ planets, counts: sorted }); } catch { return null; }
+    }
+    function syncXExpWrite(v) {
+        let o = {}; try { o = JSON.parse(localStorage.getItem(SYNC_X_EXP) || '{}') || {}; } catch { o = {}; }
+        if (v == null) { o.planets = []; o.counts = {}; } else { const inc = JSON.parse(v); o.planets = Array.isArray(inc.planets) ? inc.planets : []; o.counts = inc.counts && typeof inc.counts === 'object' ? inc.counts : {}; }
+        localStorage.setItem(SYNC_X_EXP, JSON.stringify(o));
+    }
     function syncXSnapshot(me) {
         const keys = {};
+        { const e = syncXExpRead(); if (e) keys.exp = e; }
         for (const k of SYNC_X_KEYS) { let v = localStorage.getItem(`${SYNC_X_BASE}:${k}`); if (v == null) continue; if (k === 'settings') { try { const o = JSON.parse(v); delete o.bugWebhook; v = JSON.stringify(o); } catch { continue; } } keys[k] = v; }
         return { t: Date.now(), dev: me, keys, gs: { ...state.settings }, kt: { ...(state.sync?.kt || {}) } };
     }
@@ -1763,10 +1863,11 @@ function ognovaZoomLog(tag, content) {
             if (!pre) { out[k] = v; continue; }
             try { const o = JSON.parse(v); if (o && typeof o === 'object') for (const [n, val] of Object.entries(o)) { if (k === 'settings' && n === 'bugWebhook') continue; out[`${pre}.${n}`] = JSON.stringify(val); } } catch { /* illisible : ignoré */ }
         }
+        if (typeof keys?.exp === 'string') out.exp = keys.exp;
         if (gs && typeof gs === 'object') for (const [n, val] of Object.entries(gs)) out[`g.${n}`] = JSON.stringify(val);
         return out;
     }
-    const syncXItems = () => { const keys = {}; for (const k of SYNC_X_KEYS) { const v = localStorage.getItem(`${SYNC_X_BASE}:${k}`); if (v != null) keys[k] = v; } return syncXFlatten(keys, state.settings); };
+    const syncXItems = () => { const keys = {}; for (const k of SYNC_X_KEYS) { const v = localStorage.getItem(`${SYNC_X_BASE}:${k}`); if (v != null) keys[k] = v; } { const e = syncXExpRead(); if (e) keys.exp = e; } return syncXFlatten(keys, state.settings); };
     // Écrit des éléments (valeur null = suppression) dans le stockage de cet appareil.
     function syncXWrite(changes) {
         const objs = {};
@@ -1776,6 +1877,7 @@ function ognovaZoomLog(tag, content) {
             try {
                 if (pre === 'g') { if (v == null) delete state.settings[n]; else state.settings[n] = JSON.parse(v); }
                 else if (pre === 's' || pre === 't') { const o = obj(pre === 's' ? 'settings' : 'todo'); if (v == null) delete o[n]; else o[n] = JSON.parse(v); }
+                else if (id === 'exp') syncXExpWrite(v);
                 else if (SYNC_X_KEYS.includes(id)) { if (v == null) localStorage.removeItem(`${SYNC_X_BASE}:${id}`); else { JSON.parse(v); localStorage.setItem(`${SYNC_X_BASE}:${id}`, v); } }
             } catch { /* valeur illisible : ignorée */ }
         }
@@ -1951,7 +2053,7 @@ function ognovaZoomLog(tag, content) {
         try { return syncXHas(syncXSnapshot(syncDeviceId()).keys); } catch { return false; }
     }
     let syncSoonT = 0;
-    function syncAuto(fromLoad) {
+    function syncAuto(fromLoad, leaving) {
         if (state.settings.syncAuto === false || typeof fetch !== 'function' || typeof CompressionStream !== 'function' || syncBusy) return;
         if (!document.querySelector('meta[name="ogame-player-id"]') || !window.token) return;
         // Un autre onglet a pu synchroniser entre-temps : on repart de l'état enregistré le plus récent.
@@ -1963,7 +2065,10 @@ function ognovaZoomLog(tag, content) {
         if (fromLoad) { try { const sk = `${STORE_KEY}:syncSession`; fresh = !sessionStorage.getItem(sk) || /[?&]relogin=1/.test(location.search); sessionStorage.setItem(sk, '1'); } catch { /* rien */ } }
         // 1.2.188 (DeftFr : « lecture de gain déclenche une écriture de la note ») : trop tôt après la synchro précédente → l'envoi
         // n'est plus abandonné, il est repris une fois dès que l'écart est passé (un seul rappel, pas de boucle).
-        if (age < (fresh ? 20e3 : SYNC_MIN_GAP)) { clearTimeout(syncSoonT); syncSoonT = setTimeout(() => safe('sync notes', () => syncAuto(false)), Math.max(1000, (fresh ? 20e3 : SYNC_MIN_GAP) - age + 500)); return; } // 1.2.189 : aussi à l'ouverture d'une page (todolist mise à jour toute seule)
+        // 1.3.141 (DeftFr : « si un joueur ferme ou verrouille le téléphone ? ») : l'onglet passe derrière avec quelque chose à écrire →
+        // on n'attend pas la fin des 30 s (le rappel ne tournerait pas, page figée) ; 5 s d'écart au moins, pour ne pas enchaîner deux écritures.
+        let hurry = false; if (leaving && age >= 5e3) { try { hurry = syncDirty(); } catch { hurry = false; } }
+        if (!hurry && age < (fresh ? 20e3 : SYNC_MIN_GAP)) { clearTimeout(syncSoonT); syncSoonT = setTimeout(() => safe('sync notes', () => syncAuto(false)), Math.max(1000, (fresh ? 20e3 : SYNC_MIN_GAP) - age + 500)); return; } // 1.2.189 : aussi à l'ouverture d'une page (todolist mise à jour toute seule)
         const run = () => {
             localStorage.setItem(lockKey, String(Date.now()));
             syncNotes(null, { auto: true }).then(r => { if (r && (r.added || r.updated)) { try { window.dispatchEvent(new CustomEvent('ogGains:update')); } catch { /* rien */ } } if (r?.settings) { try { window.dispatchEvent(new CustomEvent('ogGains:settingsReceived')); } catch { /* rien */ } } })
@@ -1977,13 +2082,13 @@ function ognovaZoomLog(tag, content) {
         notesList().then(all => { const idx = all.filter(n => SYNC_INDEX.test(n.subject)).sort((x, y) => y.id - x.id)[0]; if (idx && idx.id !== num(state.sync?.idxId)) run(); }).catch(() => { /* on réessaiera */ });
     }
     // Après une action du joueur dans OGNova (ou des gains nouvellement lus), on regarde 15 s plus tard s'il y a quelque chose à envoyer.
-    function syncSoon() { clearTimeout(syncSoonT); syncSoonT = setTimeout(() => safe('sync notes', () => syncAuto(false)), 5000); }
+    function syncSoon() { clearTimeout(syncSoonT); syncSoonT = setTimeout(() => safe('sync notes', () => syncAuto(false)), Date.now() - syncUrgentAt < 4000 ? 400 : 5000); }
     try {
         window.addEventListener('ogGains:update', syncSoon);
         // 1.2.187 : l'onglet passe derrière → envoi immédiat de ce qui attend ; il revient après plus de 45 s → coup d'œil aux notes.
         let syncHiddenAt = 0;
         document.addEventListener('visibilitychange', () => safe('sync notes', () => {
-            if (document.visibilityState === 'hidden') { syncHiddenAt = Date.now(); clearTimeout(syncSoonT); syncAuto(false); }
+            if (document.visibilityState === 'hidden') { syncHiddenAt = Date.now(); clearTimeout(syncSoonT); syncAuto(false, true); }
             else if (syncHiddenAt && Date.now() - syncHiddenAt > SYNC_PEEK_EVERY) { syncHiddenAt = 0; syncAuto(true); }
         }));
         ['click', 'change'].forEach(tp => document.addEventListener(tp, e => { if (e.isTrusted && e.target.closest?.('[id^="oglBilan"], [class*="oglBilan-"], [id^="ogGains"], [class*="ogGains-"]')) syncSoon(); }, true));
@@ -1999,6 +2104,7 @@ function ognovaZoomLog(tag, content) {
     window.ogGains = {
         version: VERSION,
         storageKey: STORE_KEY,
+        dockCollect, dockPending: coords => ({ ...(state.dockIn?.[coords]?.ships || {}) }),
         days: () => JSON.parse(JSON.stringify(state.days)),
         day: key => dayTotals(key),
         anomFights: () => anomFights(), anomFightSample: () => state.afx || '',
@@ -2024,6 +2130,10 @@ function ognovaZoomLog(tag, content) {
         syncDecide: syncXDecide,
         syncTest: { touch: syncXTouch, merge: syncXMerge, snapshot: syncXSnapshot, has: syncXHas, state: () => state },
         syncText,
+        /* 1.3.140 : état de la synchro pour le diagnostic (aucun contenu de jeu, seulement des compteurs et des heures). */
+        syncDiag: () => { const sy = state.sync || {}, d = state.days[dayKey()] || {}, a = d.anomaly || {}, ev = Array.isArray(a.events) ? a.events : [];
+            return { auto: state.settings?.syncAuto !== false, last: sy.last ? { time: sy.last.time, notes: sy.last.notes, size: sy.last.size } : null, lastError: sy.lastError || null, peers: Object.keys(sy.peers || {}).length,
+                today: { anomalies: num(a.n), events: ev.length, fromMsg: ev.filter(e => e && e.src === 'msg').length, expe: num(d.expe?.n), combat: num(d.combat?.n) }, seen: Object.keys(state.seen || {}).length }; },
         syncAuto,
     };
 
@@ -2384,7 +2494,7 @@ function ognovaZoomLog(tag, content) {
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.134';
+    const VERSION = '1.3.192';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -3321,6 +3431,14 @@ function ognovaZoomLog(tag, content) {
 
     // ---------------------------------------------------------------- rendu
 
+    /* 1.3.150 (L'ogre) : part d'anneau tracée comme un vrai arc (plus de cercle pointillé tourné) ; `from` et `share` en fraction de tour, départ en haut. */
+    function pieArc(from, share, R, col, title) {
+        const t = title ? `<title>${esc(title)}</title>` : '';
+        if (share >= 0.9999) return `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${col}" stroke-width="22">${t}</circle>`;
+        if (!(share > 0)) return '';
+        const pt = f => { const a = f * 2 * Math.PI - Math.PI / 2; return `${(60 + R * Math.cos(a)).toFixed(2)} ${(60 + R * Math.sin(a)).toFixed(2)}`; };
+        return `<path d="M ${pt(from)} A ${R} ${R} 0 ${share > 0.5 ? 1 : 0} 1 ${pt(from + share)}" fill="none" stroke="${col}" stroke-width="22">${t}</path>`;
+    }
     function donut(values, total) {
         const R = 70, r = 47, C = 90;
         let a0 = -Math.PI / 2;
@@ -3465,7 +3583,7 @@ function ognovaZoomLog(tag, content) {
         return { cls: log[keys[0]] || Object.keys(CLASS_LABEL).find(c => document.querySelector(`#characterclass .${c}`)) || '', known: false };
     }
 
-    const KNOWN_STATS = ['expe', 'debris16', 'raid', 'debris', 'discovery', 'conso', 'ids'];
+    const KNOWN_STATS = ['expe', 'debris16', 'raid', 'debris', 'dock', 'discovery', 'conso', 'ids'];
     // Gains d'une journée de statistiques : [métal, cristal, deut] par catégorie, lithium dépensé.
     function dayIncome(day) {
         const ratio = expeShipRatio() / 100;
@@ -3492,11 +3610,12 @@ function ognovaZoomLog(tag, content) {
                 for (const k of [...Object.keys(e), ...Object.keys(e.gain || {})]) if (isNaN(k) && !out.fields.includes(k)) out.fields.push(k);
             }
             const target = isAnomaly ? out.anomaly : key === 'expe' || key === 'debris16' ? out.expe : out.raid;
+            const part = key === 'raid' ? (out.raidCombat ||= [0, 0, 0]) : key === 'debris' ? (out.raidDebris ||= [0, 0, 0]) : key === 'dock' ? (out.raidDock ||= [0, 0, 0]) : null; // détail de « Combats et débris »
+            if (key === 'raid') out.raidCount = num(out.raidCount) + num(day[key]?.count); else if (key === 'debris') out.debrisCount = num(out.debrisCount) + num(day[key]?.count);
             for (const [gid, value] of Object.entries(day[key]?.gain || {})) {
                 if (isNaN(gid)) {
-                    if (gid === 'metal') target[0] += num(value);
-                    else if (gid === 'crystal') target[1] += num(value);
-                    else if (gid === 'deut' || gid === 'deuterium') target[2] += num(value);
+                    const ri = gid === 'metal' ? 0 : gid === 'crystal' ? 1 : gid === 'deut' || gid === 'deuterium' ? 2 : -1;
+                    if (ri >= 0) { target[ri] += num(value); if (part) part[ri] += num(value); }
                 } else {
                     const id = Math.abs(Number(gid)), sign = Number(gid) > 0 ? 1 : -1;
                     out.ships[id] = (out.ships[id] || 0) + sign * num(value);
@@ -3504,6 +3623,7 @@ function ognovaZoomLog(tag, content) {
                     const c = UNIT_COST[id]; if (!c) continue;
                     const f = (key === 'expe' && sign > 0 ? ratio : 1) * sign * num(value);
                     target[0] += c[0] * f; target[1] += c[1] * f; target[2] += c[2] * f;
+                    if (part) { part[0] += c[0] * f; part[1] += c[1] * f; part[2] += c[2] * f; }
                     // Pertes des combats d'anomalie (vagues PvP) : comptées à part pour la table « par type ».
                     if (isAnomaly && sign < 0) { out.anomalyLost[0] += c[0] * num(value); out.anomalyLost[1] += c[1] * num(value); out.anomalyLost[2] += c[2] * num(value); }
                     if (isAnomaly && sign > 0) { out.anomalyShips[0] += c[0] * num(value); out.anomalyShips[1] += c[1] * num(value); out.anomalyShips[2] += c[2] * num(value); }
@@ -3723,14 +3843,17 @@ function ognovaZoomLog(tag, content) {
         /* 1.2.392 (suggestion d'un joueur, forme choisie par DeftFr) : sous-lignes repliables, ressources trouvées / vaisseaux gagnés / vaisseaux perdus. */
         const z3 = x => x || [0, 0, 0], neg = v => v.map(x => -x), any = v => v.some(x => Math.abs(x) >= 1), subOpen = uiState().histSub || {};
         const eSh = sum(x => z3(x.expeShips)), eFull = sum(x => z3(x.expeShipsFull)), eLost = sum(x => z3(x.expeLost)), aSh = sum(x => z3(x.anomalyShips)), aLost = sum(x => z3(x.anomalyLost));
-        const subLine = (k, name, v, tip) => `<tr class="${NS}-hSub" data-sub-of="${k}"${subOpen[k] ? '' : ' hidden'}${tip ? ` title="${esc(tip)}"` : ''}><td>${name}</td><td></td>${cell(v[0], 'm')}${cell(v[1], 'c')}${cell(v[2], 'd')}<td>${fmt(msu(v))}</td><td></td></tr>`;
+        const subLine = (k, name, v, tip, cnt) => `<tr class="${NS}-hSub" data-sub-of="${k}"${subOpen[k] ? '' : ' hidden'}${tip ? ` title="${esc(tip)}"` : ''}><td>${name}</td><td>${cnt == null ? '' : fmt(cnt)}</td>${cell(v[0], 'm')}${cell(v[1], 'c')}${cell(v[2], 'd')}<td>${fmt(msu(v))}</td><td></td></tr>`;
         const subs = (k, tot, sh, lost, shName, shTip) => any(sh) || any(lost) ? subLine(k, 'Ressources trouvées', tot.map((v, i) => v - sh[i] + lost[i])) + (any(sh) ? subLine(k, shName, sh, shTip) : '') + (any(lost) ? subLine(k, 'Vaisseaux perdus', neg(lost)) : '') : '';
         const subE = subs('expe', expe, eSh, expeIgnoreLoss() ? [0, 0, 0] : eLost, `Vaisseaux gagnés${expeShipRatio() < 100 ? ` <small>à ${Math.round(expeShipRatio())} %</small>` : ''}`, expeShipRatio() < 100 ? `À 100 % de leur coût : ${fmtUnitTxt(msu(eFull))} MSU` : '');
         const subA = subs('ano', anomaly, aSh, aLost, 'Vaisseaux gagnés', '');
+        const nRaid = rows.reduce((a, x) => a + num(x.raidCount), 0), nDeb = rows.reduce((a, x) => a + num(x.debrisCount), 0);
+        const rCb = sum(x => z3(x.raidCombat)), rDb = sum(x => z3(x.raidDebris)), rDk = sum(x => z3(x.raidDock));
+        const subR = any(rDb) || any(rDk) ? subLine('raid', 'Combats', rCb, 'Butin moins les vaisseaux perdus', nRaid) + subLine('raid', 'Débris', rDb, 'Champs de débris recyclés', nDeb) + subLine('raid', 'Dock', rDk, 'Vaisseaux récupérés au dock spatial, à 100 % de leur coût') : '';
         const subHead = (k, html, sub) => sub ? html.replace('<tr><td>', `<tr class="${NS}-hSubHead${subOpen[k] ? ` ${NS}-open` : ''}" data-hist-sub="${k}" title="Cliquer pour séparer ressources et vaisseaux"><td><i class="${NS}-hSubArr">▸</i> `) + sub : html;
         const table = `<table class="${NS}-table ${NS}-histTable"><thead><tr><th></th><th>Nb</th><th>${resIcon('m')} Métal</th><th>${resIcon('c')} Cristal</th><th>${resIcon('d')} Deut.</th><th>MSU</th><th>Li dépensé</th></tr></thead><tbody>
             ${subHead('expe', line('Expéditions', nExpe, expe, '<td>–</td>'), subE)}
-            ${line('Combats et débris', null, raid, '<td>–</td>')}
+            ${subHead('raid', line('Combats et débris', nRaid, raid, '<td>–</td>'), subR)}
             ${subHead('ano', line('Anomalies', nAno, anomaly, `<td>${li ? '−' + fmt(li) : '–'}</td>`), subA)}
             ${rows.length > 1 ? line(`Moyenne <small>${rows.length} j</small>`, nExpe / n, total.map(v => v / n), `<td>${li ? '−' + fmt(li / n) : '–'}</td>`) : ''}
             <tr class="${NS}-sep">${line('Total', null, total, `<td>${li ? '−' + fmt(li) : '–'}</td>`).slice(4)}
@@ -3796,18 +3919,19 @@ function ognovaZoomLog(tag, content) {
         const occ = {};
         for (const x of rows) for (const [k, v] of Object.entries(x.occ || {})) occ[k] = (occ[k] || 0) + num(v);
         const occTotal = Object.values(occ).reduce((a, b) => a + b, 0);
+        const occAll = Math.round(rows.reduce((a, x) => a + num(x.expeCount), 0));
         let pie = '';
         if (occTotal > 0) {
             const R = 44, C = 2 * Math.PI * R;
             let offset = 0;
             const arcs = Object.entries(occ).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => {
                 const len = v / occTotal * C;
-                const seg = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${OCC_COLOR[k] || '#888'}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-offset}" transform="rotate(-90 60 60)"><title>${OCC_LABEL[k] || k} : ${v} (${Math.round(v / occTotal * 100)} %)</title></circle>`;
+                const seg = pieArc(offset / C, len / C, R, OCC_COLOR[k] || '#888', `${OCC_LABEL[k] || k} : ${v} (${Math.round(v / occTotal * 100)} %)`);
                 offset += len;
                 return seg;
             }).join('');
             const legend = Object.entries(occ).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div><i style="background:${OCC_COLOR[k] || '#888'}"></i><span>${OCC_LABEL[k] || k}</span><b>${v}</b><em>${(v / occTotal * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</em></div>`).join('');
-            pie = `<div class="${NS}-pieBox"><svg viewBox="0 0 120 120" class="${NS}-pie">${arcs}<text x="60" y="56" text-anchor="middle" class="${NS}-pieN">${occTotal}</text><text x="60" y="70" text-anchor="middle" class="${NS}-pieL">expéditions</text></svg><div class="${NS}-pieLegend">${legend}</div></div>`;
+            pie = `<div class="${NS}-pieBox"><svg viewBox="0 0 120 120" class="${NS}-pie">${arcs}<text x="60" y="56" text-anchor="middle" class="${NS}-pieN">${occTotal}</text><text x="60" y="70" text-anchor="middle" class="${NS}-pieL">${occAll > occTotal ? `sur ${fmtFull(occAll)}` : 'expéditions'}</text><title>${occAll > occTotal ? `${fmtFull(occTotal)} expéditions avec un résultat détaillé, sur ${fmtFull(occAll)} : les jours importés sans répartition par type ne sont pas dans le graphique` : `${fmtFull(occTotal)} expéditions`}</title></svg><div class="${NS}-pieLegend">${legend}</div></div>`;
         }
         /* 1.2.392 (DeftFr) : second camembert, MSU gagnés par source ; un clic sur Expéditions ou Anomalies montre le détail ressources / vaisseaux. */
         let pie2 = '';
@@ -3818,7 +3942,7 @@ function ognovaZoomLog(tag, content) {
             const parts = [['Expé · ressources', eRes, '#86edfd', ''], ['Expé · vaisseaux', msu(eSh), '#00d99c', pct], ['Anomalies · ressources', aRes, '#c79bff', ''], ['Anomalies · vaisseaux', msu(aSh), '#7f8cff', ''], ['Combats et débris', msu(raid), '#f0b44c', '']].filter(x => x[1] > 0), tot2 = parts.reduce((a, x) => a + x[1], 0);
             if (tot2 > 0) {
                 const R = 44, C = 2 * Math.PI * R; let off = 0;
-                const arcs = parts.map(([lab, v, col]) => { const len = v / tot2 * C, seg = `<circle r="${R}" cx="60" cy="60" fill="none" stroke="${col}" stroke-width="22" stroke-dasharray="${len} ${C - len}" stroke-dashoffset="${-off}" transform="rotate(-90 60 60)"><title>${lab} : ${fmtUnitTxt(v)} MSU (${Math.round(v / tot2 * 100)} %)</title></circle>`; off += len; return seg; }).join('');
+                const arcs = parts.map(([lab, v, col]) => { const len = v / tot2 * C, seg = pieArc(off / C, len / C, R, col, `${lab} : ${fmtUnitTxt(v)} MSU (${Math.round(v / tot2 * 100)} %)`); off += len; return seg; }).join('');
                 const leg = parts.map(([lab, v, col, tip]) => `<div${tip ? ` title="${esc(tip)}"` : ''}><i style="background:${col}"></i><span>${lab}</span><b>${fmt(v)}</b><em>${(v / tot2 * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %</em></div>`).join('');
                 pie2 = `<div class="${NS}-pieBox ${NS}-pie2"><svg viewBox="0 0 120 120" class="${NS}-pie">${arcs}<text x="60" y="56" text-anchor="middle" class="${NS}-pieN" style="font-size:15px">${fmtUnitTxt(tot2)}</text><text x="60" y="70" text-anchor="middle" class="${NS}-pieL">MSU gagnés</text></svg><div class="${NS}-pieLegend">${leg}</div></div>`;
             }
@@ -3833,17 +3957,19 @@ function ognovaZoomLog(tag, content) {
             chip(rows.length > 1 ? 'MSU anomalies par jour' : 'MSU des anomalies', nAno || anoMsu ? fmt(rows.length > 1 ? anoMsu / n : anoMsu) : '–', rows.length > 1 ? `${fmt(anoMsu)} sur ${rows.length} j` : `${fmt(nAno)} anomalie(s)`, 'ano'),
             chip('MSU par lithium', li ? (anoMsu / li).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) : '–', nAno ? `${fmt(nAno)} collecte(s)${li ? `, ${fmt(li)} Li` : ''}` : '', 'ano'),
         ].join('') : '';
-        const card = (title, body, extra = '') => `<div class="${NS}-card"><div class="${NS}-cardHead"><h4>${title}</h4>${extra}</div>${body}</div>`;
+        /* 1.3.149 (DeftFr) : chaque section se replie d'un clic sur son titre ; repliée, sa barre montre le total (`sum`). */
+        const gFold = uiState().gainsFold || {};
+        const card = (title, body, extra = '', key = '', sum = '') => `<details class="${NS}-card ${NS}-gFold" data-gfold="${key}"${gFold[key] ? '' : ' open'}><summary class="${NS}-cardHead"><h4><i class="${NS}-gFoldAr">▸</i>${title}</h4><span class="${NS}-gFoldR">${sum ? `<span class="${NS}-gFoldSum">${sum}</span>` : ''}${extra}</span></summary>${body}</details>`;
         return `<div class="${NS}-histBar"><div class="${NS}-pills">${modes}</div>
                 <div class="${NS}-pills"><button type="button" class="${NS}-pillBtn" data-hist-month="${prev}">‹</button><b>${first.toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' })}</b><button type="button" class="${NS}-pillBtn" data-hist-month="${next}">›</button></div><div class="${NS}-pills"><button type="button" class="${NS}-pillBtn" data-day-img title="Résumé de la période affichée (${esc(label)}) en image, à coller dans Discord">🖼 ${HIST_IMG[st.mode]}</button></div></div>
             <div class="${NS}-cal">${days.join('')}</div>
             <div class="${NS}-periodTitle">${esc(label)}</div>
             ${rows.length ? `<div class="${NS}-topRow">${pie}${pie2}<div class="${NS}-chips">${chips}</div></div>` : `<div class="${NS}-info">Aucune statistique pour ${esc(label)}.</div>`}
-            ${rows.length ? card('Détail', table) : ''}
-            ${shipList ? card('Vaisseaux gagnés et perdus', `<div class="${NS}-ships">${shipList}</div>`, shipTotHtml) : ''}
-            ${discoHtml ? card('Découvertes', discoHtml) : ''}
-            ${typeTable ? card('Anomalies par type', typeTable) : ''}
-            ${rows.length > 1 ? card('Moyennes par classe', classTable) : ''}`;
+            ${rows.length ? card('Détail', table, '', 'detail', `Total <b>${fmt(msu(total))}</b> MSU${li ? ` · −${fmt(li)} Li` : ''}`) : ''}
+            ${shipList ? card('Vaisseaux gagnés et perdus', `<div class="${NS}-ships">${shipList}</div>`, shipTotHtml, 'ships') : ''}
+            ${discoHtml ? card('Découvertes', discoHtml, '', 'disco', `<b>${fmt(disco.n)}</b> rapports`) : ''}
+            ${typeTable ? card('Anomalies par type', typeTable, '', 'types', `Total <b>${fmt(tot.msu)}</b> MSU${tot.li ? ` · ${fmt1(tot.msu / tot.li)}× par Li` : ''}`) : ''}
+            ${rows.length > 1 ? card('Moyennes par classe', classTable, '', 'classes') : ''}`;
     }
 
     function sectionProduction(d) {
@@ -4382,14 +4508,29 @@ function ognovaZoomLog(tag, content) {
         const days = fmtDays;
         const ret = retThresholds();
         let cumul = 0;
+        /* 1.3.135 (L'ogre, DeftFr) : la pastille de niveau ajoute ce niveau à la todolist des planètes de la ligne. */
+        sectionRoi.todo = [];
+        const todoOf = l => {
+            if (l.target || l.who || !LEVEL_COST[l.id]) return null;
+            const L = num(l.level) + 1, rnd = c => c.map(v => Math.ceil(num(v)));
+            let t = Array.isArray(l.details) && l.details.length ? l.details.map(x => ({ pid: String(x.x.id), cost: rnd(x.cost) }))
+                : l.planets.length ? l.planets.map(x => ({ pid: String(x.id), cost: rnd(l.cost.map(v => v / l.planets.length)) }))
+                : curPlanetId() ? [{ pid: String(curPlanetId()), cost: rnd(l.cost) }] : [];
+            t = t.filter(x => /^\d+$/.test(x.pid));
+            const co = pid => d.rows.find(y => String(y.id) === pid)?.coords || '';
+            return t.length ? { id: Number(l.id), L, t: t.map(x => ({ ...x, coords: co(x.pid) })), label: l.label, all: l.planets.length > 1 && l.planets.length === st.planets.length, acct: !l.planets.length } : null;
+        };
         const rows = seq.map((l, i) => {
             cumul += l.costMsu;
+            let td = null, tdOn = false;
+            try { td = todoOf(l); tdOn = !!td && td.t.every(x => todoHas(x.pid, td.id, td.L)); } catch { td = null; /* todolist pas encore prête au tout premier rendu */ }
+            sectionRoi.todo[i] = td;
             const who = l.who ? l.who : l.planets.length ? (l.planets.length === st.planets.length ? 'toutes' : l.planets.length === 1 ? esc(d.rows.find(x => x.id === l.planets[0].id)?.coords || '1')
                 : `<span title="${esc(l.planets.map(x => d.rows.find(y => y.id === x.id)?.coords).join(', '))}">${l.planets.length}</span>`) : 'compte';
             return `<tr>
             <td class="${NS}-muted">${i + 1}</td>
             <td data-tip="${esc(roiDetail(l, r))}"><i class="${NS}-dot" style="background:${roiCategory(l.id)?.color || 'var(--ob-dim)'}"></i>${esc(l.label)}<button type="button" class="${NS}-roiSkip" data-roi-skip="${l.id}" title="Écarter cette évolution : le tableau se recalcule sans elle">✕</button></td>
-            <td><span class="${NS}-lvl">${l.target ? `${l.level} → ${l.target}` : `→ ${l.level + 1}`}</span></td>
+            <td>${td ? `<button type="button" class="${NS}-lvl ${NS}-lvlTodo${tdOn ? ` ${NS}-on` : ''}" data-roi-todo="${i}" title="${tdOn ? 'Déjà dans la todolist' : 'Ajouter à la todolist'}">→ ${l.level + 1}</button>` : `<span class="${NS}-lvl">${l.target ? `${l.level} → ${l.target}` : `→ ${l.level + 1}`}</span>`}</td>
             <td>${who}</td>
             <td data-tip="${fmt(l.cost[0])} / ${fmt(l.cost[1])} / ${fmt(l.cost[2])}">${fmt(l.costMsu)}</td>
             <td>${fmt(l.gainMsu)}</td>
@@ -4901,6 +5042,8 @@ function ognovaZoomLog(tag, content) {
     .${NS}-pillBtn{transition:background .12s,color .12s,border-color .12s}
     .${NS}-pillGroup .${NS}-pillBtn{border-color:transparent}
     .${NS}-pillGroup .${NS}-pillBtn.${NS}-on{border-color:var(--ob-accent-dim)}
+    .${NS}-roiPop{position:fixed;z-index:100002;min-width:190px;max-width:280px;padding:10px 12px;background:var(--ob-bg1);border:1px solid var(--ob-accent-dim);border-radius:var(--ob-r);box-shadow:0 8px 24px rgba(0,0,0,.55);color:var(--ob-text);font:12px var(--ob-font)}.${NS}-roiPop h4{margin:0 0 8px;font-size:12px;font-weight:700}.${NS}-roiPopWho{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}.${NS}-roiPopWho i{font-style:normal;padding:1px 7px;border-radius:999px;background:var(--ob-bg2);border:1px solid var(--ob-line2);font-variant-numeric:tabular-nums}.${NS}-roiPopWho small{flex-basis:100%;color:var(--ob-muted)}.${NS}-roiPopCost{display:flex;gap:10px;margin-bottom:10px;font-variant-numeric:tabular-nums}.${NS}-roiPop .${NS}-pillBtn{width:100%;justify-content:center}
+    button.${NS}-lvlTodo{border:1px solid var(--ob-line2);cursor:pointer;font-family:var(--ob-font);transition:border-color .12s,background .12s}button.${NS}-lvlTodo:hover{border-color:var(--ob-accent);color:var(--ob-text)}button.${NS}-lvlTodo.${NS}-on{border-color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 22%,var(--ob-bg2));color:var(--ob-text)}button.${NS}-lvlTodo.${NS}-on::after{content:' ✓'}
     .${NS}-lvl{display:inline-block;padding:0 6px;border-radius:999px;background:var(--ob-bg2);color:#cfd8e3;font-size:10px;line-height:16px}
     .${NS}-ret{display:inline-block;min-width:46px;text-align:right}
     #technologydetails .${NS}-irnBtn{position:absolute;right:8px;bottom:55px;z-index:2;box-sizing:border-box;width:107px;height:22px;padding:0;display:flex;align-items:center;justify-content:center;gap:5px;font:700 11px/1 var(--ob-font,Verdana,Arial,sans-serif);letter-spacing:.02em;color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 14%,#0d1620);border:1px solid color-mix(in srgb,var(--ob-accent) 60%,transparent);border-radius:4px;cursor:pointer;opacity:1}#technologydetails .${NS}-irnBtn:hover{background:color-mix(in srgb,var(--ob-accent) 28%,#0d1620);color:#fff}#technologydetails .${NS}-irnBtn:before{content:"⚖";font-size:13px;font-weight:400}.${NS}-irnL{display:inline-flex;gap:4px;flex-wrap:nowrap;justify-content:flex-end}.${NS}-irnL i{font-style:normal;white-space:nowrap;padding:1px 7px;border-radius:9px;background:var(--ob-bg2);font-size:11px;color:var(--ob-muted)}.${NS}-irnL i b{color:var(--ob-head)}.${NS}-irn td{white-space:nowrap;padding-top:5px;padding-bottom:5px;vertical-align:middle}.${NS}-irnDo{display:flex;align-items:center;gap:8px;text-align:left}.${NS}-irnAct small{display:block;font-size:10px;color:var(--ob-muted)}.${NS}-irnTag{flex:0 0 auto;width:48px;text-align:center;font-size:10px;font-weight:700;padding:1px 0;border-radius:9px;color:var(--ob-accent);background:color-mix(in srgb,var(--ob-accent) 16%,transparent)}.${NS}-irnTag.${NS}-irnNet{color:#6aa8ff;background:rgba(106,168,255,.16)}.${NS}-irnCum{color:var(--ob-accent)}.${NS}-irn tr.${NS}-irnNow td{color:var(--ob-muted)}
@@ -5228,6 +5371,7 @@ function ognovaZoomLog(tag, content) {
     .${NS}-topRow:not(:has(.${NS}-pieBox)) .${NS}-chips{grid-template-columns:repeat(3,1fr)}
     .${NS}-card{background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-r);padding:10px 12px;margin-bottom:10px}
     .${NS}-cardHead{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+        .${NS}-gFold>summary{list-style:none;cursor:pointer;user-select:none}.${NS}-gFold>summary::-webkit-details-marker{display:none}.${NS}-gFold:not([open])>summary{margin-bottom:0}.${NS}-gFoldAr{display:inline-block;font-style:normal;margin-right:5px;color:var(--ob-accent);transition:transform .12s}.${NS}-gFold[open] .${NS}-gFoldAr{transform:rotate(90deg)}.${NS}-gFoldR{display:flex;align-items:center;gap:10px;font-size:11px;color:var(--ob-dim);white-space:nowrap}.${NS}-gFoldSum b{color:var(--ob-text,#e8eef5)}.${NS}-gFold[open] .${NS}-gFoldSum{display:none}
     .${NS}-cardHead h4{margin:0;font-size:11px;color:var(--ob-dim);text-transform:uppercase;letter-spacing:.4px;font-weight:normal}
     .${NS}-card .${NS}-ships{margin:4px 0 0}
     .${NS}-histTable{margin-top:0}
@@ -5435,6 +5579,7 @@ function ognovaZoomLog(tag, content) {
         fitSprites(root);
         const setHist = patch => { const st = uiState(); st.hist = { ...histState(), ...patch }; localStorage.setItem(UI_KEY, JSON.stringify(st)); rerender(); };
         root.querySelectorAll('[data-hist-mode]').forEach(b => b.addEventListener('click', () => setHist({ mode: b.dataset.histMode })));
+        root.querySelectorAll('details[data-gfold]').forEach(dt => dt.addEventListener('toggle', () => { const u = uiState(); u.gainsFold = { ...(u.gainsFold || {}), [dt.dataset.gfold]: !dt.open }; localStorage.setItem(UI_KEY, JSON.stringify(u)); }));
         root.querySelectorAll('[data-hist-sub]').forEach(tr => tr.addEventListener('click', () => { const k = tr.dataset.histSub, o = { ...(uiState().histSub || {}) }; o[k] = !o[k]; { const u = uiState(); u.histSub = o; localStorage.setItem(UI_KEY, JSON.stringify(u)); } tr.classList.toggle(`${NS}-open`, o[k]); root.querySelectorAll(`[data-sub-of="${k}"]`).forEach(x => { x.hidden = !o[k]; }); }));
         root.querySelectorAll('[data-day-img]').forEach(b => b.addEventListener('click', () => { const st = histState(); shareShot(b.closest(`.${NS}-modalBody`) || root, `ognova_gains_${location.host.split('.')[0]}_${new Date().toISOString().slice(0, 10)}.png`, HIST_IMG[st.mode] || 'Image des gains', () => sharePeriodImage(st), shotTitle('Gains')).catch(e => logError('image de la période', e)); }));
         root.querySelectorAll('[data-hist-month]').forEach(b => b.addEventListener('click', () => setHist({ month: b.dataset.histMonth })));
@@ -5590,7 +5735,7 @@ function ognovaZoomLog(tag, content) {
     function diagnostics() {
         const emp = loadEmpire(), prod = loadProd(), flight = loadFlight(), li = lithiumProd(), lf = loadLfLevels();
         let tracker = null;
-        try { const t = window.ogGains; if (t) { const st = t.dayStats(); tracker = { version: t.version, days: Object.keys(st).length, settings: t.settings() }; } } catch (e) { tracker = { error: String(e) }; }
+        try { const t = window.ogGains; if (t) { const st = t.dayStats(); tracker = { version: t.version, days: Object.keys(st).length, settings: t.settings(), ...(t.syncDiag ? { sync: t.syncDiag() } : {}) }; } } catch (e) { tracker = { error: String(e) }; }
         let errors = [];
         try { errors = lsJson(ERR_KEY) || []; } catch { /* rien */ }
         return {
@@ -5704,7 +5849,7 @@ function ognovaZoomLog(tag, content) {
                 ${sec('messages', '✉', 'Messages', [
                     row('Butin du tableau d’espionnage', 'MSU : chaque ressource pondérée par ton taux (1M + 1M + 1M = 5,5M à 3:2:1, par exemple) ; Ressources : simple addition (1M + 1M + 1M = 3M)', tilesHtml('data-cfg="spyMsu"', [{ v: 'msu', label: 'MSU' }, { v: 'res', label: 'Ressources' }], settings().spyMsu === false ? 'res' : 'msu')),
                     row('Convertisseur de combat', 'bouton sur les rapports de combat', tilesHtml('data-cfg="converter"', [{ v: 'ogotcha', label: 'Ogotcha' }, { v: 'ogamedb', label: 'OGameDB' }], settings().converter === 'ogamedb' ? 'ogamedb' : 'ogotcha')),
-                    row('Simulateur', 'bouton sur les rapports d’espionnage', tilesHtml('data-cfg="sim"', Object.entries(SIMULATORS).map(([k, v]) => ({ v: k, label: v[0] })), settings().sim || 'battlesim')),
+                    row('Simulateur', 'bouton sur les rapports d’espionnage', tilesHtml('data-cfg="sim"', [{ v: 'ognova', label: 'OGNova' }, ...Object.entries(SIMULATORS).map(([k, v]) => ({ v: k, label: v[0] }))], settings().sim || 'ognova')),
                 ])}
                 ${sec('donnees', '💾', 'Données', [
                     row('Partager le bilan', 'copie un résumé du compte à coller sur un forum ou dans Discord ; l’image évite la limite de 2 000 caractères de Discord', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="shareBb">BBCode</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareTxt">Texte</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareImg">Image</button><button type="button" class="${NS}-pillBtn" data-cfg-act="dayImg">Image du jour</button></span>`),
@@ -5788,7 +5933,10 @@ function ognovaZoomLog(tag, content) {
             overlay.querySelector('[data-sync-auto]')?.addEventListener('change', e => { window.ogGains?.setSettings?.({ syncAuto: e.target.checked }); });
             overlay.querySelectorAll('[data-cfg-import]').forEach(inp => inp.addEventListener('change', () => {
                 const msg = overlay.querySelector('[data-cfg-msg]'), file = inp.files?.[0]; if (!file) return;
-                file.text().then(t => { const n = importData(t, inp.dataset.cfgImport); msg.textContent = `${n} enregistrement(s) importé(s). Recharge la page.`; }).catch(e => { msg.textContent = `Import impossible : ${e.message}`; });
+                file.text().then(t => { importData.history = false; const n = importData(t, inp.dataset.cfgImport);
+                    /* 1.3.142 (DeftFr) : message clair quand un historique de gains d'un autre script a été repris. */
+                    const done = importData.history ? (n ? `Historique importé avec succès : ${n} jour${n > 1 ? 's' : ''} de gains repris. Recharge la page pour les voir.` : 'Fichier lu, mais aucun jour repris : tous ses jours sont déjà suivis ici ou datent d’après ton installation.') : `${n} enregistrement(s) importé(s). Recharge la page.`;
+                    msg.textContent = done; try { shortcutToast(done); } catch { /* rien */ } }).catch(e => { msg.textContent = `Import impossible : ${e.message}`; });
             }));
             overlay.querySelector(`.${NS}-close`).addEventListener('click', closeGains);
             bindSettingsUi(overlay, keep);
@@ -6400,6 +6548,34 @@ function ognovaZoomLog(tag, content) {
     }
     // Les pastilles du ROI ne redessinent que leur section (pas de clignotement du module entier).
     function bindRoi(root, data) {
+        /* 1.3.136 (DeftFr) : le clic sur le niveau ouvre une petite fenêtre (planètes concernées + bouton), l'ajout ne se fait plus directement. */
+        root.querySelectorAll('[data-roi-todo]').forEach(b => b.addEventListener('click', ev => {
+            ev.stopPropagation(); ev.preventDefault();
+            const td = sectionRoi.todo?.[Number(b.dataset.roiTodo)]; if (!td) return;
+            const had = document.querySelector(`.${NS}-roiPop`); const same = had && had._for === b; had?._close?.(); if (same) return;
+            const isOn = () => td.t.every(x => todoHas(x.pid, td.id, td.L));
+            const tot = td.t.reduce((a, x) => a.map((v, k) => v + num(x.cost[k])), [0, 0, 0]);
+            const pop = document.createElement('div'); pop.className = `${NS}-roiPop`; pop._for = b;
+            const who = td.all ? '<b>Toutes les planètes</b>' : td.acct ? `<b>Recherche du compte</b><small>notée sur la planète active ${esc(td.t[0].coords)}</small>` : td.t.map(x => `<i>${esc(x.coords || '?')}</i>`).join('');
+            const draw = () => { const on = isOn(); pop.innerHTML = `<h4>${esc(td.label)} <span class="${NS}-lvl">→ ${td.L}</span></h4><div class="${NS}-roiPopWho">${who}</div><div class="${NS}-roiPopCost"><b class="${NS}-m">${fmtUnit(tot[0])}</b><b class="${NS}-c">${fmtUnit(tot[1])}</b><b class="${NS}-d">${fmtUnit(tot[2])}</b></div><button type="button" class="${NS}-pillBtn ${on ? `${NS}-pillBtnDanger` : `${NS}-pillBtnOk`}" data-roi-pop-go>${on ? 'Retirer de la todolist' : 'Ajouter à la todolist'}</button>`; };
+            draw(); document.body.appendChild(pop);
+            const rc = b.getBoundingClientRect(), pw = pop.offsetWidth, ph = pop.offsetHeight;
+            pop.style.left = `${Math.max(6, Math.min(window.innerWidth - pw - 6, rc.left))}px`;
+            pop.style.top = `${rc.bottom + ph + 8 > window.innerHeight ? Math.max(6, rc.top - ph - 4) : rc.bottom + 4}px`;
+            const out = e => { if (!pop.contains(e.target) && e.target !== b) close(); }, esc2 = e => { if (e.key === 'Escape') close(); };
+            const close = () => { pop.remove(); document.removeEventListener('mousedown', out, true); document.removeEventListener('keydown', esc2, true); window.removeEventListener('scroll', close, true); };
+            pop._close = close;
+            setTimeout(() => { document.addEventListener('mousedown', out, true); document.addEventListener('keydown', esc2, true); window.addEventListener('scroll', close, true); }, 0);
+            pop.addEventListener('click', e => {
+                if (!e.target.closest('[data-roi-pop-go]')) return;
+                const on = isOn();
+                for (const x of td.t) { if (on) todoRemove(x.pid, td.id, td.L); else if (!todoHas(x.pid, td.id, td.L)) todoAdd(x.pid, { id: td.id, kind: techKind(td.id) }, { levels: [{ L: td.L, cost: x.cost }] }); }
+                b.classList.toggle(`${NS}-on`, !on);
+                shortcutToast(on ? 'Retiré de la todolist' : `Ajouté à la todolist${td.t.length > 1 ? ` de ${td.t.length} planètes` : ''}`);
+                try { renderPlanetMenu(); } catch { /* menu absent */ }
+                close();
+            });
+        }));
         root.querySelectorAll('[data-focus], [data-roi-cat], [data-roi-skip], [data-roi-unskip]').forEach(b => b.addEventListener('click', ev => {
             ev.stopPropagation();
             const st = uiState();
@@ -6482,6 +6658,8 @@ function ognovaZoomLog(tag, content) {
         const m = /(\d[\d.\s]*)\s*\/\s*(\d[\d.\s]*)/.exec(box.querySelector('.repair_order .value')?.textContent || '');
         const done = m ? num(m[1].replace(/\D/g, '')) : 0, total = m ? num(m[2].replace(/\D/g, '')) : 0;
         const d = dockState(), old = d[id];
+        /* 1.3.153 (DeftFr) : échantillon du bloc du dock, pour écrire la lecture du détail par vaisseau (bilan : dock compté au clic « Récupérer »). */
+        if (total > 0) try { const wf = box.querySelector('#wreckfield_information') || box; const tips = [...wf.querySelectorAll('[title], [data-tooltip-title], [data-title]')].map(e => (e.getAttribute('data-tooltip-title') || e.getAttribute('title') || e.getAttribute('data-title') || '').slice(0, 600)).filter(Boolean).slice(0, 8); localStorage.setItem(`${STORE_KEY}:dockSample`, JSON.stringify({ t: Date.now(), v: VERSION, html: wf.outerHTML.replace(/token=[^&"']*/g, 'token=').slice(0, 6000), tips, links: [...wf.querySelectorAll('a[href]')].map(e => (e.getAttribute('href') || '').replace(/token=[^&"']*/g, 'token=').slice(0, 200)).slice(0, 6) })); } catch (e) { /* stockage plein */ }
         if (total > 0 && box.querySelector('button.recomission')) { if (old && old.done === done && old.total === total) return; d[id] = { done, total, time: Date.now() }; }
         else if (old) delete d[id];
         else return;
@@ -6496,6 +6674,7 @@ function ognovaZoomLog(tag, content) {
             if (!e.target.closest?.('#technologydetails button.recomission')) return;
             const id = document.querySelector('meta[name="ogame-planet-id"]')?.content, d = dockState();
             try { sessionStorage.setItem(`${NS}:dockTaken`, String(Date.now())); } catch { /* rien */ }
+            try { const co = (document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '').trim(), k = id && d[id], mm = /(\d[\d.\s]*)\s*\/\s*(\d[\d.\s]*)/.exec(document.querySelector('#technologydetails .repair_order .value')?.textContent || ''); const done = mm ? num(mm[1].replace(/\D/g, '')) : num(k?.done), total = mm ? num(mm[2].replace(/\D/g, '')) : num(k?.total); const res = window.ogGains?.dockCollect?.(co, done, total); shortcutToast(res?.ok ? `Dock : ${fmtFull(res.n)} vaisseaux ajoutés au bilan du jour` : 'Dock : détail des vaisseaux non lu (messages « Épave créée »), rien ajouté au bilan'); } catch (err) { logError('dock : bilan', err); }
             if (id && d[id]) { delete d[id]; pmSave(dockKey(), d); try { renderPlanetMenu(); } catch { /* menu absent */ } }
         }, true);
     }
@@ -6840,8 +7019,10 @@ function ognovaZoomLog(tag, content) {
             for (const cls of t.classList) { m = cls.match(/^(building|research|ship|lifeformBuilding|lifeformResearch|ship_2nd)(\d+)$/i); if (m) break; }
             if (!m) return;
             const kind = m[1].charAt(0).toLowerCase() + m[1].slice(1), pid = m[2];
-            const det = t.closest('.productionDetails');
-            const name = (det?.querySelector('.productionName')?.childNodes[0]?.textContent || det?.querySelector('.productionName')?.textContent || '').trim();
+            /* 1.3.143 (L'ogre, DeftFr) : la recherche est dans « .planetQueues.research » avec « .researchName » (lu sur Orion le 30 déc.), plus dans « .productionDetails ». */
+            const det = t.closest('.productionDetails') || t.closest('.planetQueues.research, .research');
+            const nameEl = det?.querySelector('.productionName, .researchName');
+            const name = (nameEl?.childNodes[0]?.textContent || nameEl?.textContent || '').trim();
             const level = parseInt((det?.querySelector('.productionLevel')?.textContent || '').replace(/\D/g, '')) || 0;
             const end = parseInt(t.getAttribute('data-end')) * 1000 || 0;
             // Image de la file quand le nom n'est pas encore connu (techno FdV jamais ouverte sur ce compte, DeftFr Hubble).
@@ -6854,6 +7035,7 @@ function ognovaZoomLog(tag, content) {
             const home = oldRes.find(o => Math.abs(o.end - it.end) < 5000)?.pid;
             if (home && home !== pid) { planets[pid] = planets[pid].filter(x => x !== it); (planets[home] ||= []).push(it); if (!planets[pid].length) delete planets[pid]; }
         }
+        for (const pid of Object.keys(planets)) for (const it of planets[pid]) { if (it.kind !== 'ship') continue; const o = (st.planets?.[pid] || []).find(x => x.kind === 'ship' && Array.isArray(x.cost) && (!it.id || !x.id || Number(x.id) === Number(it.id))); if (o) { it.cost = o.cost; it.qty = o.qty; if (!it.id) it.id = o.id; } }
         const next = { time: Date.now(), planets };
         pmSave(PM_QUEUE_KEY, next);
         return next;
@@ -7180,6 +7362,7 @@ function ognovaZoomLog(tag, content) {
         const now = Date.now(), cost = [0, 0, 0]; let n = 0, unknown = 0;
         for (const items of Object.values(pmLoad(PM_QUEUE_KEY, { planets: {} }).planets || {})) for (const it of items) {
             if (!(it.end > now)) continue;
+            if (Array.isArray(it.cost)) { it.cost.forEach((v, i) => { cost[i] += num(v); }); n++; continue; } // 1.3.147 : lot de vaisseaux noté au clic
             const base = LEVEL_COST[it.id]; const L = num(it.level);
             if (!base || !L) { unknown++; continue; }
             const mult = base[3] ** (L - 1) * (Number(it.id) > 10000 ? L : 1);
@@ -8047,6 +8230,7 @@ function ognovaZoomLog(tag, content) {
     const EMP_BUILDINGS = [1, 2, 3, 4, 12, 14, 15, 21, 22, 23, 24, 31, 33, 34, 36, 44];
     const EMP_MOON_BUILDINGS = [14, 21, 22, 23, 24, 41, 42, 43];
     const EMP_SHIPS = [202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 217, 218, 219];
+    const EMP_GRID_SHIPS = EMP_SHIPS.filter(id => id !== 217); // 1.3.160 (DeftFr) : les foreuses sont dans Empire › Production
     const EMP_DEFENCES = [401, 402, 403, 404, 405, 406, 407, 408, 502, 503];
     const EMP_NAMES = { 1: 'Mine de métal', 2: 'Mine de cristal', 3: 'Synthétiseur de deutérium', 4: 'Centrale électrique solaire', 12: 'Centrale de fusion', 14: 'Usine de robots', 15: 'Usine de nanites', 21: 'Chantier spatial', 22: 'Hangar de métal', 23: 'Hangar de cristal', 24: 'Réservoir de deutérium', 31: 'Laboratoire de recherche', 33: 'Terraformeur', 34: 'Dépôt de ravitaillement', 36: 'Dock spatial', 41: 'Base lunaire', 42: 'Phalange de capteur', 43: 'Porte de saut spatial', 44: 'Silo de missiles', 106: 'Technologie Espionnage', 108: 'Technologie Ordinateur', 109: 'Technologie Armes', 110: 'Technologie Bouclier', 111: 'Technologie Protection des vaisseaux spatiaux', 113: 'Technologie Énergie', 114: 'Technologie Hyperespace', 115: 'Réacteur à combustion', 117: 'Réacteur à impulsion', 118: 'Propulsion hyperespace', 120: 'Technologie Laser', 121: 'Technologie Ions', 122: 'Technologie Plasma', 123: 'Réseau de recherche intergalactique', 124: 'Astrophysique', 199: 'Technologie Graviton', 401: 'Lanceur de missiles', 402: 'Artillerie laser légère', 403: 'Artillerie laser lourde', 404: 'Canon de Gauss', 405: 'Artillerie à ions', 406: 'Lanceur de plasma', 407: 'Petit bouclier', 408: 'Grand bouclier', 502: 'Missile d’interception', 503: 'Missile interplanétaire' };
     const empName = id => EMP_NAMES[id] || SHIP_NAMES[id] || techName(id);
@@ -8070,10 +8254,53 @@ function ognovaZoomLog(tag, content) {
     };
     const lfIcon = s => s ? `<i class="${NS}-eLf" style="background-position:${LF_SPRITE_POS[s]}" title="${SPECIES[s]?.name || ''}"></i>` : `<i class="${NS}-eLf ${NS}-eLfNone">–</i>`;
     const EMP_UI = 'empire';
+    /* 1.3.156 (DeftFr, idée de L'ogre) : onglets FdV et Orion, colonnes au choix, retards par colonne surveillée. */
+    const EMP_SUBS = [['buildings', 'Bâtiments'], ['lfb', 'FdV · bâtiments'], ['lfr', 'FdV · recherches'], ['orion', 'Orion'], ['ships', 'Vaisseaux'], ['defenses', 'Défenses']];
+    const empSubs = st => EMP_SUBS.filter(([k]) => st.tab === 'moons' ? !['lfb', 'lfr', 'orion'].includes(k) : k !== 'orion' || pmBodies().some(b => IDS.orion.some(id => num(b[id]) > 0)));
+    const empSubOf = st => empSubs(st).some(([k]) => k === st.sub) ? st.sub : 'buildings';
+    const empLevels = sub => !['ships', 'defenses'].includes(sub);
+    // Réglages de colonnes, par tableau : seuls les écarts au choix par défaut sont gardés. { h: {id: 0|1} masquée, w: {id: 0|1} surveillée, t: {id: niveau} cible }
+    const empColKey = st => `${st.tab === 'moons' ? 'm' : 'p'}:${empSubOf(st)}`;
+    const empColCfg = st => { const c = uiState().empCols?.[empColKey(st)] || {}; return { h: c.h || {}, w: c.w || {}, t: c.t || {} }; };
+    const saveEmpUi = patch => { const u = uiState(); Object.assign(u, patch(u)); localStorage.setItem(UI_KEY, JSON.stringify(u)); };
+    const setEmpCol = (st, fn) => { const c = empColCfg(st); const next = fn(c) || c; saveEmpUi(u => ({ empCols: { ...(u.empCols || {}), [empColKey(st)]: next } })); };
+    const empWatchDef = (st, id) => st.tab === 'moons' ? id === 41 || id === 43 : id <= 3 || id >= 10000 || IDS.orion.includes(id);
+    const empShown = (c, id) => !c.h[id];
+    const empWatched = (st, c, id) => empLevels(empSubOf(st)) && empShown(c, id) && !!(c.w[id] ?? empWatchDef(st, id));
+    // Recherche FdV en place : celle d'un emplacement remplacé garde son niveau dans l'Empire, sans être active.
+    const empLfOn = (b, id, status) => num(b[id]) > 0 && !b.inactive?.[id] && status?.planets?.[b.id]?.[id] !== false;
+    // Groupes de colonnes du tableau : [titre, ids].
+    function empColGroups(st, data) {
+        const sub = empSubOf(st);
+        if (sub === 'ships') return [['Civils', EMP_GRID_SHIPS.filter(id => IDS.civilShips.includes(id))], ['Militaires', EMP_GRID_SHIPS.filter(id => !IDS.civilShips.includes(id))]];
+        if (sub === 'defenses') return [['Défenses', EMP_DEFENCES]];
+        if (sub === 'orion') return [['Bâtiment', [45]], ['Centre de contrôle', IDS.orion.filter(id => id !== 45)]];
+        if (sub === 'lfb') return [1, 2, 3, 4].filter(s => data.rows.some(r => num(r.p.lifeform) === s)).map(s => [SPECIES[s].name, lfBuildingIds(s)]);
+        if (sub === 'lfr') {
+            const status = loadLfStatus(), out = [];
+            for (let tier = 0; tier < 3; tier++) {
+                const ids = [];
+                for (let slot = tier * 6 + 1; slot <= tier * 6 + 6; slot++) for (let s = 1; s <= 4; s++) { const id = (10 + s) * 1000 + 200 + slot; if (data.rows.some(r => empLfOn(r.p, id, status))) ids.push(id); }
+                if (ids.length) out.push([`Palier ${tier + 1}`, ids]);
+            }
+            return out;
+        }
+        if (st.tab === 'moons') return [['Lune', [41, 42, 43]], ['Installations', [14, 21]], ['Stockage', [22, 23, 24]]];
+        return [['Production', [1, 2, 3, 4, 12]], ['Installations', [14, 15, 21, 31, 33, 34, 36, 44]], ['Stockage', [22, 23, 24]]];
+    }
+    const empColName = id => { const n = empName(id); return !/^#/.test(n) ? n : id > 10000 ? `${SPECIES[Math.floor(id / 1000) - 10]?.name || 'FdV'} · ${id % 1000 > 200 ? `recherche ${id % 1000 - 200}` : `bâtiment ${id % 1000 - 100}`}` : id > 4000 ? `Centre de contrôle ${id - 4000}` : n; };
+    function empColPanel(st, groups, refs) {
+        const c = empColCfg(st), lv = empLevels(empSubOf(st));
+        const row = id => { const on = empShown(c, id), w = empWatched(st, c, id);
+            return `<div class="${NS}-eCol">${empIcon(id, empColName(id))}<span>${esc(empColName(id))}</span><input type="checkbox" data-ecol-h="${id}"${on ? ' checked' : ''} aria-label="Afficher">${lv ? `<input type="checkbox" class="${NS}-eW" data-ecol-w="${id}"${w ? ' checked' : ''}${on ? '' : ' disabled'} aria-label="Surveiller"><input type="text" inputmode="numeric" maxlength="3" autocomplete="off" data-ecol-t="${id}" value="${num(c.t[id]) || refs[id] || ''}" class="${num(c.t[id]) ? `${NS}-eTset` : ''}" aria-label="Niveau cible" title="Niveau cible. Par défaut : moyenne du compte (${refs[id] || 0}). Tape 0 pour y revenir.">` : ''}</div>`; };
+        return `<div class="${NS}-eCols${lv ? '' : ` ${NS}-eCols1`}"><div class="${NS}-eCol ${NS}-eColHead"><b>Colonnes</b><small>Afficher</small>${lv ? '<small>Surveiller</small><small>Cible</small>' : ''}</div>
+            ${groups.map(([t, ids]) => `<h5>${esc(t)}</h5>${ids.map(row).join('')}`).join('')}
+            <div class="${NS}-eColFoot"><button type="button" data-ecol-all>Tout afficher</button><button type="button" data-ecol-def>Par défaut</button>${lv ? `<button type="button" class="${NS}-eSave" data-ecol-save disabled>Enregistrer</button>` : ''}</div></div>`;
+    }
     function empState() {
         const st = uiState()[EMP_UI] || {};
         const tab = ['empire', 'production', 'planets', 'moons', 'records'].includes(st.tab) ? st.tab : 'empire';
-        const sub = ['buildings', 'ships', 'defenses'].includes(st.sub) ? st.sub : 'buildings';
+        const sub = EMP_SUBS.some(([k]) => k === st.sub) ? st.sub : 'buildings';
         return { tab, sub };
     }
     function setEmpState(patch) { const st = uiState(); st[EMP_UI] = { ...empState(), ...patch }; localStorage.setItem(UI_KEY, JSON.stringify(st)); }
@@ -8127,10 +8354,10 @@ function ognovaZoomLog(tag, content) {
     const fmt1 = v => (Math.round(v * 10) / 10).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     function empTabs(st) {
         const tabs = [['empire', 'Empire'], ['production', 'Production'], ['planets', 'Planètes'], ['moons', 'Lunes'], ['records', 'Records']];
-        const subs = [['buildings', 'Bâtiments'], ['ships', 'Vaisseaux'], ['defenses', 'Défenses']];
+        const subs = empSubs(st), sub = empSubOf(st), lv = empLevels(sub), late = uiState().empLate !== false, open = !!uiState().empColsOpen;
         const hasSub = st.tab === 'planets' || st.tab === 'moons';
         return `<div class="${NS}-eTabs">${tabs.map(([k, l]) => `<button type="button" data-etab="${k}" class="${st.tab === k ? NS + '-on' : ''}">${l}</button>`).join('')}</div>` +
-            (hasSub ? `<div class="${NS}-eTabs ${NS}-eSub">${subs.map(([k, l]) => `<button type="button" data-esub="${k}" class="${st.sub === k ? NS + '-on' : ''}">${l}</button>`).join('')}</div>` : '');
+            (hasSub ? `<div class="${NS}-eTabs ${NS}-eSub">${subs.map(([k, l]) => `<button type="button" data-esub="${k}" class="${sub === k ? NS + '-on' : ''}">${l}</button>`).join('')}<span class="${NS}-eTools">${lv ? `<button type="button" data-elate class="${late ? NS + '-on' : ''}" title="Teinte les niveaux en retard dans les colonnes surveillées">Retards</button>` : ''}<button type="button" data-ecols class="${open ? NS + '-on' : ''}">☰ Colonnes</button></span></div>` : '');
     }
     function empSummary(data) {
         const scores = loadStore().scores || {};
@@ -8178,15 +8405,22 @@ function ognovaZoomLog(tag, content) {
             const lv = num(r.p[id]), up = r.up[id];
             return `<td class="${NS}-eMine ${NS}-eMine-${k}"><b>${lv}</b>${up ? `<em>(${up})</em>` : ''}<small>+${fmtUnit(r.daily[k])}${r.daily.estimated ? ' ≈' : ''}</small></td>`;
         };
-        const body = rows.map(r => `<tr>
+        /* 1.3.158 (DeftFr) : foreuses actives / possédées. Le jeu en fait travailler au plus 8 par niveau de mine (les trois mines), 10 % de plus
+           pour un Collecteur avec le Géologue ; limite calculée, le pourcentage réglé sur la page Ressources n'est pas lu. */
+        const crawlMax = r => Math.floor((num(r.p[1]) + num(r.p[2]) + num(r.p[3])) * 8 * (playerClassKey() === 'miner' && document.querySelector('#officers .geologist.on') ? 1.1 : 1));
+        const crawl = rows.map(r => { const own = r.p[217] == null ? null : num(r.p[217]), max = crawlMax(r); return { own, max, on: Math.min(own || 0, max) }; });
+        const crawlCell = c => c.own == null ? `<td class="${NS}-eCrawl">–</td>` : `<td class="${NS}-eCrawl${c.own < c.max ? ` ${NS}-eCrawlLow` : ''}" title="${fmtFull(c.own)} foreuse${c.own > 1 ? 's' : ''} sur la planète, ${fmtFull(c.max)} au plus peuvent travailler${c.own < c.max ? ` : il en manque ${fmtFull(c.max - c.own)}` : ''}"><b>${fmtFull(c.on)}</b><small>/${fmtFull(c.own)}</small></td>`;
+        const fillPct = f => Math.floor(f.used / Math.max(1, f.max) * 100);
+        const body = rows.map((r, ri) => `<tr>
             <td><a href="/game/index.php?page=ingame&component=galaxy&galaxy=${r.p.coords.split(':')[0]}&system=${r.p.coords.split(':')[1]}">${esc(r.p.coords)}</a></td>
             <td class="${NS}-ePic"><a href="/game/index.php?page=ingame&component=overview&cp=${r.p.id}">${r.pic.planet ? `<img src="${esc(r.pic.planet)}" alt="">` : '●'}</a></td>
             <td class="${NS}-ePic">${r.moon ? `<a href="/game/index.php?page=ingame&component=overview&cp=${r.moon.id}">${r.pic.moon ? `<img src="${esc(r.pic.moon)}" alt="">` : '☾'}</a>` : '–'}</td>
             <td class="${NS}-eName">${esc(r.name)}</td>
             <td class="${NS}-eItems">${(itemsOf(r.p.id, true) || []).sort((a, b) => (a.end > 0 ? a.end : 9e15) - (b.end > 0 ? b.end : 9e15)).map(x => itemChip(x, true)).join('')}</td>
-            <td class="${NS}-eFields">${r.fields ? `<span>${r.fields.used}<small>/${r.fields.max}</small></span><i title="${r.fields.max - r.fields.used} case${r.fields.max - r.fields.used > 1 ? 's' : ''} libre${r.fields.max - r.fields.used > 1 ? 's' : ''}"><b style="width:${Math.min(100, Math.round(r.fields.used / Math.max(1, r.fields.max) * 100))}%;background:${r.fields.max - r.fields.used <= 5 ? '#e67e22' : 'var(--ob-accent-dim)'}"></b></i>` : '–'}</td>
-            <td><span class="${NS}-eTemp" style="color:${empTempColor(r.temp)};border-color:${empTempColor(r.temp)}">${r.temp != null ? `${r.temp} °C` : '–'}</span></td>
-            <td>${lfIcon(num(r.p.lifeform))}</td>
+            <td class="${NS}-eFields">${r.fields ? `<span>${r.fields.used}<small>/${r.fields.max}</small><em>${fillPct(r.fields)} %</em></span><i title="${r.fields.max - r.fields.used} case${r.fields.max - r.fields.used > 1 ? 's' : ''} libre${r.fields.max - r.fields.used > 1 ? 's' : ''}"><b style="width:${Math.min(100, Math.round(r.fields.used / Math.max(1, r.fields.max) * 100))}%;background:${r.fields.max - r.fields.used <= 5 ? '#e67e22' : 'var(--ob-accent-dim)'}"></b></i>` : '–'}</td>
+            <td class="${NS}-eTight"><span class="${NS}-eTemp" style="color:${empTempColor(r.temp)};border-color:${empTempColor(r.temp)}">${r.temp != null ? `${r.temp} °C` : '–'}</span></td>
+            <td class="${NS}-eTight">${lfIcon(num(r.p.lifeform))}</td>
+            ${crawlCell(crawl[ri])}
             ${mineCell(r, 1, 'm')}${mineCell(r, 2, 'c')}${mineCell(r, 3, 'd')}
         </tr>`).join('');
         const n = rows.length || 1;
@@ -8194,45 +8428,65 @@ function ognovaZoomLog(tag, content) {
         const avg = id => rows.reduce((s, r) => s + num(r.p[id]), 0) / n;
         const itSt = pmLoad(ITEMS_KEY, {}), accIt = (itemsOf(itSt.last, false) || []).sort((a, b) => (a.end > 0 ? a.end : 9e15) - (b.end > 0 ? b.end : 9e15));
         const accLine = accIt.length ? `<div class="${NS}-eAcc"><b>Items du compte</b>${accIt.map(x => itemChip(x, false)).join('')}</div>` : '';
-        const foot = `<tr class="${NS}-eFoot"><td colspan="8">${rows.length} planète${rows.length > 1 ? 's' : ''} · moyenne / total par jour</td>
+        const foot = `<tr class="${NS}-eFoot"><td colspan="8">${rows.length} planète${rows.length > 1 ? 's' : ''} · moyenne / total par jour</td><td class="${NS}-eCrawl">${crawl.some(c => c.own != null) ? `<b>${fmtFull(crawl.reduce((t, c) => t + c.on, 0))}</b><small>/${fmtFull(crawl.reduce((t, c) => t + num(c.own), 0))}</small>` : '–'}</td>
             ${[[1, 'm'], [2, 'c'], [3, 'd']].map(([id, k]) => `<td class="${NS}-eMine"><b>${fmt1(avg(id))}</b><small>+${fmtUnit(sum(k))}</small></td>`).join('')}</tr>`;
-        return `${accLine}<div class="${NS}-eScroll ${NS}-eScrollX"><table class="${NS}-table ${NS}-eTable ${NS}-eProd"><thead><tr><th>Coord.</th><th>P</th><th>L</th><th>Nom</th><th title="Items actifs liés à la planète, notés à ton passage sur sa Vue générale">Items</th><th>Cases</th><th>T°</th><th>FdV</th><th>${resIcon('m')}</th><th>${resIcon('c')}</th><th>${resIcon('d')}</th></tr></thead><tbody>${body}${foot}</tbody></table></div>`;
+        return `${accLine}<div class="${NS}-eScroll ${NS}-eScrollX"><table class="${NS}-table ${NS}-eTable ${NS}-eProd"><thead><tr><th>Coord.</th><th>P</th><th>L</th><th>Nom</th><th title="Items actifs liés à la planète, notés à ton passage sur sa Vue générale">Items</th><th>Cases</th><th class="${NS}-eTight">T°</th><th class="${NS}-eTight">FdV</th><th title="Foreuses actives / foreuses sur la planète">${empIcon(217, 'Foreuses actives / foreuses sur la planète')}</th><th>${resIcon('m')}</th><th>${resIcon('c')}</th><th>${resIcon('d')}</th></tr></thead><tbody>${body}${foot}</tbody></table></div>`;
     }
     function empGrid(data, st) {
         const isMoon = st.tab === 'moons';
         const bodies = isMoon ? data.rows.filter(r => r.moon).map(r => ({ b: r.moon, coords: r.p.coords, res: r.moonRes, up: r.up, upKey: id => `m${id}` })).concat(data.orphanMoons.map(m => ({ b: m, coords: m.coords, res: null, up: {}, upKey: id => `m${id}` })))
             : data.rows.map(r => ({ b: r.p, coords: r.p.coords, res: r.res, up: r.up, upKey: id => id }));
-        const list = st.sub === 'ships' ? EMP_SHIPS : st.sub === 'defenses' ? EMP_DEFENCES : isMoon ? EMP_MOON_BUILDINGS : EMP_BUILDINGS;
-        const isLevel = st.sub === 'buildings';
-        const withRes = st.sub === 'ships';
+        if (!bodies.length) return `<div class="${NS}-empty"><b>Aucune ${isMoon ? 'lune' : 'planète'} relevée.</b> Lance « Actualiser » sur la vue générale ou ouvre la vue Empire du jeu.</div>`;
+        const sub = empSubOf(st), isLevel = empLevels(sub), withRes = sub === 'ships', cfg = empColCfg(st), lateOn = isLevel && uiState().empLate !== false;
+        const groups = empColGroups(st, data), order = sub === 'ships' ? EMP_GRID_SHIPS : sub === 'buildings' ? (isMoon ? EMP_MOON_BUILDINGS : EMP_BUILDINGS) : groups.flatMap(g => g[1]);
+        const status = sub === 'lfr' ? loadLfStatus() : null;
+        // Niveau pris en compte : une recherche FdV remplacée ne compte pas ; un bâtiment FdV ne concerne que la forme de vie de la planète.
+        const val = (x, id) => sub === 'lfr' && !empLfOn(x.b, id, status) ? 0 : num(x.b[id]);
+        // Niveau de référence sans cible choisie : la moyenne (arrondie) des planètes concernées par la colonne.
+        const best = {}; if (isLevel) for (const id of order) { const on = sub === 'lfb' ? bodies.filter(x => num(x.b.lifeform) === Math.floor(id / 1000) - 10) : sub === 'lfr' ? bodies.filter(x => val(x, id) > 0) : bodies; best[id] = on.length ? Math.round(on.reduce((t, x) => t + val(x, id), 0) / on.length) : 0; }
+        const panel = uiState().empColsOpen ? empColPanel(st, groups, best) : '';
+        const wrap = html => `<div class="${NS}-eWrap"><div class="${NS}-eMain">${html}</div>${panel}</div>`;
+        if (!order.length) return `<div class="${NS}-empty"><b>Aucune forme de vie relevée.</b> Lance « Actualiser » sur la vue générale ou ouvre la vue Empire du jeu.</div>`;
+        const shown = order.filter(id => empShown(cfg, id));
+        if (!shown.length && !withRes) return wrap(`<div class="${NS}-empty"><b>Toutes les colonnes sont masquées.</b> Ouvre « Colonnes » pour en afficher.</div>`);
+        // Formes de vie : un tableau par espèce, ses 12 bâtiments en colonnes.
+        const parts = sub === 'lfb' ? [1, 2, 3, 4].map(s => ({ s, bodies: bodies.filter(x => num(x.b.lifeform) === s), list: shown.filter(id => Math.floor(id / 1000) - 10 === s) })).filter(p => p.bodies.length && p.list.length) : [{ s: 0, bodies, list: shown }];
+        const legend = lateOn && shown.some(id => empWatched(st, cfg, id)) ? `<div class="${NS}-eLateKey"><span><i class="${NS}-eL1"></i>1 niveau</span><span><i class="${NS}-eL2"></i>2 à 3</span><span><i class="${NS}-eL3"></i>4 et plus</span></div>` : '';
+        return wrap(parts.map(p => (parts.length > 1 ? `<h4 class="${NS}-eLfTitle">${lfIcon(p.s)} ${esc(SPECIES[p.s].name)}</h4>` : '') + empGridTable(data, { st, isMoon, isLevel, withRes, cfg, lateOn, best, val, sub, multi: parts.length > 1, ...p })).join('') + legend);
+    }
+    function empGridTable(data, { st, isMoon, isLevel, withRes, cfg, lateOn, best, val, sub, multi, bodies, list }) {
+        const watch = lateOn ? new Set(list.filter(id => empWatched(st, cfg, id))) : new Set();
+        const lateTable = watch.size > 0;
+        const gapOf = (x, id, v, up) => { if (!watch.has(id) || (sub === 'lfr' && !v)) return 0; return Math.max(0, (num(cfg.t[id]) || best[id]) - Math.max(v, num(up))); };
         const total = {};
         let dockedPts = 0;
-        if (withRes) for (const x of bodies) for (const id of EMP_SHIPS) dockedPts += unitPoints(id, num(x.b[id]));
+        if (withRes) for (const x of bodies) for (const id of EMP_GRID_SHIPS) dockedPts += unitPoints(id, num(x.b[id]));
         const flight = loadFlight();
         const flightPts = flight?.points || 0;
         const denom = dockedPts + (isMoon ? 0 : flightPts);
-        const head = `<tr><th>Coord.</th>${withRes ? ['m', 'c', 'd'].map(k => `<th>${resIcon(k)}</th>`).join('') : ''}${list.map(id => `<th>${empIcon(id)}</th>`).join('')}${withRes ? '<th>%</th>' : ''}</tr>`;
+        const head = `<tr><th>Coord.</th>${withRes ? ['m', 'c', 'd'].map(k => `<th>${resIcon(k)}</th>`).join('') : ''}${list.map(id => `<th${watch.has(id) ? ` class="${NS}-eWatch"` : ''}>${empIcon(id, empColName(id))}</th>`).join('')}${withRes ? '<th>%</th>' : ''}</tr>`;
         const body = bodies.map(x => {
-            let pts = 0;
+            let pts = 0, gapSum = 0;
+            if (withRes) for (const id of EMP_GRID_SHIPS) pts += unitPoints(id, num(x.b[id]));
             const cells = list.map(id => {
-                const v = num(x.b[id]);
+                const v = val(x, id);
                 total[id] = (total[id] || 0) + v;
-                if (withRes) pts += unitPoints(id, v);
                 const up = isLevel ? x.up[x.upKey(id)] : 0;
-                return `<td data-v="${v}">${v ? (isLevel ? v : fmtUnit(v)) : '<span class="' + NS + '-eZero">–</span>'}${up ? `<em>(${up})</em>` : ''}</td>`;
+                const gap = gapOf(x, id, v, up); gapSum += gap;
+                const cls = !lateTable ? '' : !watch.has(id) ? `${NS}-eOff` : gap ? `${NS}-eL${gap >= 4 ? 3 : gap >= 2 ? 2 : 1}` : `${NS}-eOk`;
+                return `<td data-v="${v}"${cls ? ` class="${cls}"` : ''}${gap ? ` title="${esc(empColName(id))} : ${v} sur ${num(cfg.t[id]) || best[id]}"` : ''}>${v ? (isLevel ? v : fmtUnit(v)) : '<span class="' + NS + '-eZero">–</span>'}${up ? `<em>(${up})</em>` : ''}${gap ? `<sub>−${gap}</sub>` : ''}</td>`;
             }).join('');
             const resCells = withRes ? ['m', 'c', 'd'].map(k => { const v = num(x.res?.[k]); total[k] = (total[k] || 0) + v; return `<td class="${NS}-eRes-${k}">${x.res ? fmtUnit(v) : '–'}</td>`; }).join('') : '';
             const p = denom ? pts / denom * 100 : 0;
-            return `<tr><td><a href="/game/index.php?page=ingame&component=overview&cp=${x.b.id}">${esc(x.coords)}${isMoon ? ' ☾' : ''}</a></td>${resCells}${cells}${withRes ? `<td class="${NS}-ePct" style="color:${empPctColor(p)};--w:${Math.min(100, Math.round(p * 4))}%">${fmt1(p)} %</td>` : ''}</tr>`;
+            return `<tr><td><a href="/game/index.php?page=ingame&component=overview&cp=${x.b.id}">${esc(x.coords)}${isMoon ? ' ☾' : ''}</a>${lateTable ? gapSum ? `<span class="${NS}-eGap" title="Retard cumulé des colonnes surveillées">−${gapSum}</span>` : `<span class="${NS}-eGapOk">à jour</span>` : ''}</td>${resCells}${cells}${withRes ? `<td class="${NS}-ePct" style="color:${empPctColor(p)};--w:${Math.min(100, Math.round(p * 4))}%">${fmt1(p)} %</td>` : ''}</tr>`;
         }).join('');
         const flightRow = withRes && !isMoon && flight ? `<tr class="${NS}-eFlight"><td title="d’après Flotte › Mouvements, ${ago(flight.time)}">En vol</td><td>–</td><td>–</td><td>–</td>${list.map(id => `<td>${num(flight.ships?.[id]) ? fmtUnit(num(flight.ships[id])) : '<span class="' + NS + '-eZero">–</span>'}</td>`).join('')}<td style="color:${empPctColor(denom ? flightPts / denom * 100 : 0)}">${fmt1(denom ? flightPts / denom * 100 : 0)} %</td></tr>` : '';
         const foot = `<tr class="${NS}-eFoot"><td>Total</td>${withRes ? ['m', 'c', 'd'].map(k => `<td>${fmtUnit(total[k] || 0)}</td>`).join('') : ''}${list.map(id => `<td>${!total[id] ? '<span class="' + NS + '-eZero">–</span>' : isLevel ? total[id] : fmtUnit(total[id])}</td>`).join('')}${withRes ? `<td>${fmt1(denom ? (dockedPts + (isMoon ? 0 : flightPts)) / denom * 100 : 0)} %</td>` : ''}</tr>`;
-        if (!bodies.length) return `<div class="${NS}-empty"><b>Aucune ${isMoon ? 'lune' : 'planète'} relevée.</b> Lance « Actualiser » sur la vue générale ou ouvre la vue Empire du jeu.</div>`;
-        return `<div class="${NS}-eScroll"><table class="${NS}-table ${NS}-eTable ${NS}-eGrid"><thead>${head}</thead><tbody>${body}${flightRow}${foot}</tbody></table></div>`;
+        return `<div class="${NS}-eScroll${multi ? ` ${NS}-eScrollX` : ''}"><table class="${NS}-table ${NS}-eTable ${NS}-eGrid${lateTable ? ` ${NS}-eLate` : ''}"><thead>${head}</thead><tbody>${body}${flightRow}${foot}</tbody></table></div>`;
     }
     // Tableaux Planètes / Lunes : la plus grande valeur de chaque colonne est mise en valeur.
     function empHighlightMax(root) {
-        root.querySelectorAll(`.${NS}-eGrid`).forEach(t => {
+        root.querySelectorAll(`.${NS}-eGrid:not(.${NS}-eLate)`).forEach(t => {
             const rows = [...t.querySelectorAll('tbody tr')].filter(r => !r.classList.contains(`${NS}-eFoot`) && !r.classList.contains(`${NS}-eFlight`));
             const n = rows[0]?.children.length || 0;
             for (let i = 1; i < n; i++) {
@@ -8306,6 +8560,23 @@ function ognovaZoomLog(tag, content) {
         closeGains();
         const overlay = document.createElement('div');
         overlay.id = MODAL_ID;
+        // Même vue redessinée : défilements du tableau, du volet et de la fenêtre conservés.
+        const redraw = () => {
+            const sel = `.${NS}-modalBox, .${NS}-modalBody, .${NS}-eScroll, .${NS}-eCols`, pos = [...overlay.querySelectorAll(sel)].map(e => [e.className.split(' ')[0], e.scrollLeft, e.scrollTop]);
+            draw();
+            const seen = {}; for (const [c, x, y] of pos) { const e = overlay.querySelectorAll(`.${c}`)[seen[c] = (seen[c] ?? -1) + 1]; if (e) { e.scrollLeft = x; e.scrollTop = y; } }
+        };
+        // Choix de colonne : seul le tableau est redessiné ; le volet reste en place (saisie et clic suivant conservés), ses cases sont mises à jour.
+        const redrawCols = () => {
+            const fresh = document.createElement('div');
+            try { fresh.innerHTML = renderEmpireView(empState()); } catch (e) { logError('empire:colonnes', e); return; }
+            const main = overlay.querySelector(`.${NS}-eMain`), next = fresh.querySelector(`.${NS}-eMain`); if (!main || !next) { redraw(); return; }
+            const pos = [...main.querySelectorAll(`.${NS}-eScroll`)].map(e => [e.scrollLeft, e.scrollTop]);
+            adoptTitles(next); empHighlightMax(next); main.replaceChildren(...next.childNodes);
+            main.querySelectorAll(`.${NS}-eScroll`).forEach((e, i) => { if (pos[i]) [e.scrollLeft, e.scrollTop] = pos[i]; });
+            const now = overlay.querySelectorAll(`.${NS}-eCols input`);
+            fresh.querySelectorAll(`.${NS}-eCols input`).forEach((f, i) => { const o = now[i]; if (!o) return; o.disabled = f.disabled; if (o.type === 'checkbox') o.checked = f.checked; else { o.className = f.className; if (o !== document.activeElement && !o.dataset.dirty) o.value = f.value; } });
+        };
         const draw = () => {
             const st = empState();
             let html;
@@ -8321,6 +8592,32 @@ function ognovaZoomLog(tag, content) {
                         empRecords.bad = !res?.ok; empRecords.msg = !res ? 'Import impossible.' : !res.ok ? res.why : `${fmt(res.read)} trouvailles lues${res.name ? ` (${res.name})` : ''} · ${res.changed ? `${res.changed} record${res.changed > 1 ? 's' : ''} mis à jour` : 'aucun record battu'}`; draw(); };
                     rd.onerror = () => { empRecords.bad = true; empRecords.msg = 'Fichier illisible.'; draw(); }; rd.readAsText(f); }); }
             overlay.querySelectorAll('[data-esub]').forEach(b => b.addEventListener('click', () => { setEmpState({ sub: b.dataset.esub }); draw(); }));
+            overlay.querySelector('[data-elate]')?.addEventListener('click', () => { saveEmpUi(u => ({ empLate: u.empLate === false })); overlay.querySelector('[data-elate]').classList.toggle(`${NS}-on`, uiState().empLate !== false); redrawCols(); });
+            overlay.querySelector('[data-ecols]')?.addEventListener('click', () => { saveEmpUi(u => ({ empColsOpen: !u.empColsOpen })); redraw(); });
+            /* 1.3.157 (DeftFr) : la cible se saisit sur toutes les colonnes ; en taper une affiche et surveille la colonne. */
+            const onCol = (sel, ev, fn) => overlay.querySelectorAll(sel).forEach(i => i.addEventListener(ev, () => { setEmpCol(st, c => fn(c, i)); redrawCols(); }));
+            onCol('[data-ecol-h]', 'change', (c, i) => { if (i.checked) delete c.h[i.dataset.ecolH]; else c.h[i.dataset.ecolH] = 1; });
+            onCol('[data-ecol-w]', 'change', (c, i) => { c.w[i.dataset.ecolW] = i.checked ? 1 : 0; });
+            onCol('[data-ecol-all]', 'click', c => { c.h = {}; });
+            onCol('[data-ecol-def]', 'click', () => { overlay.querySelectorAll('[data-ecol-t]').forEach(i => { delete i.dataset.dirty; }); const b = overlay.querySelector('[data-ecol-save]'); if (b) b.disabled = true; return {}; });
+            /* Cible (DeftFr) : la case s'efface au clic, la valeur revient si rien n'est tapé ; rien ne change avant « Enregistrer » (ou Entrée). */
+            const saveBtn = overlay.querySelector('[data-ecol-save]'), targets = [...overlay.querySelectorAll('[data-ecol-t]')];
+            const mark = () => { if (saveBtn) saveBtn.disabled = !targets.some(i => i.dataset.dirty); };
+            const saveTargets = () => {
+                const list = targets.filter(i => i.dataset.dirty && i.value !== ''); if (!list.length) return;
+                setEmpCol(st, c => { for (const i of list) { const id = i.dataset.ecolT, n = Math.min(200, num(i.value)); if (n > 0) { c.t[id] = n; c.w[id] = 1; delete c.h[id]; } else delete c.t[id]; } });
+                for (const i of targets) delete i.dataset.dirty;
+                if (targets.includes(document.activeElement)) document.activeElement.blur();
+                mark(); redrawCols(); shortcutToast('Niveaux cibles enregistrés');
+            };
+            targets.forEach(i => { let before = '';
+                i.addEventListener('focus', () => { before = i.value; i.value = ''; });
+                i.addEventListener('input', () => { i.value = i.value.replace(/\D/g, ''); if (i.value !== '') i.dataset.dirty = '1'; mark(); });
+                i.addEventListener('blur', () => { if (i.value === '') i.value = before; });
+                i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveTargets(); } }); });
+            saveBtn?.addEventListener('click', saveTargets);
+            // Saisie d'une cible : les touches ne vont ni aux raccourcis du jeu ni à ceux d'un autre script (Échap ferme toujours).
+            overlay.querySelectorAll('[data-ecol-t]').forEach(i => ['keydown', 'keypress', 'keyup'].forEach(ev => i.addEventListener(ev, e => { if (e.key !== 'Escape') e.stopPropagation(); })));
             adoptTitles(overlay);
             empHighlightMax(overlay);
         };
@@ -8400,6 +8697,8 @@ function ognovaZoomLog(tag, content) {
     .${NS}-eTable th .${NS}-resIcon{width:22px;height:22px}
     .${NS}-ePic img{width:30px;height:30px;border-radius:50%;vertical-align:middle;box-shadow:0 0 0 1px var(--ob-line2),0 2px 6px rgba(0,0,0,.5)}
     .${NS}-eFields span{display:block;font-weight:600;color:var(--ob-text)}.${NS}-eFields small{color:var(--ob-dim);font-weight:400}.${NS}-eFields i{display:block;width:64px;height:4px;margin:3px auto 0;border-radius:2px;background:var(--ob-bg0);overflow:hidden}.${NS}-eFields i b{display:block;height:100%;border-radius:2px}
+    .${NS}-eFields span{white-space:nowrap}.${NS}-eFields em{font-style:normal;font-weight:400;font-size:10px;color:var(--ob-muted);margin-left:6px}.${NS}-eTable .${NS}-eTight{width:1%;white-space:nowrap;padding-left:8px;padding-right:8px}
+    .${NS}-eCrawl{white-space:nowrap}.${NS}-eCrawl b{color:var(--ob-text);font-size:13px}.${NS}-eCrawl small{color:var(--ob-muted);font-size:10px;font-weight:400}.${NS}-eCrawlLow b{color:#f0b44c}
     .${NS}-eTemp{display:inline-block;padding:1px 7px;border-radius:999px;border:1px solid;font-size:10px;font-weight:600;opacity:.9}
     .${NS}-eMine b{color:var(--ob-text);font-size:13px}
     .${NS}-eMine em,.${NS}-eGrid td em{font-style:normal;color:#f0b44c;font-size:10px;margin-left:3px}
@@ -8412,6 +8711,24 @@ function ognovaZoomLog(tag, content) {
     .${NS}-eGrid td,.${NS}-eGrid th{padding:4px 5px;font-size:11px;white-space:nowrap}
     .${NS}-eGrid th:first-child,.${NS}-eGrid td:first-child{position:sticky;left:0;z-index:1;background:var(--ob-bg1)}.${NS}-eGrid thead th:first-child{z-index:3}
     .${NS}-eGrid td.${NS}-eMax{color:var(--ob-accent);font-weight:700}
+    .${NS}-eTools{margin-left:auto;display:flex;gap:4px}
+    .${NS}-eWrap{display:flex;gap:12px;align-items:flex-start}.${NS}-eMain{flex:1 1 0;min-width:0}
+    .${NS}-eCols{flex:0 0 300px;color-scheme:dark;box-sizing:border-box;max-height:70vh;overflow:auto;border:1px solid var(--ob-accent-dim);border-radius:var(--ob-rs);background:var(--ob-bg1);padding:0 10px 8px;font-size:11px}
+    .${NS}-eCol{display:grid;grid-template-columns:22px minmax(0,1fr) 46px 56px 44px;gap:4px;align-items:center;padding:2px 0;color:var(--ob-text2)}.${NS}-eCols1 .${NS}-eCol{grid-template-columns:22px minmax(0,1fr) 46px}
+    .${NS}-eCol>span{line-height:1.2}.${NS}-eCol input[type=checkbox]{justify-self:center;margin:0;width:15px;height:15px;accent-color:var(--ob-accent);cursor:pointer}.${NS}-eCol input.${NS}-eW{accent-color:#f0b44c}.${NS}-eCol input:disabled{opacity:.3;cursor:default}
+    .${NS}-eCol input[type=text]{width:44px;min-width:0;box-sizing:border-box;text-align:center;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:var(--ob-rx);color:var(--ob-muted);font:400 11px var(--ob-font);padding:2px;height:auto}.${NS}-eCol input[type=text].${NS}-eTset{color:#f0b44c;font-weight:700;border-color:#f0b44c}.${NS}-eCol input[type=text]:focus{color:var(--ob-text)}.${NS}-eCol input[type=text]::placeholder{color:var(--ob-dim);font-weight:400}
+    .${NS}-eColHead{position:sticky;top:0;z-index:1;background:var(--ob-bg1);padding:8px 0 6px;border-bottom:1px solid var(--ob-line2)}.${NS}-eColHead b{grid-column:1/3;color:var(--ob-text);font-size:12px}.${NS}-eColHead small{text-align:center;color:var(--ob-muted);font-size:10px}
+    .${NS}-eCols h5{margin:8px 0 3px!important;font-size:10px!important;letter-spacing:.06em;text-transform:uppercase;color:var(--ob-accent)}
+    .${NS}-eColFoot{position:sticky;bottom:-8px;background:var(--ob-bg1);border-top:1px solid var(--ob-line2);display:flex;justify-content:space-between;align-items:center;margin:8px 0 -8px;padding:7px 0}.${NS}-eColFoot button{background:none;border:0;padding:3px 0;color:var(--ob-accent);font:11px var(--ob-font);cursor:pointer}.${NS}-eColFoot button:hover{text-decoration:underline}.${NS}-eColFoot button.${NS}-eSave{background:var(--ob-accent);color:var(--ob-bg0);border-radius:var(--ob-rs);padding:4px 11px;font-weight:700;text-decoration:none}.${NS}-eColFoot button.${NS}-eSave:disabled{opacity:.35;cursor:default}
+    .${NS}-eLfTitle{display:flex;align-items:center;gap:6px;margin:0 0 6px!important;font-size:12px!important;color:var(--ob-text2)}.${NS}-eScroll+.${NS}-eLfTitle{margin-top:14px!important}
+    .${NS}-eGrid th.${NS}-eWatch::after{content:"";display:block;width:5px;height:5px;border-radius:50%;background:#f0b44c;margin:3px auto 0}
+    .${NS}-eGrid sub{font-size:9px;vertical-align:baseline;margin-left:3px;opacity:.85}
+    .${NS}-eGrid td.${NS}-eOff{color:var(--ob-dim)}.${NS}-eGrid td.${NS}-eOk{color:var(--ob-text);font-weight:600}
+    .${NS}-eGrid tbody tr td.${NS}-eL1,.${NS}-eLateKey .${NS}-eL1{background:color-mix(in srgb,#f0b44c 13%,var(--ob-bg1))!important}.${NS}-eGrid tbody tr td.${NS}-eL2,.${NS}-eLateKey .${NS}-eL2{background:color-mix(in srgb,#f0b44c 32%,var(--ob-bg1))!important}.${NS}-eGrid tbody tr td.${NS}-eL3,.${NS}-eLateKey .${NS}-eL3{background:color-mix(in srgb,#e8892b 58%,var(--ob-bg1))!important}
+    .${NS}-eGrid td:is(.${NS}-eL1,.${NS}-eL2){color:#ffd98f;font-weight:700}.${NS}-eGrid td.${NS}-eL3{color:#fff;font-weight:700}.${NS}-eGrid td:is(.${NS}-eL1,.${NS}-eL2,.${NS}-eL3) .${NS}-eZero{color:inherit}.${NS}-eGrid td.${NS}-eL3 em{color:#fff}
+    .${NS}-eGap,.${NS}-eGapOk{margin-left:6px;font-size:9.5px}.${NS}-eGap{background:color-mix(in srgb,#f0b44c 30%,var(--ob-bg1));color:#ffd98f;border-radius:999px;padding:1px 6px;font-weight:700}.${NS}-eGapOk{color:var(--ob-dim)}
+    .${NS}-eLateKey{display:flex;gap:12px;margin-top:8px;font-size:10px;color:var(--ob-muted)}.${NS}-eLateKey span{display:flex;align-items:center;gap:5px}.${NS}-eLateKey i{width:20px;height:9px;border-radius:3px;border:1px solid var(--ob-line)}
+    @media (max-width:899px){.${NS}-eWrap{flex-direction:column-reverse;align-items:stretch}.${NS}-eMain{flex:none}.${NS}-eCols{flex:none;max-height:45vh}}
     .${NS}-ePct{background:linear-gradient(90deg,color-mix(in srgb,var(--ob-accent) 18%,transparent) var(--w,0%),transparent var(--w,0%))!important;font-weight:700}
     .${NS}-eRes-m{color:var(--ob-metal)}.${NS}-eRes-c{color:var(--ob-crystal)}.${NS}-eRes-d{color:var(--ob-deut)}
     .${NS}-eBtn{display:inline-flex;align-items:center;gap:6px;margin-left:6px;background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);border-radius:var(--ob-r);padding:6px 10px;font:11px var(--ob-font);cursor:pointer}
@@ -8432,6 +8749,87 @@ function ognovaZoomLog(tag, content) {
     // Affichage et navigation seulement : aucun raccourci n'envoie de flotte, de sonde ni ne rappelle une flotte.
     function topbarEnabled() { return settings().topbar !== false; }
     function shortcutsEnabled() { return settings().shortcuts !== false; }
+    /* Barre d'icônes au choix du joueur (DeftFr, 30/12) : chaque rangée garde ses icônes, on en retire, on en ajoute, on change l'ordre. */
+    const TB_MAIN_DEF = ['harvest', 'empire', 'pins', 'chrono', 'settings', 'scan', 'ghost'], TB_TOP_DEF = ['trader', 'auction', 'orion'], TB_EXTRA = ['gains', 'todo', 'lithium'];
+    function tbLayout() {
+        const s = settings().tbBar || {};
+        const clean = (a, ok) => Array.isArray(a) ? a.filter((k, i) => ok.includes(k) && a.indexOf(k) === i) : null;
+        const main = clean(s.main, [...TB_MAIN_DEF, ...TB_EXTRA]) || TB_MAIN_DEF.slice();
+        if (!main.includes('settings')) main.push('settings'); // jamais retirable : sinon plus d'accès aux réglages
+        return { main, top: clean(s.top, TB_TOP_DEF) || TB_TOP_DEF.slice() };
+    }
+    function tbSave(lay) {
+        const s = { ...settings() };
+        if (lay.main.join() === TB_MAIN_DEF.join() && lay.top.join() === TB_TOP_DEF.join()) delete s.tbBar; else s.tbBar = { main: lay.main, top: lay.top };
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+    }
+    const tbEdit = { on: false, sel: null, drag: null };
+    function tbRebuild() { document.getElementById(`${NS}-topbar`)?.remove(); installTopbar(); if (tbEdit.on) tbEditPaint(); }
+    function tbRowOf(k) { return TB_TOP_DEF.includes(k) ? 'top' : 'main'; }
+    function tbEditStart() { if (!document.getElementById(`${NS}-topbar`)) return; tbEdit.on = true; tbEdit.sel = null; try { const pop = document.getElementById(`${NS}-aucPop`); if (pop) pop.style.display = 'none'; } catch { /* rien */ } tbEditPaint(); }
+    function tbEditStop() {
+        tbEdit.on = false; tbEdit.sel = null;
+        document.getElementById(`${NS}-tbEd`)?.remove();
+        document.querySelectorAll(`#${NS}-topbar, #${NS}-evbar`).forEach(e => e.classList.remove(`${NS}-tbEditing`));
+        document.querySelectorAll(`#${NS}-topbar button, #${NS}-evbar button`).forEach(b => { b.draggable = false; b.classList.remove(`${NS}-tbSel`); });
+    }
+    function tbEditPaint() {
+        const bar = document.getElementById(`${NS}-topbar`); if (!bar) return;
+        document.querySelectorAll(`#${NS}-topbar, #${NS}-evbar`).forEach(e => e.classList.add(`${NS}-tbEditing`));
+        document.querySelectorAll(`#${NS}-topbar button[data-tb], #${NS}-evbar button[data-tb]`).forEach(b => { b.draggable = true; b.classList.toggle(`${NS}-tbSel`, b.dataset.tb === tbEdit.sel); });
+        const lay = tbLayout(), shown = [...lay.main, ...lay.top], avail = [...TB_TOP_DEF, ...TB_MAIN_DEF, ...TB_EXTRA].filter(k => !shown.includes(k));
+        const sel = tbEdit.sel, row = sel ? lay[tbRowOf(sel)] : [], i = row.indexOf(sel);
+        let ed = document.getElementById(`${NS}-tbEd`);
+        if (!ed) { ed = document.createElement('div'); ed.id = `${NS}-tbEd`; }
+        bar.after(ed);
+        const btn = installTopbar.btn || (() => '');
+        ed.innerHTML = `<div class="${NS}-tbEdRow"><b>Modifier la barre</b><button type="button" data-tbe="done">Terminer</button></div>`
+            + `<div class="${NS}-tbEdRow"><button type="button" data-tbe="left" title="Déplacer vers la gauche"${sel && i > 0 ? '' : ' disabled'}>‹</button><button type="button" data-tbe="right" title="Déplacer vers la droite"${sel && i < row.length - 1 ? '' : ' disabled'}>›</button><button type="button" data-tbe="del"${sel && sel !== 'settings' ? '' : ' disabled'}>Retirer</button><button type="button" data-tbe="reset">Par défaut</button></div>`
+            + `<div class="${NS}-tbEdLab">Disponibles</div><div class="${NS}-tbEdAvail">${avail.map(k => btn(k)).join('') || `<span>Toutes les icônes sont affichées</span>`}</div>`;
+    }
+    function tbEditMove(key, toKey) {
+        const lay = tbLayout(), name = tbRowOf(key); if (name !== tbRowOf(toKey) || key === toKey) return;
+        const row = lay[name], from = row.indexOf(key), to = row.indexOf(toKey); if (from < 0 || to < 0) return;
+        row.splice(from, 1); row.splice(to, 0, key); tbSave(lay); tbRebuild();
+    }
+    (function tbEditInstall() {
+        const inBar = t => t.closest?.(`#${NS}-topbar [data-tb], #${NS}-evbar [data-tb]`);
+        document.addEventListener('click', e => {
+            if (!tbEdit.on) return;
+            const ed = e.target.closest?.(`#${NS}-tbEd`);
+            if (ed) {
+                e.preventDefault(); e.stopImmediatePropagation();
+                const lay = tbLayout(), add = e.target.closest('[data-tb]')?.dataset.tb, act = e.target.closest('[data-tbe]')?.dataset.tbe, sel = tbEdit.sel;
+                if (add) { lay[tbRowOf(add)].push(add); tbEdit.sel = add; tbSave(lay); tbRebuild(); return; }
+                if (act === 'done') { tbEditStop(); return; }
+                if (act === 'reset') { tbEdit.sel = null; tbSave({ main: TB_MAIN_DEF.slice(), top: TB_TOP_DEF.slice() }); tbRebuild(); return; }
+                if (!sel) return;
+                const row = lay[tbRowOf(sel)], i = row.indexOf(sel);
+                if (act === 'del' && sel !== 'settings' && i >= 0) { row.splice(i, 1); tbEdit.sel = null; }
+                else if (act === 'left' && i > 0) { row.splice(i, 1); row.splice(i - 1, 0, sel); }
+                else if (act === 'right' && i >= 0 && i < row.length - 1) { row.splice(i, 1); row.splice(i + 1, 0, sel); }
+                else return;
+                tbSave(lay); tbRebuild(); return;
+            }
+            const b = inBar(e.target);
+            if (b) { e.preventDefault(); e.stopImmediatePropagation(); tbEdit.sel = tbEdit.sel === b.dataset.tb ? null : b.dataset.tb; tbEditPaint(); }
+        }, true);
+        // Entrée dans le mode : clic droit sur la barre (appui long sur téléphone). Geste du joueur uniquement.
+        document.addEventListener('contextmenu', e => { if (!e.target.closest?.(`#${NS}-topbar, #${NS}-evbar`)) return; e.preventDefault(); if (!tbEdit.on) tbEditStart(); }, true);
+        let hold = null; const drop = () => { clearTimeout(hold); hold = null; };
+        document.addEventListener('touchstart', e => { drop(); if (tbEdit.on || !e.target.closest?.(`#${NS}-topbar, #${NS}-evbar`)) return; hold = setTimeout(() => { hold = null; tbEditStart(); }, 650); }, { passive: true });
+        ['touchend', 'touchmove', 'touchcancel'].forEach(t => document.addEventListener(t, drop, { passive: true }));
+        document.addEventListener('dragstart', e => { const b = tbEdit.on && inBar(e.target); if (!b) return; tbEdit.drag = b.dataset.tb; try { e.dataTransfer.setData('text/plain', b.dataset.tb); e.dataTransfer.effectAllowed = 'move'; } catch { /* rien */ } });
+        document.addEventListener('dragover', e => { if (!tbEdit.on || !tbEdit.drag) return; const b = inBar(e.target); if ((b && tbRowOf(b.dataset.tb) === tbRowOf(tbEdit.drag)) || e.target.closest?.(`#${NS}-tbEd`)) e.preventDefault(); });
+        document.addEventListener('drop', e => {
+            if (!tbEdit.on || !tbEdit.drag) return; const key = tbEdit.drag; tbEdit.drag = null;
+            const b = inBar(e.target);
+            if (b) { e.preventDefault(); tbEditMove(key, b.dataset.tb); }
+            else if (e.target.closest?.(`#${NS}-tbEd`) && key !== 'settings') { e.preventDefault(); const lay = tbLayout(), row = lay[tbRowOf(key)], i = row.indexOf(key); if (i >= 0) { row.splice(i, 1); tbEdit.sel = null; tbSave(lay); tbRebuild(); } }
+        });
+        document.addEventListener('dragend', () => { tbEdit.drag = null; });
+        document.addEventListener('keydown', e => { if (tbEdit.on && e.key === 'Escape') tbEditStop(); });
+    })();
     function installTopbar() {
         const list = document.querySelector('#planetList');
         if (!list || !topbarEnabled() || document.getElementById(`${NS}-topbar`)) return;
@@ -8457,10 +8855,21 @@ function ognovaZoomLog(tag, content) {
         const GAVEL_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M1 21h12v2H1zM5.245 8.07l2.83-2.827 14.14 14.142-2.828 2.828zM12.317 1l5.657 5.656-2.83 2.83-5.654-5.66zM3.825 9.485l5.657 5.657-2.828 2.828-5.657-5.657z"/></svg>';
         const GHOST_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 2a8 8 0 0 0-8 8v11l3-2 2.5 2L12 19l2.5 2 2.5-2 3 2V10a8 8 0 0 0-8-8zm-3 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>';
         const ORION_SVG = '<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14a7 7 0 0 0 0-14zm0 2a5 5 0 1 1 0 10a5 5 0 0 1 0-10z"/><circle cx="12" cy="12" r="2.3"/><circle cx="20.2" cy="5.2" r="1.7"/><circle cx="3.8" cy="18.8" r="1.7"/></svg>';
-        const svgOf = { gavel: GAVEL_SVG, ghost: GHOST_SVG, rocket: envoisIconSvg(), orion: ORION_SVG };
+        const svg = d => `<svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+        const extraItems = [
+            ['gains', 'gains', 'Gains : bilan par jour, expéditions, combats, anomalies'],
+            ['todo', 'todo', 'Todolists : récapitulatif de toutes les planètes'],
+            ['lithium', 'lithium', 'Simulateur de production de lithium'],
+        ];
+        const svgOf = { gavel: GAVEL_SVG, ghost: GHOST_SVG, rocket: envoisIconSvg(), orion: ORION_SVG,
+            gains: svg('M4 20V10h4v10zM10 20V4h4v16zM16 20v-7h4v7z'), todo: svg('M3 5h2v2H3zm4 0h14v2H7zM3 11h2v2H3zm4 0h14v2H7zM3 17h2v2H3zm4 0h14v2H7z'), lithium: svg('M9 2h6v2h-1v5.2l5.3 9A2.5 2.5 0 0 1 17.1 22H6.9a2.5 2.5 0 0 1-2.2-3.8l5.3-9V4H9zm2.6 9.2L9.4 15h5.2l-2.2-3.8z') };
+        const byKey = Object.fromEntries([...items, ...evItems, ...extraItems].map(x => [x[0], x]));
+        const btnHtml = k => { const it = byKey[k]; if (!it) return ''; const [, g, t] = it; return `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : `${NS}-mi`}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`; };
+        installTopbar.btn = btnHtml;
+        const lay = tbLayout();
         document.getElementById(`${NS}-evbar`)?.remove();
         const ev = document.createElement('div'); ev.id = `${NS}-evbar`;
-        ev.innerHTML = evItems.map(([k, g, t]) => `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : `${NS}-mi`}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`).join('');
+        ev.innerHTML = lay.top.map(btnHtml).join('');
         ev.addEventListener('click', e => { const k = e.target.closest('[data-tb]')?.dataset.tb; if (k === 'trader') location.href = IE_URL; else if (k === 'auction') location.href = AUCTION_URL; else if (k === 'orion') location.href = '/game/index.php?page=ingame&component=orion&tab=missions'; });
         const cc = document.querySelector('#countColonies');
         /* 1.2.312 (DeftFr) : une seule barre sur toute la largeur, le nombre de planètes du jeu repris à gauche, icônes à la taille de la barre du dessous. */
@@ -8471,8 +8880,8 @@ function ognovaZoomLog(tag, content) {
             ev.classList.add(`${NS}-evSide`); cc.classList.add(`${NS}-ccBar`); cc.appendChild(ev);
         } else list.parentNode.insertBefore(ev, list);
         /* 1.3.48 : nombre de colonnes partagé par les deux barres, pour aligner leurs icônes. */
-        try { ev.style.setProperty('--ob-tbN', String(items.length)); bar.style.setProperty('--ob-tbN', String(items.length)); } catch { /* rien */ }
-        bar.innerHTML = items.map(([k, g, t]) => `<button type="button" class="${svgOf[g] ? `${NS}-tbSvg` : `${NS}-mi`}" data-tb="${k}" title="${esc(t)}">${svgOf[g] || g}</button>`).join('');
+        try { const n = String(Math.max(lay.main.length, lay.top.length + 2, 1)); ev.style.setProperty('--ob-tbN', n); bar.style.setProperty('--ob-tbN', n); ev.style.setProperty('--ob-tbT', String(lay.top.length)); } catch { /* rien */ }
+        bar.innerHTML = lay.main.map(btnHtml).join('');
         bar.addEventListener('click', e => {
             const b = e.target.closest('[data-tb]');
             if (!b) return;
@@ -8481,6 +8890,7 @@ function ognovaZoomLog(tag, content) {
             else if (k === 'pins') openMarks();
             else if (k === 'gains') openGains();
             else if (k === 'todo') openPlanetRecap();
+            else if (k === 'lithium') openLithiumSim();
             else if (k === 'settings') { if (sideIs('settings')) closeGains(); else openSettings(); }
             else if (k === 'harvest') envoisToggle(); /* 1.2.281 (DeftFr) : l'icône ouvre « Mes envois » ; la Collecte s'y trouve. */
             else if (k === 'marks') { if (sideIs('marks')) closeGains(); else openMarks('tags'); }
@@ -8590,6 +9000,7 @@ function ognovaZoomLog(tag, content) {
             <div class="${NS}-aucPopFoot">Clic sur le marteau : page du commissaire-priseur. La Chronologie n’affiche jamais l’heure exacte de fin, seulement « ~ 40 min / &lt; 20 min / &lt; 5 min ».</div>`;
     }
     function aucPopShow(anchor, htmlFn = aucPopHtml) {
+        if (tbEdit.on) return; /* mode édition de la barre : pas de fenêtre de survol (DeftFr) */
         let pop = document.getElementById(`${NS}-aucPop`); aucPopShow.fn = htmlFn;
         if (!pop) { pop = document.createElement('div'); pop.id = `${NS}-aucPop`; document.body.appendChild(pop); pop.addEventListener('mouseenter', () => clearTimeout(aucPopShow.t)); pop.addEventListener('mouseleave', () => aucPopHide()); }
         pop.innerHTML = htmlFn(); pop.style.display = 'block';
@@ -9054,6 +9465,13 @@ function ognovaZoomLog(tag, content) {
     #${NS}-aucPop{display:none;position:fixed;z-index:1000004;width:330px;padding:10px 12px;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:var(--ob-r);box-shadow:0 8px 24px rgba(0,0,0,.5);font:12px var(--ob-font);color:var(--ob-text)}#${NS}-aucPop:before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;border-radius:var(--ob-r) 0 0 var(--ob-r);background:var(--ob-aurora)}
     .${NS}-aucPopHead{font-weight:700;color:var(--ob-text);margin-bottom:8px}.${NS}-aucPopRow{display:grid;grid-template-columns:12px 48px 1fr;gap:8px;align-items:start;padding:4px 6px;border-radius:var(--ob-rx);color:var(--ob-text2)}.${NS}-aucPopRow i{width:10px;height:10px;border-radius:50%;margin-top:3px;box-shadow:0 0 5px currentColor}.${NS}-aucPopRow b{color:var(--ob-text)}.${NS}-aucPopCur{background:var(--ob-bg2);outline:1px solid var(--ob-line2)}.${NS}-aucPopFoot{margin-top:8px;color:var(--ob-muted);font-size:11px;line-height:1.4}
     #${NS}-topbar .${NS}-tbSpin{animation:${NS}-spin 1s linear infinite}
+    :is(#${NS}-topbar,#${NS}-evbar).${NS}-tbEditing{outline:1px dashed var(--ob-accent);outline-offset:-1px}:is(#${NS}-topbar,#${NS}-evbar).${NS}-tbEditing button{cursor:grab}:is(#${NS}-topbar,#${NS}-evbar) button.${NS}-tbSel{color:var(--ob-accent)!important;filter:drop-shadow(0 0 3px var(--ob-accent));opacity:1}
+    #${NS}-tbEd{margin:0 0 4px;padding:6px 8px;border-radius:10px;background:var(--ob-bg0);border:1px solid var(--ob-accent);font:11px var(--ob-font);color:var(--ob-text);position:relative;z-index:11;box-sizing:border-box}
+    #${NS}-tbEd .${NS}-tbEdRow{display:flex;align-items:center;gap:4px;margin-bottom:5px}#${NS}-tbEd .${NS}-tbEdRow b{flex:1;font-weight:700}
+    #${NS}-tbEd [data-tbe]{background:var(--ob-bg2);border:1px solid var(--ob-line2);border-radius:6px;color:var(--ob-text);font:11px var(--ob-font);padding:2px 7px;cursor:pointer;min-height:22px}#${NS}-tbEd [data-tbe]:disabled{opacity:.35;cursor:default}#${NS}-tbEd [data-tbe="done"]{border-color:var(--ob-accent);color:var(--ob-accent)}
+    #${NS}-tbEd .${NS}-tbEdLab{color:var(--ob-muted);font-size:10px;text-transform:uppercase;letter-spacing:.04em;border-top:1px solid var(--ob-line2);padding-top:5px;margin-bottom:3px}
+    #${NS}-tbEd .${NS}-tbEdAvail{display:flex;flex-wrap:wrap;gap:4px;min-height:26px;align-items:center}#${NS}-tbEd .${NS}-tbEdAvail span{color:var(--ob-muted)}
+    #${NS}-tbEd .${NS}-tbEdAvail button{width:28px;height:26px;background:var(--ob-bg2);border:1px solid var(--ob-line2);border-radius:6px;color:var(--ob-muted);font-size:17px!important;line-height:1!important;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}#${NS}-tbEd .${NS}-tbEdAvail button:hover{color:var(--ob-accent);border-color:var(--ob-accent)}#${NS}-tbEd .${NS}-tbEdAvail svg{fill:currentColor;display:block}
     @keyframes ${NS}-spin{to{transform:rotate(360deg)}}
     #${NS}-keys{position:fixed;left:50%;bottom:33px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:7px;z-index:10;pointer-events:none;max-width:60vw}
     #${NS}-keys button{pointer-events:all;display:inline-flex;align-items:center;justify-content:space-evenly;gap:4px;min-width:34px;height:26px;padding:0 8px;border-radius:999px;border:1px solid var(--ob-line2);background:#0a1512;color:#eafff8;font:11px/26px var(--ob-font);text-transform:uppercase;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.6);white-space:nowrap;transition:border-color .12s,color .12s;border-width:1.5px;border-color:var(--ob-accent)}
@@ -10185,8 +10603,10 @@ function ognovaZoomLog(tag, content) {
         // Le pseudo lui-même ouvre notre fiche au survol (à la place de l'infobulle du jeu).
         const nameEl = cell.querySelector('[class*="status_abbr"]');
         if (nameEl && !own) {
-            ['tooltipRel', 'tooltip', 'tooltipRight', 'tooltipLeft', 'tooltipClose', 'tooltipUpdate', 'tooltipCustom'].forEach(c => nameEl.classList.remove(c));
-            nameEl.removeAttribute('title'); nameEl.removeAttribute('data-tooltip-title'); nameEl.removeAttribute('rel');
+            // `rel` et `tooltipRel` restent : d'autres outils de galaxie reconnaissent le joueur de la ligne grâce à eux.
+            ['tooltip', 'tooltipRight', 'tooltipLeft', 'tooltipClose', 'tooltipUpdate', 'tooltipCustom'].forEach(c => nameEl.classList.remove(c));
+            nameEl.removeAttribute('title'); nameEl.removeAttribute('data-tooltip-title');
+            if (!nameEl.dataset.noTip) { nameEl.dataset.noTip = '1'; nameEl.addEventListener('mouseenter', () => setTimeout(() => { try { nameEl._tippy?.destroy?.(); } catch { /* déjà absente */ } }, 0)); }
             // Le jeu attache ses infobulles avec tippy (instance `_tippy` sur l'élément) : on la détruit, sinon elle s'affiche par-dessus la nôtre.
             try { nameEl._tippy?.destroy?.(); if (typeof window.removeTooltip === 'function') window.removeTooltip(nameEl); } catch { /* infobulle du jeu déjà absente */ }
             nameEl.classList.add(`${NS}-gName`); nameEl.dataset.uid = uid;
@@ -10700,6 +11120,7 @@ function ognovaZoomLog(tag, content) {
     #galaxyContent .cellPlayerName>[class*=status_abbr]{display:block!important;flex:0 1 auto;max-width:108px;margin-right:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:28px}
     #galaxyContent .cellPlayerName pre{display:inline;flex:none;white-space:nowrap;font:inherit;font-size:9px;line-height:28px;color:var(--ob-dim);margin:0 3px 0 0;order:-1}
     #galaxyContent .cellPlayerName .${NS}-gName:hover{text-decoration:underline;cursor:pointer}
+    #galaxyContent .ctContentRow .cellPlayerName{padding-inline:3px!important;column-gap:1px!important}#galaxyContent .cellPlayerName :is(.${NS}-gRank,.${NS}-pinFlag){margin-left:2px!important}#galaxyContent .cellPlayerName .${NS}-gNote{margin-left:1px!important}#galaxyContent .cellPlayerName :is(pre,.honorRank){margin-right:2px!important}
     .${NS}-phxSim{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid var(--ob-line,#2a3340);border-radius:9px;color:var(--ob-accent,#3fd6a7)!important;font:600 10px/14px var(--ob-font,Verdana);text-decoration:none!important;white-space:nowrap;cursor:pointer}.${NS}-phxSim:hover{background:color-mix(in srgb,var(--ob-accent) 14%,transparent)}
     .galaxyTable .phalanxlink{margin-left:auto!important}.galaxyTable .${NS}-tag{margin-left:4px}
     #galaxyContent .status_abbr_inactive{color:#a9b4bf!important}#galaxyContent .status_abbr_longinactive{color:#74808c!important}
@@ -10935,7 +11356,7 @@ function ognovaZoomLog(tag, content) {
     Object.assign(window.oglBilan ||= {}, { ptreRequest, ptrePostSpyReport, ptreGalaxy: (...a) => ptreGalaxy(...a) });
     (function installPtreCss() { const st = document.createElement('style'); st.textContent = `.${NS}-ptreDot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ob-line2);margin-left:6px;vertical-align:middle}.${NS}-ptreOk{background:var(--ob-accent)}.${NS}-ptreKo{background:#e67e22}.${NS}-mActs a.${NS}-mPtre{font-size:9px;font-weight:700;letter-spacing:.04em}`; document.head.appendChild(st); })();
     const SPY_KEY = `${STORE_KEY}:spy`;
-    const SPY_TTL = 24 * 3600e3;
+    const SPY_TTL = 24 * 3600e3; // 1.3.150 : ne sert plus qu'aux pastilles de la galaxie (rapport récent) ; le tableau garde tout jusqu'à la corbeille
     // Suppression de messages : même requête que le jeu (flagDeleted) avec son jeton ; le jeton renvoyé remplace l'ancien.
     function deleteMessages(ids) {
         ids = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean))];
@@ -10950,11 +11371,27 @@ function ognovaZoomLog(tag, content) {
         }).catch(e => { logError('suppression messages', e); return false; });
     }
     Object.assign(window.oglBilan ||= {}, { deleteMessages });
-    function spyDb() { const db = pmLoad(SPY_KEY, {}); const now = Date.now(); for (const [id, r] of Object.entries(db)) if (!r || now - (r.time || 0) > SPY_TTL) delete db[id]; return db; }
+    /* 1.3.150 (DeftFr) : un rapport sort du tableau d'espionnage quand le jeu le met à la corbeille (bouton du jeu, requête flagDeleted). */
+    safe('espionnage : corbeille', () => { try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { try {
+        const u = String(st?.url || ''); if (!/action=flagDeleted/.test(u)) return;
+        const raw = typeof st.data === 'string' ? decodeURIComponent(st.data) : JSON.stringify(st.data || '');
+        const ids = [...raw.matchAll(/messageIds?(?:\[\d*\])?"?[=:]\[?"?(\d+)/g)].map(x => x[1]).concat([...raw.matchAll(/"(\d{4,})"/g)].map(x => x[1]));
+        const db = pmLoad(SPY_KEY, {}); let ch = false;
+        if (ids.length) ids.forEach(id => { if (db[id]) { delete db[id]; ch = true; } });
+        else { if (Object.keys(db).length) { pmSave(SPY_KEY, {}); } setTimeout(() => { try { readSpyReports(document); renderSpyTable(); } catch (e2) { /* page quittée */ } }, 1500); return; }
+        if (ch) { pmSave(SPY_KEY, db); try { renderSpyTable(); } catch (e2) { /* tableau absent */ } }
+    } catch (err) { logError('espionnage : corbeille', err); } }); } catch (e) { /* pas de jQuery */ } });
+    function spyDb() { const db = pmLoad(SPY_KEY, {}); const now = Date.now(); for (const [id, r] of Object.entries(db)) if (!r) delete db[id]; return db; }
     const spySort = () => uiState().spySort || { field: 'time', dir: -1 };
     const spyOpenIds = new Set(); // rapports dont les vagues sont dépliées (« … »)
     const SPY_SHIPS = [202, 203, 219, 210, 209];
     // Lecture d'un rapport d'espionnage sortant depuis son message (données brutes du jeu) ; null si ce n'en est pas un.
+    /* 1.3.173 : recherches FdV (total du compte) et classes du défenseur, pour le combat simulé de la colonne « net ». */
+    function spyFoeExtra(d) {
+        const pj = s => { if (!s || s === '-') return {}; try { return JSON.parse(s) || {}; } catch { return {}; } };
+        const lfr = {}; for (const [k, v] of Object.entries(pj(d.rawLfresearch))) { const n = num(v && typeof v === 'object' ? (v.level ?? v.amount) : v); if (n > 0) lfr[k] = n; }
+        return { lfr, clsI: String(pj(d.rawCharacterclass).icon || ''), aclsI: String(pj(d.rawAllianceclass).icon || '') };
+    }
     function parseSpyMsg(m, me) {
         const d = m.querySelector('.rawMessageData')?.dataset;
         if (!d || d.rawCoordinates == null || d.rawLoot == null) return null;
@@ -10977,6 +11414,7 @@ function ognovaZoomLog(tag, content) {
                 ships: parseJson(d.rawFleet), defs: parseJson(d.rawDefense), techs: parseJson(d.rawResearch), attacking,
             };
             r.wave1 = Math.floor(r.total * loot);
+            Object.assign(r, spyFoeExtra(d));
             r.msu = toMsu(res.map(v => v * loot), msuRatio());
             // Classe du joueur, alliance (étiquette après le nom) et classe d'alliance (DeftFr 19 déc.) : données brutes si le jeu en
             // donne, sinon les lignes « Joueur : X (TAG) », « Classe : … », « Classe d'alliance : … » du rapport.
@@ -11007,15 +11445,15 @@ function ognovaZoomLog(tag, content) {
         let changed = false;
         root.querySelectorAll('.msg[data-msg-id]').forEach(m => {
             const id = m.getAttribute('data-msg-id');
+            if (m.querySelector('.msgRestoreBtn')) { if (db[id]) { delete db[id]; changed = true; } return; } // 1.3.150 : message dans la corbeille
             const d = m.querySelector('.rawMessageData')?.dataset;
             if (!d || d.rawCoordinates == null || d.rawLoot == null) return;
             const prev = db[id];
-            if (prev) { const attacking = num(d.rawAttacking); if (prev.attacking !== attacking) { prev.attacking = attacking; changed = true; } return; }
+            if (prev) { const attacking = num(d.rawAttacking); if (prev.attacking !== attacking) { prev.attacking = attacking; changed = true; } if (prev.lfr === undefined) { Object.assign(prev, spyFoeExtra(d)); changed = true; } return; }
             const r = parseSpyMsg(m, me);
             if (!r) return;
             /* 1.2.162 : niveau d'astrophysique vu dans le rapport, gardé sur la fiche du joueur (planètes possibles). */
             { const t124 = r.techs?.[124], astroLvl = num(t124 && typeof t124 === 'object' ? (t124.level ?? t124.amount) : t124); if (r.uid && astroLvl > 0) { const pdb = playersDb(); const pp = pdb[r.uid] ||= { planets: {} }; if (!(num(pp.astro?.time) >= r.time)) { pp.astro = { lvl: astroLvl, time: r.time }; savePlayersDb(pdb); } } }
-            if (Date.now() - r.time > SPY_TTL) return; // le tableau ne garde que 24 h (la carte du message, elle, est toujours faite)
             db[id] = r; changed = true;
         });
         if (changed) pmSave(SPY_KEY, db);
@@ -11097,7 +11535,7 @@ function ognovaZoomLog(tag, content) {
         const ignored = all.filter(r => states.get(r) === 'ignore').length;
         const list = showIgnored ? all : all.filter(r => states.get(r) !== 'ignore');
         if (!list.length) return `<div class="${NS}-spy"><div class="${NS}-empty">${ignored} rapport${ignored > 1 ? 's' : ''} ignoré${ignored > 1 ? 's' : ''} par les règles · <a href="#" data-spy-ignored>afficher</a> · <a href="#" data-spy-rules>règles</a></div></div>`;
-        const key = r => st.field === 'coords' ? r.coords.split(':').reduce((n, x) => n * 1000 + Number(x), 0) : st.field === 'name' ? r.name.toLowerCase() : st.field === 'loot' ? val(r) : r[st.field] ?? 0;
+        const key = r => st.field === 'coords' ? r.coords.split(':').reduce((n, x) => n * 1000 + Number(x), 0) : st.field === 'name' ? r.name.toLowerCase() : st.field === 'loot' ? val(r) : st.field === 'net' ? r.time : r[st.field] ?? 0;
         list.sort((a, b) => { const ka = key(a), kb = key(b); return (typeof ka === 'string' ? ka.localeCompare(kb) : ka - kb) * st.dir; });
         const cap = shipCapacityKnown();
         const capOf = id => num(pmLoad(CARGO_KEY, { cap: {} }).cap?.[id]) || CARGO_BASE[id] || 0;
@@ -11133,7 +11571,7 @@ function ognovaZoomLog(tag, content) {
                 <td class="${NS}-sLoot ${NS}-sGauge" style="--sp:${Math.max(0.02, Math.min(1, num(val(r)) / lootMax)).toFixed(3)}" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}">${fmtUnit(val(r))}</a></td>
                 <td class="${r.fleet > 0 ? NS + '-sWarn' : ''}">${hidden(r.fleet)}</td>
                 <td class="${r.def > 0 ? NS + '-sWarn' : ''}">${hidden(r.def)}</td>
-                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
+                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}" title="Simuler le combat (simulateur OGNova)">▶</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
             </tr>${wavesHtml}`;
         }).join('');
         return `<div class="${NS}-spy"><table class="${NS}-table ${NS}-spyTable"><thead><tr>${th('n', '#', 'ordre')}${th('time', 'âge')}${th('activity', '*', 'activité')}<th>type</th>${th('coords', 'coord.')}${th('name', 'joueur')}${th('loot', useMsu ? 'MSU' : 'ress.', 'butin de la première vague (clic sur le total : MSU / ressources)')}${th('fleet', 'flotte')}${th('def', 'déf.')}<th></th></tr></thead>
@@ -11159,6 +11597,7 @@ function ognovaZoomLog(tag, content) {
         box.innerHTML = html;
         const table = box.firstElementChild;
         if (anchor) anchor.parentNode.insertBefore(table, anchor); else content.prepend(table);
+        /* 1.3.181 : les bonus du défenseur ne sont plus lus à l'affichage du tableau, seulement à l'ouverture du simulateur (raidFoeOne). */
         /* 1.2.362 (DeftFr) : le résumé va dans la barre du jeu, entre « effacer… » et « Filtre ». */
         { const sumEl = table.querySelector('[data-spy-sum]'), before = document.querySelector('.tabsWrapperSubMenu .messagesExtraBtns'); if (sumEl && before) { const d = document.createElement('div'); d.className = `${NS}-spySum`; d.innerHTML = sumEl.innerHTML; before.parentNode.insertBefore(d, before); sumEl.remove(); table.querySelector('[data-spy-sumsep]')?.remove(); } }
         table.addEventListener('click', e => {
@@ -11239,7 +11678,8 @@ function ognovaZoomLog(tag, content) {
         const type = /lune|moon/i.test(dlg.querySelector('.msg_title')?.textContent || '') ? 3 : 1;
         const host = dlg.querySelector('message-footer-actions, .msg_actions, .ui-dialog-titlebar') || dlg;
         const box = document.createElement('span'); box.className = `${NS}-spyDlg`;
-        box.innerHTML = `<a class="${NS}-pillBtn" href="${simulatorLink(api, coords)}" target="_blank" rel="noopener" title="Ouvrir ce rapport dans le simulateur (réglages)">Simuler</a>${coords ? ` <a class="${NS}-pillBtn" href="${spyAttackHref({ coords, type })}" title="Page Flotte vers cette position, mission attaquer">Attaquer</a> ${tagButton(coords)}` : ''}`;
+        const own = simChoice() === 'ognova' ? Object.values(spyDb()).find(x => x && x.api === api) : null;
+        box.innerHTML = `${own ? `<a class="${NS}-pillBtn" href="#" data-raid-sim="${esc(own.id)}" title="Simuler ce combat dans le simulateur OGNova">Simuler</a>` : `<a class="${NS}-pillBtn" href="${simulatorLink(api, coords)}" target="_blank" rel="noopener" title="Ouvrir ce rapport dans le simulateur (réglages)">Simuler</a>`}${coords ? ` <a class="${NS}-pillBtn" href="${spyAttackHref({ coords, type })}" title="Page Flotte vers cette position, mission attaquer">Attaquer</a> ${tagButton(coords)}` : ''}`;
         host.appendChild(box);
     }
     // 1.2.119 (DeftFr) : bouton « C » dans la barre de boutons du message de combat, au style des boutons du jeu (copie de
@@ -11342,7 +11782,7 @@ function ognovaZoomLog(tag, content) {
         const title = `<a href="#" class="${NS}-gName" data-uid="${r.uid}" data-tip-card="${r.uid}">${esc(r.name || '?')}</a>${r.ally ? `<span class="${NS}-mAlly">[${esc(r.ally)}]</span>` : ''}${f ? `<span class="${NS}-mFlag" style="color:${f[1]};border-color:${f[1]}">${f[0]} ${esc(f[2])}</span>` : ''}${st ? `<span class="${NS}-mFlag" style="color:${st[1]};border-color:${st[1]}">${esc(st[0])}</span>` : ''}<small>· ${r.type === 3 ? 'lune' : 'planète'} ${esc(r.coords)} · activité ${r.activity >= 60 ? '> 60 min' : `${r.activity} min`}${r.attacking ? ' · <b>attaque en cours</b>' : ''}</small>${tokens}`;
         const kv = `<div class="${NS}-mKv"><span>Butin ${Math.round(r.loot * 100)} % <b>${fmt(wave)}</b></span><span title="${esc(ships || 'aucun vaisseau vu')}">Flotte <b${r.fleet > 0 ? ` class="${NS}-mO"` : ''}>${fleetTxt}</b></span><span title="${esc(defs || 'aucune défense vue')}">Défense <b${r.def > 0 ? ` class="${NS}-mO"` : ''}>${defTxt}</b></span>${tech ? `<span>Technos <b>${tech}</b></span>` : ''}<span title="${esc(`${fmtFull(nOther)} ${shipAbbr(otherId)} · vaisseau choisi dans les réglages`)}">Vaisseaux <b>${fmtFull(nShip)} ${shipAbbr(shipId)}</b></span></div>`;
         const meter = `<div class="${NS}-mMeter"><i style="width:${r.res[0] / tot * 100}%;background:var(--ob-metal)"></i><i style="width:${r.res[1] / tot * 100}%;background:var(--ob-crystal)"></i><i style="width:${r.res[2] / tot * 100}%;background:var(--ob-deut)"></i></div>`;
-        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
+        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}">⚔ Simuler</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
         return sumCard({ kind: 'spy', title, res: resList({ m: r.res[0], c: r.res[1], d: r.res[2] }), total: tot, rows: [kv, meter], actions: acts }, '🔭', `${NS}-mOk`);
     }
     function counterSpyCardHtml(d, text, msgId, head) {
@@ -11544,7 +11984,7 @@ function ognovaZoomLog(tag, content) {
     .${NS}-spy .${NS}-spyTable{border:0;background:none;border-collapse:collapse;border-spacing:0}
     .${NS}-spyTable tbody td{background:none;border:0;border-top:1px solid var(--ob-line);padding:4px 3px;vertical-align:middle}
     .${NS}-spyTable .${NS}-sAge{display:inline-block;padding:0 6px;border-radius:9px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line);color:var(--ob-text2);font-weight:600;line-height:15px}
-    .${NS}-spyTable td.${NS}-sGauge{position:relative;padding-right:8px}
+    .${NS}-spyTable td.${NS}-sGauge{position:relative;padding-right:8px}.${NS}-sNet{text-align:right;white-space:nowrap;font-weight:700}.${NS}-sNet a{color:inherit;text-decoration:none}.${NS}-sNet a:hover{text-decoration:underline}.${NS}-sNetPos{color:var(--ob-accent)}.${NS}-sNetNeg{color:#f0b44c}.${NS}-sNetNo{color:var(--ob-muted);font-weight:400}.${NS}-sNet i{font-style:normal;font-size:10px;margin-left:3px;opacity:.8}
     .${NS}-spyTable td.${NS}-sGauge::before{content:"";position:absolute;left:3px;right:3px;top:50%;height:16px;margin-top:-8px;border-radius:8px;background:var(--ob-bg0);box-shadow:inset 0 0 0 1px var(--ob-line)}
     .${NS}-spyTable td.${NS}-sGauge::after{content:"";position:absolute;left:3px;top:50%;height:16px;margin-top:-8px;width:calc((100% - 6px) * var(--sp,0));border-radius:8px;background:var(--ob-accent);opacity:.3;pointer-events:none}
     .${NS}-spyTable td.${NS}-sGauge a{display:block;text-align:right;cursor:pointer;position:relative;z-index:1;color:#fff;font-weight:700;font-size:11.5px;text-shadow:0 1px 2px #000,0 0 3px #000}.${NS}-spyTable td.${NS}-sGauge a *{color:#fff!important;opacity:1!important}
@@ -12153,11 +12593,12 @@ function ognovaZoomLog(tag, content) {
         const last = settings().harvest || {}, ship = num(settings().defaultShip) || 203, cap = cargoCapacityOf(ship);
         if (!cap) { shortcutToast('Distribution : capacité du transporteur inconnue'); return; }
         const res = pmLoad(PM_RES_KEY, { time: 0, bodies: {} }).bodies || {}; let unknown = 0; const prods = lsJson(PROD_KEY) || {};
-        const queue = []; const chosen = distTo();
+        const queue = []; const chosen = distTo(); const fixN = Math.max(0, Math.floor(num(settings().distribN))); // 1.3.185 (DeftFr) : nombre de vaisseaux imposé par astre, 0 = calcul d'après le stock
         for (const r of harvestRows()) for (const [id, type, name] of [[r.pid, 1, r.name], ...((chosen.length || last.moons) && r.mid ? [[r.mid, 3, r.mname || `${r.name} ☾`]] : [])]) {
             if (banks.some(t => t.id === Number(id))) continue;
             if (chosen.length && !chosen.includes(Number(id))) continue;
-            const b = res[`${type === 3 ? 'moon' : 'planet'}${id}`]; if (!b) { unknown++; continue; }
+            const b = res[`${type === 3 ? 'moon' : 'planet'}${id}`]; if (!b && !fixN) { unknown++; continue; }
+            if (fixN) { const t = hvTarget(id, type, r.coords, name); queue.push({ ...t, n: fixN, fix: 1, total: 0, prod: 0, read: 0, from: hvNearest(r.coords, banks).id }); continue; }
             const total = num(b.m) + num(b.c) + num(b.d); const pr = type === 1 ? prods[id] : null; const prod = pr ? Math.max(0, num(pr.m)) + Math.max(0, num(pr.c)) + Math.max(0, num(pr.d)) : 0; if (total <= 0 && prod <= 0) continue;
             const t = hvTarget(id, type, r.coords, name); queue.push({ ...t, n: Math.max(1, Math.ceil(total * 1.02 / cap)), total, prod, read: num(b.time), from: hvNearest(r.coords, banks).id });
         }
@@ -12195,7 +12636,7 @@ function ognovaZoomLog(tag, content) {
         setTarget({ galaxy: q.g, system: q.s, position: q.p, type: q.type, name: q.name });
         f.selectMission?.(4);
         /* 1.2.221 (DeftFr) : plus de seuil ; des transporteurs en plus pour ce que la planète produit depuis la lecture du stock et pendant le trajet. */
-        try { const cap = cargoCapacityOf(d.ship), dur = num(f.getDuration?.()), since = q.read ? Math.min(6 * 3600, Math.max(0, (Date.now() - q.read) / 1000)) : 0; if (cap > 0 && num(q.prod) > 0) { q.n = Math.max(1, Math.ceil((num(q.total) + num(q.prod) * (dur + since) / 3600) * 1.02 / cap)); f.selectShip(d.ship, Math.min(q.n, have)); } } catch (e) { logError('distribution : production du trajet', e); }
+        try { const cap = cargoCapacityOf(d.ship), dur = num(f.getDuration?.()), since = q.read ? Math.min(6 * 3600, Math.max(0, (Date.now() - q.read) / 1000)) : 0; if (cap > 0 && num(q.prod) > 0 && !q.fix) { q.n = Math.max(1, Math.ceil((num(q.total) + num(q.prod) * (dur + since) / 3600) * 1.02 / cap)); f.selectShip(d.ship, Math.min(q.n, have)); } } catch (e) { logError('distribution : production du trajet', e); }
         try { const ds = pmLoad(`${STORE_KEY}:distribSent`, {}); for (const k in ds) if (Date.now() - num(ds[k].t) > 864e5) delete ds[k]; if (q.id) ds[q.id] = { n: Math.min(q.n, have), ship: d.ship, t: Date.now() }; pmSave(`${STORE_KEY}:distribSent`, ds); } catch (e) { logError('distribution : marque de retour', e); }
         const key = `${num(q.g)}:${num(q.s)}:${num(q.p)}:${num(q.type) || 1}`;
         try { todoForceMission = 4; todoForceKey = key; } catch { /* rien */ }
@@ -12897,7 +13338,7 @@ function ognovaZoomLog(tag, content) {
     // connues triée par distance depuis le système affiché.
     const rrLoot = r => { const h = Math.max(0, (Date.now() - r.time) / 3600e3); return Math.round(r.wave1 * Math.min(2, 1 + 0.042 * h)); };
     const rrMsu = r => { const h = Math.max(0, (Date.now() - r.time) / 3600e3); return Math.round(r.msu * Math.min(2, 1 + 0.042 * h)); };
-    function rrReports() { const by = {}; for (const r of Object.values(spyDb())) { const k = `${r.coords}|${r.type}`; if (!by[k] || by[k].time < r.time) by[k] = r; } return by; }
+    function rrReports() { const by = {}, lim = Date.now() - SPY_TTL; for (const r of Object.values(spyDb())) { if (!(r.time > lim)) continue; const k = `${r.coords}|${r.type}`; if (!by[k] || by[k].time < r.time) by[k] = r; } return by; }
     function rrCurrent() { const u = new URLSearchParams(location.search); return { g: num(window.galaxy || document.querySelector('#galaxy_input')?.value || u.get('galaxy')), s: num(window.system || document.querySelector('#system_input')?.value || u.get('system')) }; }
     /* 1.2.410 (DeftFr : les systèmes ignorés valent pour toutes les missions) : même distance que la Collecte. */
     const rrDist = (a, b) => a.g === b.g && a.s === b.s ? 1000 : hvDist({ g: a.g, s: a.s, p: 0 }, { g: b.g, s: b.s, p: 1 });
@@ -14569,7 +15010,7 @@ function ognovaZoomLog(tag, content) {
     const COMBAT_STATS = { 202: [5, 10], 203: [5, 25], 204: [50, 10], 205: [150, 25], 206: [400, 50], 207: [1000, 200], 208: [50, 100], 209: [1, 10], 210: [0, 0.01], 211: [1000, 500], 212: [1, 1], 213: [2000, 500], 214: [200000, 50000], 215: [700, 400], 217: [1, 1], 218: [2800, 700], 219: [200, 100], 401: [80, 20], 402: [100, 25], 403: [250, 100], 404: [1100, 200], 405: [150, 500], 406: [3000, 300], 407: [1, 2000], 408: [1, 10000] };
     const RAPID_FIRE = {
         205: { 202: 3 }, 206: { 204: 6, 401: 10 }, 207: { 219: 5 }, 211: { 401: 20, 402: 20, 403: 10, 405: 10, 404: 5, 406: 5 }, 213: { 402: 10, 215: 2 },
-        214: { 202: 250, 203: 250, 204: 200, 205: 100, 206: 33, 207: 30, 208: 250, 209: 250, 210: 1250, 211: 25, 212: 1250, 213: 5, 215: 15, 217: 1250, 218: 10, 219: 30, 401: 200, 402: 200, 403: 100, 404: 50, 405: 100 },
+        214: { 202: 250, 203: 250, 204: 200, 205: 100, 206: 33, 207: 30, 208: 250, 209: 250, 210: 250, 211: 25, 212: 250, 213: 5, 215: 15, 217: 250, 218: 10, 219: 30, 401: 200, 402: 200, 403: 100, 404: 50, 405: 100 },
         215: { 202: 3, 203: 3, 205: 4, 206: 4, 207: 7 }, 218: { 207: 7, 211: 4, 213: 3 }, 219: { 204: 3, 205: 2, 206: 3 },
     };
     const rapidFire = (a, t) => { if (RAPID_FIRE[a]?.[t]) return RAPID_FIRE[a][t]; if (a >= 200 && a < 300 && a !== 210 && a !== 212 && a !== 217 && (t === 210 || t === 212 || t === 217)) return 5; return 1; };
@@ -14638,6 +15079,300 @@ function ognovaZoomLog(tag, content) {
         }
         return out;
     }
+    /* Bénéfice net d'une cible espionnée (DeftFr, 30/12) : notre moteur de combat (modèle moyen) cherche, parmi les vaisseaux posés sur
+       l'astre courant, la flotte qui rapporte le plus : butin emporté − pertes − deutérium, débris recyclables en plus. Calcul local. */
+    const RAID_SHIPS = [204, 205, 206, 207, 215, 211, 213, 218, 219];
+    function raidPlan(o) {
+        const want = o.res.map(v => Math.floor(num(v) * o.lootPct)), wantSum = want[0] + want[1] + want[2];
+        const defN = Object.values(o.def).reduce((s, n) => s + num(n), 0);
+        const capOf = f => Object.entries(f).reduce((s, [id, n]) => s + o.cap(Number(id)) * num(n), 0);
+        const finish = (fleet, w) => {
+            const surv = w ? Object.fromEntries(Object.entries(fleet).map(([id, n]) => [id, Math.max(0, num(n) - num((w.lost.find(x => x.id === Number(id)) || {}).lost))])) : fleet; // 1.3.179 : pertes moyennes sans arrondi
+            const lostV = w ? w.lostValue : [0, 0, 0];
+            const k = wantSum > 0 ? Math.min(1, capOf(surv) / wantSum) * (w ? num(w.winPct) / 100 : 1) : 0;
+            const loot = want.map(v => Math.floor(v * k)), fuel = o.fuel(fleet), deb = [0, 0, 0];
+            const add = (list, rate) => list.forEach(x => UNIT_COST[x.id].forEach((v, i) => { if (i < 2 || o.tfDeut) deb[i] += v * x.lost * rate; }));
+            if (w) { add(w.lost, o.tfShip); add(w.killed.filter(x => x.id < 400), o.tfShip); add(w.killed.filter(x => x.id >= 400), o.tfDef); }
+            const net = o.msu(loot) - o.msu(lostV) - o.msu([0, 0, fuel]), sum3 = v => num(v[0]) + num(v[1]) + num(v[2]);
+            return { ok: true, fleet, loot, lost: w ? w.lost : [], lostV, fuel, debris: deb.map(Math.floor), net, netDeb: net + o.msu(deb), netR: sum3(loot) - sum3(lostV) - fuel, netDebR: sum3(loot) - sum3(lostV) - fuel + sum3(deb), cut: wantSum > 0 && k < 0.999 };
+        };
+        const withCargo = fleet => {
+            const miss = wantSum - capOf(fleet), c = o.cap(o.cargoId);
+            if (miss <= 0 || !c) return fleet;
+            let n = Math.ceil(miss / c); if (o.docked) n = Math.min(n, num(o.docked[o.cargoId]));
+            return n > 0 ? { ...fleet, [o.cargoId]: num(fleet[o.cargoId]) + n } : fleet;
+        };
+        if (o.fixed && !defN) { const out = finish(o.fixed, null); out.fought = false; out.winPct = 100; return out; } // 1.3.181 : flotte imposée (simulateur)
+        if (!defN) { const f = withCargo({}); return Object.keys(f).length ? finish(f, null) : { ok: false, why: 'cargo' }; }
+        if (!o.docked && !o.fixed) return { ok: false, why: 'docked' };
+        // Filtre rapide : modèle moyen. Pertes et issue : tirages unité par unité (même suite de nombres pour comparer les flottes),
+        // car le modèle moyen étale les tirs et ne voit pas les vaisseaux qui explosent sous un tir concentré.
+        const quick = f => simWaves(f, o.tech, o.pct, [o.def], o.eTech, o.ePct || null)[0];
+        const mc = (f, runs, cap) => { const rnd = Math.random; let seed = 12345; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; try { return simMonte(f, o.tech, o.pct, [o.def], o.eTech, o.ePct || null, runs, 0.3, cap)[0]; } finally { Math.random = rnd; } };
+        if (o.fixed) { const w = mc(o.fixed, 12, 60000), out = finish(o.fixed, w); out.fought = true; out.winPct = w.winPct; out.drawPct = w.drawPct; out.rounds = w.rounds; return out; }
+        const cands = [];
+        const tryFleet = f => { const full = withCargo(f), w = mc(full, 2, 2500); if (!w || w.winPct < 100) return; cands.push({ full, r: finish(full, w) }); };
+        const ids = RAID_SHIPS.filter(id => num(o.docked[id]) > 0);
+        for (const id of ids) {
+            const max = num(o.docked[id]);
+            if (quick({ [id]: max })?.result !== 'win') continue;
+            let lo = 0, hi = max;
+            while (hi - lo > Math.max(1, hi * 0.05)) { const mid = Math.ceil((lo + hi) / 2); if (quick({ [id]: mid })?.result === 'win') hi = mid; else lo = mid; }
+            for (const k of [1, 1.5, 2, 3, 5, 10, 1e9]) { const n = Math.min(max, Math.ceil(hi * k)); tryFleet({ [id]: n }); if (n === max) break; }
+        }
+        if (ids.length > 1) tryFleet(Object.fromEntries(ids.map(id => [id, num(o.docked[id])])));
+        cands.sort((a, b) => b.r.netDeb - a.r.netDeb);
+        /* 1.3.187 (DeftFr : « j'arrive à faire mieux ») : chaque candidat est confirmé à l'échelle réelle et le meilleur gain net est gardé (plus le premier qui gagne) ; puis le nombre du vaisseau retenu est affiné. */
+        const confirm = full => {
+            const w = mc(full, 12, 60000); if (!w || w.winPct < 100) return null; // échelle réelle jusqu'à 60 000 unités, sinon une perte d'un ou deux vaisseaux disparaît
+            let out = finish(full, w); out.winPct = w.winPct;
+            /* 1.3.180 (DeftFr) : cargos de réserve pour emporter 100 % du butin malgré les pertes (pertes moyennes arrondies au vaisseau supérieur). */
+            const cg = o.cap(o.cargoId), left = Object.fromEntries(Object.entries(full).map(([id, n]) => [id, Math.max(0, num(n) - Math.ceil(num((w.lost.find(x => x.id === Number(id)) || {}).lost) - 0.04))]));
+            const miss = wantSum - capOf(left);
+            if (miss > 0 && cg) {
+                const add = Math.min(Math.ceil(miss / cg) + (w.lost.some(x => x.id === o.cargoId && x.lost >= 0.05) ? 1 : 0), Math.max(0, num(o.docked[o.cargoId]) - num(full[o.cargoId])));
+                if (add > 0) { const f2 = { ...full, [o.cargoId]: num(full[o.cargoId]) + add }, w2 = mc(f2, 12, 60000); if (w2 && w2.winPct >= 100) { out = finish(f2, w2); out.winPct = w2.winPct; out.spare = add; } }
+            }
+            return out;
+        };
+        let best = null; const better = x => { if (x && (!best || x.netDeb > best.netDeb)) best = x; };
+        for (const c of cands.slice(0, 5)) better(confirm(c.full));
+        if (best) {
+            const main = Object.keys(best.fleet).map(Number).filter(id => id !== o.cargoId && RAID_SHIPS.includes(id));
+            if (main.length === 1) { const id = main[0], n0 = num(best.fleet[id]), max = num(o.docked[id]); for (const k of [0.6, 0.8, 1.25, 1.6]) { const n = Math.min(max, Math.ceil(n0 * k)); if (n > 0 && n !== n0) better(confirm(withCargo({ [id]: n }))); } }
+        }
+        return best || { ok: false, why: ids.length ? 'lose' : 'docked' };
+    }
+    const raidMemo = new Map();
+    function raidUnits(o) { const out = {}; for (const [id, v] of Object.entries(o || {})) { const n = num(v && typeof v === 'object' ? (v.amount ?? v.count) : v); if (n > 0 && COMBAT_STATS[id] && UNIT_COST[id]) out[id] = n; } return out; }
+    /* Bonus du défenseur d'après son rapport : recherches FdV (niveaux cumulés du compte) et classes. RAID_LF_AMP = part des bâtiments
+       et du niveau d'espèce qui amplifient ces recherches : ESTIMATION calée sur un rapport comparé à un simulateur (DeftFr, 30/12). */
+    const RAID_LF_AMP = 1.15; // 1.3.174 : bonus réels lus pour un défenseur (rapports 1,145 à 1,159 selon la recherche)
+    function raidFoePct(r) {
+        const lfr = r.lfr || {}, lf = {}, add = (id, f) => { const b = lf[id] ||= { w: 0, s: 0, a: 0 }; b.w += f; b.s += f; b.a += f; };
+        const lvl = (r.clsI === 'warrior' ? 2 : 0) + (r.aclsI === 'warrior' ? 1 : 0);
+        if (r.fb) { for (const [id, b] of Object.entries(r.fb)) lf[id] = { w: num(b[0]), s: num(b[1]), a: num(b[2]) }; return { lvl, lf }; } // 1.3.175 : bonus exacts lus dans le jeu
+        const obs = num(lfr[12216]) * 0.005 * RAID_LF_AMP;
+        if (obs > 0) for (const id of SIM_DEF) add(id, obs);
+        for (const [tid, , ships, pct, kind] of SHIP_LF) { const lv = num(lfr[tid]); if (lv > 0 && kind === 'all5' && Array.isArray(ships)) for (const id of ships) add(id, lv * pct / 100 * RAID_LF_AMP); }
+        return { lvl, lf };
+    }
+    /* 1.3.175 (DeftFr, 30/12 : « l'objectif est une simulation parfaite ») : bonus exacts du défenseur, lus comme le fait le simulateur
+       de combat du jeu quand on y ouvre un rapport (action loadReport). Un rapport à la fois, 1,5 s d'écart, une seule fois par
+       rapport ; le jeton renvoyé par le jeu remplace l'ancien ; au premier refus on s'arrête jusqu'au prochain affichage. */
+    const raidFoeTried = new Set(); let raidFoeBusy = false;
+    function raidFoeQueue() {
+        if (raidFoeBusy) return;
+        const next = () => Object.values(spyDb()).find(r => r && r.api && !r.fb && !raidFoeTried.has(r.id) && (num(r.fleet) > 0 || num(r.def) > 0));
+        if (!next()) return;
+        raidFoeBusy = true; let got = 0;
+        const done = () => { raidFoeBusy = false; if (got) { try { renderSpyTable(); } catch (err) { logError('net:bonus', err); } } };
+        const step = () => {
+            const r = next();
+            if (!r || !document.querySelector(`.${NS}-spy`)) return done();
+            raidFoeTried.add(r.id);
+            const body = new URLSearchParams(); body.set('reportHash', r.api); body.set('token', window.token || '');
+            fetch(`${location.pathname}?page=componentOnly&component=combatsim&asJson=1&action=loadReport`, { method: 'POST', body, headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }).then(x => x.json()).then(j => {
+                if (j?.newAjaxToken) window.token = j.newAjaxToken;
+                const a = j?.planetData?.apiDataJson;
+                if (!j?.success || !a) return done();
+                const fb = {};
+                for (const grp of [a.ships, a.defenses]) for (const [id, u] of Object.entries(grp || {})) { const b = [num(u?.weapon), num(u?.shield), num(u?.armor)].map(v => Math.round(v * 1e5) / 1e5); if (b.some(v => v > 0)) fb[id] = b; }
+                const db = spyDb(); if (db[r.id]) { db[r.id].fb = fb; pmSave(SPY_KEY, db); got++; }
+                setTimeout(step, 1500);
+            }).catch(err => { logError('net:bonus', err); done(); });
+        };
+        setTimeout(step, 800);
+    }
+    function raidOf(r) {
+        let out;
+        try {
+            const docked = simDockedFleet(curBodyKey()), sig = `${r.id}|${curBodyKey()}|${r.lfr ? 1 : 0}${r.fb ? 2 : 0}|${JSON.stringify(docked)}`;
+            if (raidMemo.has(sig)) return raidMemo.get(sig);
+            const def = { ...raidUnits(r.ships), ...raidUnits(r.defs) };
+            if (r.fleet < 0 || r.def < 0 || (r.fleet > 0 && !Object.keys(raidUnits(r.ships)).length) || (r.def > 0 && !Object.keys(raidUnits(r.defs)).length)) out = { ok: false, why: 'hidden' };
+            else {
+                const lv = k => { const t = r.techs?.[k]; return num(t && typeof t === 'object' ? (t.level ?? t.amount) : t); };
+                const techKnown = !!r.techs && [109, 110, 111].some(k => r.techs[k] !== undefined);
+                const my = simMyTech(), sd = serverData(), ratio = msuRatio(), me = myCoordsNow();
+                const dist = me ? simTripDist(me.join(':'), r.coords) : 0, caps = pmLoad(CARGO_KEY, { cap: {} }).cap || {};
+                out = raidPlan({ def, eTech: techKnown ? { weapons: lv(109), shields: lv(110), armour: lv(111) } : my, docked: Object.keys(docked).length ? docked : null, tech: my, pct: simBonus(), ePct: raidFoePct(r),
+                    res: r.res, lootPct: num(r.loot), cap: id => num(caps[id]) || SIM_CARGO[id] || 0, fuel: f => dist ? simFuel(f, dist, sd.fuel) : 0, msu: v => toMsu(v, ratio),
+                    tfShip: sd.debrisFactor > 0 ? sd.debrisFactor : 0.3, tfDef: num(sd.debrisFactorDef), tfDeut: !!sd.deuteriumInDebris, cargoId: num(settings().defaultShip) || 203 });
+                out.approxTech = !techKnown && Object.keys(def).length > 0;
+                if (out.ok) { const dsum = out.debris[0] + out.debris[1] + out.debris[2]; out.recyclers = dsum > 0 ? Math.ceil(dsum / (num(caps[209]) || SIM_CARGO[209])) : 0; }
+            }
+            raidMemo.set(sig, out);
+            if (raidMemo.size > 600) raidMemo.clear();
+        } catch (e) { if (!(e instanceof ReferenceError)) logError('espionnages : bénéfice net', e); out = { ok: false, why: 'err' }; }
+        return out;
+    }
+    function raidCell(r) {
+        const rp = raidOf(r), names = id => SHIP_NAMES[id] || NAMES[id] || id;
+        /* 1.3.177 (DeftFr) : net en MSU ou en ressources, selon le réglage du butin du tableau. */
+        const inMsu = settings().spyMsu !== false, unit = inMsu ? 'MSU' : 'ressources', netV = inMsu ? rp.net : rp.netR, netD = inMsu ? rp.netDeb : rp.netDebR;
+        if (!rp.ok) {
+            const [txt, tip] = rp.why === 'hidden' ? ['?', 'Flotte ou défense non visible dans ce rapport : le combat ne peut pas être simulé'] : rp.why === 'docked' ? ['?', 'Vaisseaux de cet astre non connus ou aucun vaisseau de combat posé ici'] : rp.why === 'lose' ? ['✗', 'Aucune flotte posée sur cet astre ne gagne ce combat à coup sûr'] : ['–', 'Calcul impossible'];
+            return `<td class="${NS}-sNet ${NS}-sNetNo" title="${esc(tip)}">${txt}</td>`;
+        }
+        const [g, s, p] = r.coords.split(':');
+        const href = `/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${r.type}&mission=1${Object.entries(rp.fleet).map(([id, n]) => `&am${id}=${Math.ceil(n)}`).join('')}`;
+        const lostL = rp.lost.filter(x => x.lost >= 0.05), lostTxt = lostL.length ? lostL.map(x => `${x.lost < 10 ? x.lost.toFixed(1).replace('.', ',') : fmtFull(Math.round(x.lost))} ${names(x.id)}`).join(', ') : 'aucune';
+        const tip = [`Flotte : ${Object.entries(rp.fleet).map(([id, n]) => `${fmtFull(Math.ceil(n))} ${names(id)}`).join(', ')}`,
+            `Butin emporté : ${fmtUnitTxt(rp.loot[0])} / ${fmtUnitTxt(rp.loot[1])} / ${fmtUnitTxt(rp.loot[2])}${rp.cut ? ' (limité par le fret)' : ''}`,
+            `Pertes ≈ ${lostTxt}`, `Deutérium : ${fmtUnitTxt(rp.fuel)}`,
+            rp.recyclers ? `Débris : ${fmtUnitTxt(rp.debris[0])} / ${fmtUnitTxt(rp.debris[1])}${rp.debris[2] ? ` / ${fmtUnitTxt(rp.debris[2])}` : ''} · ${fmtFull(rp.recyclers)} recycleur${rp.recyclers > 1 ? 's' : ''}` : 'Débris : aucun',
+            `Net : ${fmtUnitTxt(netV)} ${unit}${rp.recyclers ? ` · avec les débris : ${fmtUnitTxt(netD)} ${unit}` : ''}`,
+            `Combat simulé depuis l’astre courant${rp.approxTech ? ', technologies de la cible supposées égales aux tiennes' : ''}`, 'Clic : page Flotte préremplie avec cette flotte'].join('\n');
+        return `<td class="${NS}-sNet ${netD > 0 ? `${NS}-sNetPos` : `${NS}-sNetNeg`}" title="${esc(tip)}"><a href="${href}">${netD < 0 ? '−' : ''}${fmtUnit(Math.abs(netD))}</a>${rp.recyclers ? `<i title="${fmtFull(rp.recyclers)} recycleur${rp.recyclers > 1 ? 's' : ''} pour les débris">♻</i>` : ''}</td>`;
+    }
+    /* 1.3.181 (DeftFr, 30/12 : « propose un simulateur dans les réglages remplaçant ceux connus, sur le même modèle que les anomalies ») :
+       simulateur de combat OGNova ouvert depuis un rapport d'espionnage. Défenseur = rapport (modifiable), attaquant = vaisseaux posés
+       sur l'astre courant. Les bonus exacts du défenseur sont lus une fois, à l'ouverture (clic du joueur), plus à l'affichage du tableau. */
+    function simChoice() { return settings().sim || 'ognova'; } // déclaration hissée : appelée par des affichages définis plus haut
+    function raidFoeOne(r, cb) {
+        if (!r.api || r.fb || raidFoeTried.has(r.id)) return;
+        raidFoeTried.add(r.id);
+        const body = new URLSearchParams(); body.set('reportHash', r.api); body.set('token', window.token || '');
+        fetch(`${location.pathname}?page=componentOnly&component=combatsim&asJson=1&action=loadReport`, { method: 'POST', body, headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }).then(x => x.json()).then(j => {
+            if (j?.newAjaxToken) window.token = j.newAjaxToken;
+            const a = j?.planetData?.apiDataJson; if (!j?.success || !a) return;
+            const fb = {};
+            for (const grp of [a.ships, a.defenses]) for (const [id, u] of Object.entries(grp || {})) { const b = [num(u?.weapon), num(u?.shield), num(u?.armor)].map(v => Math.round(v * 1e5) / 1e5); if (b.some(v => v > 0)) fb[id] = b; }
+            r.fb = fb; const db = spyDb(); if (db[r.id]) { db[r.id].fb = fb; pmSave(SPY_KEY, db); }
+            cb();
+        }).catch(err => logError('simulateur:bonus', err));
+    }
+    let raidSimAll = true; // 1.3.184 (DeftFr) : attaquant = vaisseaux de tout le compte (true) ou de l'astre courant
+    function openRaidSim(r) {
+        const names = id => SHIP_NAMES[id] || NAMES[id] || EMP_NAMES[id] || { 212: 'Satellite solaire', 217: 'Foreuse' }[id] || id;
+        const def0 = { ...raidUnits(r.ships), ...raidUnits(r.defs) };
+        const hiddenRep = r.fleet < 0 || r.def < 0 || (r.fleet > 0 && !Object.keys(raidUnits(r.ships)).length) || (r.def > 0 && !Object.keys(raidUnits(r.defs)).length);
+        const lv = k => { const t = r.techs?.[k]; return num(t && typeof t === 'object' ? (t.level ?? t.amount) : t); };
+        const techKnown = !!r.techs && [109, 110, 111].some(k => r.techs[k] !== undefined);
+        const my = simMyTech(), sd = serverData(), ratio = msuRatio(), me = myCoordsNow();
+        const dist = me ? simTripDist(me.join(':'), r.coords) : 0, caps = pmLoad(CARGO_KEY, { cap: {} }).cap || {};
+        const docked = raidSimAll ? pmBodies().reduce((t, b) => { for (const id of SIM_SHIPS) if (num(b?.[id]) > 0) t[id] = num(t[id]) + num(b[id]); return t; }, {}) : simDockedFleet(curBodyKey()), ids = SIM_SHIPS.filter(id => num(docked[id]) > 0), defIds = Object.keys(def0).map(Number);
+        /* 1.3.189 (DeftFr) : technologies et bonus FdV modifiables pour simuler. Une case FdV non touchée garde les valeurs exactes. */
+        const eTech0 = techKnown ? { weapons: lv(109), shields: lv(110), armour: lv(111) } : my;
+        const dec = v => parseFloat(String(v).replace(',', '.').replace(/[^\d.]/g, '')) || 0;
+        const techOf = (side, base) => { const o = {}; for (const k of ['weapons', 'shields', 'armour']) { const i = document.querySelector(`.${NS}-rs [data-rs-t="${side}:${k}"]`); o[k] = i ? Math.max(0, Math.floor(dec(i.value))) : num(base[k]); } return o; };
+        /* 1.3.191 (DeftFr) : bonus FdV modifiés dans la fenêtre « Bonus FdV », gardés en mémoire tant que le simulateur est ouvert. */
+        const lfEd = { a: {}, d: {} };
+        const pctOf = (side, base) => { const lf = { ...(base.lf || {}) }; for (const [id, o] of Object.entries(lfEd[side])) lf[id] = { ...(lf[id] || {}), ...o }; return { ...base, lf }; };
+        const lfPct = (base, id, k) => Math.round(Math.abs(num(base.lf?.[id]?.[k])) * 1000) / 10;
+        const lfTxt = v => v ? String(v).replace('.', ',') : '0';
+        const techIn = (side, t) => [['weapons', 'Armes'], ['shields', 'Bouclier'], ['armour', 'Protection']].map(([k, lab]) => `<label class="${NS}-rsPill ${NS}-rsT">${lab} <input type="text" inputmode="numeric" data-rs-t="${side}:${k}" value="${num(t[k])}"></label>`).join('');
+        const opts = def => ({ def, eTech: techOf('d', eTech0), docked: ids.length ? docked : null, tech: techOf('a', my), pct: pctOf('a', simBonus()), ePct: pctOf('d', raidFoePct(r)),
+            res: r.res, lootPct: num(r.loot), cap: id => { const c0 = num(caps[id]) || SIM_CARGO[id] || 0, e = lfEd.a[id]; return e && e.c !== undefined ? c0 * (1 + num(e.c)) / (1 + num(simBonus().lf?.[id]?.c)) : c0; }, fuel: f => dist ? simFuel(f, dist, sd.fuel, pctOf('a', simBonus())) : 0, msu: v => toMsu(v, ratio),
+            tfShip: sd.debrisFactor > 0 ? sd.debrisFactor : 0.3, tfDef: num(sd.debrisFactorDef), tfDeut: !!sd.deuteriumInDebris, cargoId: num(settings().defaultShip) || 203 });
+        let inMsu = settings().spyMsu !== false, timer = 0;
+        const pill = t => `<span class="${NS}-rsPill">${esc(t)}</span>`;
+        const cls = playerClassKey(), want = r.res.map(v => Math.floor(num(v) * num(r.loot))), wantSum = want[0] + want[1] + want[2];
+        const aBase = simBonus(), dBase = raidFoePct(r);
+        const row = (id, attr, n, extra, side) => `<div class="${NS}-rsRow"><span>${id < 400 ? shipIcon(id) : ''}${esc(names(id))}</span>${extra}<input type="text" inputmode="numeric" ${attr}="${id}" value="${fmtFull(n)}"></div>`;
+        const html = `<div class="${NS}-rs">
+            <div class="${NS}-rsTop">${pill(`Rapport ${r.coords}${r.type === 3 ? ' (lune)' : ''} · ${r.name || '?'} · ${spyAge(r.time)}`)}<span data-rs-bonus></span>${hiddenRep ? `<span class="${NS}-rsPill ${NS}-rsWarn">Flotte ou défense non visible dans ce rapport</span>` : ''}<span class="${NS}-rsUnit"><a href="#" data-rs-unit="1">MSU</a> / <a href="#" data-rs-unit="0">Ressources</a></span></div>
+            <div class="${NS}-rsCols">
+                <div class="${NS}-rsCol"><h4>Attaquant${me ? ` · depuis ${esc(me.join(':'))}` : ''}<span class="${NS}-rsSrc"><a href="#" data-rs-src="1" class="${raidSimAll ? NS + '-on' : ''}" title="Vaisseaux de tous tes astres (flottes en vol non comptées)">Compte</a> / <a href="#" data-rs-src="0" class="${raidSimAll ? '' : NS + '-on'}" title="Vaisseaux posés sur l’astre courant">Astre courant</a></span></h4>
+                    <div class="${NS}-rsPills">${techIn('a', my)}${CLASS_LABEL[cls] ? pill(CLASS_LABEL[cls]) : ''}<a href="#" class="${NS}-rsPill ${NS}-rsLfBtn" data-rs-lfopen="a" title="Voir et modifier les bonus de formes de vie de chaque vaisseau">Bonus FdV ✎</a></div>
+                    ${ids.length ? `<div class="${NS}-rsRow ${NS}-rsHead"><span>Vaisseau</span><b>${raidSimAll ? 'compte' : 'à quai'}</b><i>envoyés</i></div>${ids.map(id => row(id, 'data-rs-a', 0, `<b data-rs-max="${id}" title="Tout envoyer">${fmtFull(docked[id])}</b>`, 'a')).join('')}
+                    <div class="${NS}-rsBtns"><button type="button" class="${NS}-rsBtn ${NS}-rsMain" data-rs-auto title="Flotte la plus rentable parmi les vaisseaux posés ici : victoire à coup sûr, tout le butin emporté">✦ Composition idéale</button><button type="button" class="${NS}-rsBtn" data-rs-all>${raidSimAll ? 'Tout le compte' : 'Tout à quai'}</button><button type="button" class="${NS}-rsBtn" data-rs-none>Vider</button></div>` : `<div class="${NS}-empty">${raidSimAll ? 'Vaisseaux du compte non connus.' : 'Vaisseaux de cet astre non connus, ou aucun vaisseau posé ici.'}</div>`}
+                </div>
+                <div class="${NS}-rsCol"><h4>Défenseur · ${esc(r.coords)}</h4>
+                    <div class="${NS}-rsPills">${techIn('d', eTech0)}${techKnown ? '' : pill('non lues : égales aux tiennes')}${CLASS_LABEL[r.clsI] ? pill(CLASS_LABEL[r.clsI]) : ''}<a href="#" class="${NS}-rsPill ${NS}-rsLfBtn" data-rs-lfopen="d" title="Voir et modifier les bonus de formes de vie de chaque unité">Bonus FdV ✎</a></div>
+                    ${defIds.length ? `<div class="${NS}-rsRow ${NS}-rsHead"><span>Unité</span><i>nombre</i></div>${defIds.map(id => row(id, 'data-rs-d', def0[id], '', 'd')).join('')}` : `<div class="${NS}-empty">Aucune flotte ni défense.</div>`}
+                    <div class="${NS}-rsNote">Ressources : ${fmtUnit(r.res[0])} · ${fmtUnit(r.res[1])} · ${fmtUnit(r.res[2])} (butin ${Math.round(num(r.loot) * 100)} %)</div>
+                </div>
+            </div>
+            <div class="${NS}-rsRes" data-rs-res></div>
+            <div class="${NS}-rsFoot"><a class="${NS}-rsBtn ${NS}-rsMain" data-rs-send href="#">▶ Envoyer cette flotte</a>${r.api ? `<a class="${NS}-rsExt" href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simulateur externe choisi dans les réglages">Ouvrir dans ${esc((SIMULATORS[settings().sim] || SIMULATORS.battlesim)[0])}</a>` : ''}</div>
+        </div>`;
+        const box = openModal('Simulateur OGNova', html);
+        const q = s => box.querySelector(s), qa = s => [...box.querySelectorAll(s)];
+        const read = attr => Object.fromEntries(qa(`[${attr}]`).map(i => [i.getAttribute(attr), num(String(i.value).replace(/\D/g, ''))]).filter(([, n]) => n > 0));
+        const setFleet = f => qa('[data-rs-a]').forEach(i => { i.value = fmtFull(Math.ceil(num(f[i.getAttribute('data-rs-a')]))); });
+        const bonus = () => { const el = q('[data-rs-bonus]'); if (el) el.innerHTML = r.fb ? pill('Bonus du défenseur lus dans le jeu') : r.lfr ? pill('Bonus du défenseur estimés') : ''; };
+        const tile = (t, body) => `<div class="${NS}-rsTile"><h5>${t}</h5>${body}</div>`, line = (a, b, c) => `<div><span>${a}</span><b${c ? ` class="${c}"` : ''}>${b}</b></div>`;
+        const run = () => {
+            const res = q('[data-rs-res]'), send = q('[data-rs-send]'); if (!res) return;
+            qa('[data-rs-unit]').forEach(a => a.classList.toggle(`${NS}-on`, (a.dataset.rsUnit === '1') === inMsu));
+            const fleet = read('data-rs-a'), def = read('data-rs-d');
+            for (const id of Object.keys(fleet)) fleet[id] = Math.min(fleet[id], num(docked[id]));
+            const [g, s, p] = r.coords.split(':');
+            if (send) send.href = Object.keys(fleet).length ? `/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${r.type}&mission=1${Object.entries(fleet).map(([id, n]) => `&am${id}=${n}`).join('')}` : '#';
+            if (!Object.keys(fleet).length) { res.innerHTML = `<div class="${NS}-empty">Choisis des vaisseaux, ou lance « Composition idéale ».</div>`; return; }
+            let rp; try { rp = raidPlan({ ...opts(def), fixed: fleet }); } catch (err) { logError('simulateur', err); res.innerHTML = `<div class="${NS}-empty">Calcul impossible.</div>`; return; }
+            const sum = v => v[0] + v[1] + v[2], val = v => inMsu ? toMsu(v, ratio) : sum(v), unit = inMsu ? 'MSU' : 'ressources';
+            const win = num(rp.winPct), draw = num(rp.drawPct), lose = Math.max(0, 100 - win - draw);
+            const out = !rp.fought ? `<b class="${NS}-rsOk">Aucune défense</b>` : win >= 99.5 ? `<b class="${NS}-rsOk">Victoire 100 %</b>` : `<b class="${win >= 50 ? NS + '-rsMid' : NS + '-rsBad'}">${win >= 50 ? 'Victoire' : draw >= lose ? 'Égalité' : 'Défaite'} ${Math.round(win >= 50 ? win : draw >= lose ? draw : lose)} %</b>`;
+            const lostL = rp.lost.filter(x => x.lost >= 0.05).sort((a, b) => b.lost - a.lost);
+            const dsum = sum(rp.debris), rec = dsum > 0 ? Math.ceil(dsum / (num(caps[209]) || SIM_CARGO[209])) : 0;
+            const netD = inMsu ? rp.netDeb : rp.netDebR, netV = inMsu ? rp.net : rp.netR, sign = v => `${v < 0 ? '−' : '+'}${fmtUnit(Math.abs(v))}`;
+            res.innerHTML = tile('Combat', `<div>${out}</div>${rp.fought ? line('Tours', (Math.round(num(rp.rounds) * 10) / 10).toString().replace('.', ',')) + (win < 99.5 ? line('Victoire · égalité · défaite', `${Math.round(win)} · ${Math.round(draw)} · ${Math.round(lose)} %`) : '') : ''}`)
+                + tile('Tes pertes', lostL.length ? lostL.slice(0, 6).map(x => line(esc(names(x.id)), x.lost < 10 ? x.lost.toFixed(1).replace('.', ',') : fmtFull(Math.round(x.lost)))).join('') : `<div><span>Aucune</span></div>`)
+                + tile('Butin et débris', line('Du butin possible', `${wantSum > 0 ? Math.round(sum(rp.loot) / wantSum * 100) : 0} %`, rp.cut ? `${NS}-rsMid` : `${NS}-rsOk`) + (dsum > 0 ? line('Recycleurs', fmtFull(rec), `${NS}-rsMid`) : line('Débris', 'aucun')))
+                + tile(`Gain net (${unit})`, `<div class="${NS}-rsBig ${netD >= 0 ? NS + '-rsOk' : NS + '-rsBad'}">${sign(netD)}</div>${dsum > 0 ? line('sans les débris', sign(netV)) : ''}`)
+                /* 1.3.188 (DeftFr) : bilan par type de ressource, pertes comprises, et total dans l'unité choisie. */
+                + (() => {
+                    const fuelV = [0, 0, num(rp.fuel)], neg = v => v > 0 ? `<b class="${NS}-rsBad">−${fmtUnit(v)}</b>` : `<b class="${NS}-rsDim">0</b>`, pos = v => v > 0 ? `<b>${fmtUnit(v)}</b>` : `<b class="${NS}-rsDim">0</b>`;
+                    const netC = v => `<b class="${v >= 0 ? NS + '-rsOk' : NS + '-rsBad'}">${sign(v)}</b>`;
+                    const rows = ['Métal', 'Cristal', 'Deutérium'].map((lab, i) => `<div><span>${lab}</span>${pos(rp.loot[i])}${pos(rp.debris[i])}${neg(rp.lostV[i])}${neg(fuelV[i])}${netC(rp.loot[i] + rp.debris[i] - rp.lostV[i] - fuelV[i])}</div>`).join('');
+                    return `<div class="${NS}-rsPl"><div class="${NS}-rsPlHead"><span>Bilan</span><b>Butin</b><b>Débris</b><b>Pertes</b><b>Carburant</b><b>Net</b></div>${rows}<div class="${NS}-rsPlTot"><span>Total (${unit})</span>${pos(val(rp.loot))}${pos(val(rp.debris))}${neg(val(rp.lostV))}${neg(val(fuelV))}${netC(netD)}</div></div>`;
+                })();
+            adoptTitles(res);
+        };
+        const later = () => { clearTimeout(timer); timer = setTimeout(run, 350); };
+        box.addEventListener('input', e => { const i = e.target; if (i.matches?.('[data-rs-lfp]')) { const [side, id, k] = i.getAttribute('data-rs-lfp').split(':'); (lfEd[side][id] ||= {})[k] = dec(i.value) / 100; } if (i.matches?.('[data-rs-a],[data-rs-d],[data-rs-lfp],[data-rs-t]')) later(); });
+        box.addEventListener('change', e => { const i = e.target; if (i.matches?.('[data-rs-a],[data-rs-d]')) { let n = num(String(i.value).replace(/\D/g, '')); if (i.hasAttribute('data-rs-a')) n = Math.min(n, num(docked[i.getAttribute('data-rs-a')])); i.value = fmtFull(n); later(); } });
+        box.addEventListener('click', e => {
+            const lo = e.target.closest?.('[data-rs-lfopen],[data-rs-lfclose],[data-rs-lfreset]');
+            if (lo) {
+                e.preventDefault();
+                const mark = () => qa('[data-rs-lfopen]').forEach(a => { const on = Object.keys(lfEd[a.dataset.rsLfopen]).length > 0; a.textContent = on ? 'Bonus FdV modifiés ✎' : 'Bonus FdV ✎'; a.classList.toggle(`${NS}-rsWarn`, on); });
+                if (lo.hasAttribute('data-rs-lfclose')) { q(`.${NS}-rsPop`)?.remove(); mark(); return; }
+                const side = lo.dataset.rsLfopen || lo.dataset.rsLfreset;
+                if (lo.hasAttribute('data-rs-lfreset')) { lfEd[side] = {}; later(); }
+                q(`.${NS}-rsPop`)?.remove();
+                const base = pctOf(side, side === 'a' ? simBonus() : raidFoePct(r)), list = side === 'a' ? ids : defIds, cols = side === 'a' ? [['w', 'armes %'], ['s', 'bouclier %'], ['a', 'coque %'], ['sp', 'vitesse %'], ['c', 'fret %'], ['f', 'carburant %']] : [['w', 'armes %'], ['s', 'bouclier %'], ['a', 'coque %']];
+                const pop = document.createElement('div'); pop.className = `${NS}-rsPop`;
+                pop.innerHTML = `<div class="${NS}-rsPopBox"><h4>Bonus de formes de vie · ${side === 'a' ? 'attaquant' : 'défenseur'}<a href="#" data-rs-lfclose title="Fermer">✕</a></h4>
+                    <div class="${NS}-rsPopGrid" style="grid-template-columns:1.6fr repeat(${cols.length},1fr)"><span></span>${cols.map(c => `<b>${c[1]}</b>`).join('')}${list.map(id => `<span>${esc(names(id))}</span>${cols.map(([k]) => `<input type="text" inputmode="decimal" data-rs-lfp="${side}:${id}:${k}" value="${lfTxt(lfPct(base, id, k))}">`).join('')}`).join('')}</div>
+                    <div class="${NS}-rsBtns"><button type="button" class="${NS}-rsBtn ${NS}-rsMain" data-rs-lfclose>Fermer</button><button type="button" class="${NS}-rsBtn" data-rs-lfreset="${side}">Remettre les vraies valeurs</button></div></div>`;
+                q(`.${NS}-rs`).appendChild(pop); mark();
+                return;
+            }
+            const t = e.target.closest?.('[data-rs-src],[data-rs-unit],[data-rs-max],[data-rs-auto],[data-rs-all],[data-rs-none],[data-rs-send]'); if (!t) return;
+            if (t.hasAttribute('data-rs-send')) { if (t.getAttribute('href') === '#') e.preventDefault(); return; }
+            e.preventDefault();
+            if (t.hasAttribute('data-rs-src')) { raidSimAll = t.dataset.rsSrc === '1'; clearTimeout(timer); openRaidSim(r); return; }
+            if (t.hasAttribute('data-rs-unit')) inMsu = t.dataset.rsUnit === '1';
+            else if (t.hasAttribute('data-rs-max')) { const i = q(`[data-rs-a="${t.dataset.rsMax}"]`); if (i) i.value = fmtFull(docked[t.dataset.rsMax]); }
+            else if (t.hasAttribute('data-rs-all')) setFleet(Object.fromEntries(ids.filter(id => RAID_SHIPS.includes(id) || id === 202 || id === 203).map(id => [id, docked[id]])));
+            else if (t.hasAttribute('data-rs-none')) setFleet({});
+            else if (t.hasAttribute('data-rs-auto')) { const a = auto(); if (a) setFleet(a); else { const res = q('[data-rs-res]'); setFleet({}); if (res) res.innerHTML = `<div class="${NS}-empty">Aucune flotte disponible ne gagne ce combat à coup sûr.</div>`; return; } }
+            run();
+        });
+        const auto = () => { try { const rp = raidPlan(opts(read('data-rs-d'))); return rp.ok ? rp.fleet : null; } catch (err) { logError('simulateur:auto', err); return null; } };
+        bonus();
+        if (ids.length && !hiddenRep) { const a = auto(); if (a) setFleet(a); }
+        run();
+        raidFoeOne(r, () => { if (!box.isConnected) return; bonus(); run(); });
+    }
+    document.addEventListener('click', e => {
+        const a = e.target.closest?.('[data-raid-sim]'); if (!a) return;
+        const r = spyDb()[a.getAttribute('data-raid-sim')]; if (!r) return;
+        e.preventDefault(); e.stopPropagation();
+        try { openRaidSim(r); } catch (err) { logError('simulateur:ouverture', err); }
+    }, true);
+    (function installRaidSimCss() { const s = document.createElement('style'); s.textContent = `.${NS}-rs{min-width:0;color:var(--ob-text)}.${NS}-modalBox:has(.${NS}-rs){width:min(1040px,100%)}.${NS}-rsTop{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-bottom:8px;border-bottom:2px solid var(--ob-line2)}.${NS}-rsPill{display:inline-block;padding:2px 9px;border-radius:10px;background:var(--ob-bg2);color:var(--ob-text2);font-size:11.5px;white-space:nowrap}.${NS}-rsWarn{color:#f1c84b}.${NS}-rsUnit{margin-left:auto;color:var(--ob-muted);font-size:12px}.${NS}-rsUnit a{color:var(--ob-muted);text-decoration:none}.${NS}-rsUnit a.${NS}-on{color:var(--ob-text);font-weight:700}.${NS}-rsSrc{float:right;letter-spacing:0;text-transform:none;font-weight:400;color:var(--ob-muted)}.${NS}-rsSrc a{color:var(--ob-muted);text-decoration:none}.${NS}-rsSrc a.${NS}-on{color:var(--ob-text);font-weight:700}
+    .${NS}-rsCols{display:grid;grid-template-columns:1fr 1fr}.${NS}-rsCol{padding:10px 12px 12px 0}.${NS}-rsCol+.${NS}-rsCol{padding:10px 0 12px 12px;border-left:2px solid var(--ob-line2)}.${NS}-rsCol h4{margin:0 0 6px;font:600 11px/1.3 var(--ob-font);letter-spacing:.08em;text-transform:uppercase;color:var(--ob-accent)}.${NS}-rsPills{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px}
+    .${NS}-rsRow{display:flex;align-items:center;gap:8px;padding:2px 0;border-bottom:1px solid var(--ob-line)}.${NS}-rsRow>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}.${NS}-rsRow>span .${NS}-shipIcon{flex:none}.${NS}-rsRow>b{width:74px;text-align:right;font-weight:400;color:var(--ob-muted);font-variant-numeric:tabular-nums}.${NS}-rsRow>b[data-rs-max]{cursor:pointer}.${NS}-rsRow>b[data-rs-max]:hover{color:var(--ob-accent)}.${NS}-rsRow>i{width:84px;text-align:right;font-style:normal}.${NS}-rsHead{color:var(--ob-muted);font-size:11.5px}
+    .${NS}-rsRow>u{width:46px;text-align:right;text-decoration:none;font-size:10.5px;white-space:nowrap}.${NS}-rsRow input.${NS}-rsLf{width:46px;padding:2px 4px;color:var(--ob-text2)}.${NS}-rs{position:relative}a.${NS}-rsLfBtn{text-decoration:none;cursor:pointer;border:1px solid var(--ob-line2)}a.${NS}-rsLfBtn:hover{border-color:var(--ob-accent)}.${NS}-rsPop{position:absolute;inset:0;z-index:5;display:flex;align-items:flex-start;justify-content:center;padding-top:30px;background:rgba(4,8,16,.72)}.${NS}-rsPopBox{width:min(720px,96%);max-height:calc(100% - 50px);overflow:auto;padding:12px 14px;background:var(--ob-bg1);border:1px solid var(--ob-line2);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.6)}.${NS}-rsPopBox h4{display:flex;justify-content:space-between;margin:0 0 8px;font:600 12px/1.3 var(--ob-font);letter-spacing:.06em;text-transform:uppercase;color:var(--ob-accent)}.${NS}-rsPopBox h4 a{color:var(--ob-muted);text-decoration:none}.${NS}-rsPopGrid{display:grid;gap:4px 8px;align-items:center}.${NS}-rsPopGrid b{font:600 10.5px/1.4 var(--ob-font);text-transform:uppercase;letter-spacing:.05em;color:var(--ob-muted);text-align:right}.${NS}-rsPopGrid span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.${NS}-rsPopGrid input{width:100%;box-sizing:border-box;padding:2px 6px;text-align:right;background:var(--ob-bg0);border:1px solid var(--ob-line2);border-radius:5px;color:var(--ob-text);font:inherit;font-variant-numeric:tabular-nums}.${NS}-rsT input{width:26px;padding:0 2px;margin-left:2px;text-align:center;background:var(--ob-bg0);border:1px solid var(--ob-line2);border-radius:4px;color:var(--ob-text);font:inherit}.${NS}-rsRow input{width:84px;box-sizing:border-box;padding:2px 6px;text-align:right;background:var(--ob-bg0);border:1px solid var(--ob-line2);border-radius:5px;color:var(--ob-text);font:inherit;font-variant-numeric:tabular-nums}
+    .${NS}-rsBtns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.${NS}-rsBtn{display:inline-block;padding:5px 11px;border-radius:6px;border:1px solid var(--ob-line2);background:var(--ob-bg2);color:var(--ob-text);font:600 12px/1.3 var(--ob-font);cursor:pointer;text-decoration:none}.${NS}-rsBtn:hover{border-color:var(--ob-accent)}.${NS}-rsMain{border-color:var(--ob-accent);color:var(--ob-accent)}a.${NS}-rsMain[href="#"]{opacity:.45;cursor:default}
+    .${NS}-rsNote{margin-top:8px;color:var(--ob-muted);font-size:12px}.${NS}-rsRes{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 0;border-top:2px solid var(--ob-line2)}.${NS}-rsRes>.${NS}-empty{grid-column:1/-1}.${NS}-rsTile{padding:7px 9px;background:var(--ob-bg0);border:1px solid var(--ob-line);border-radius:8px;min-width:0}.${NS}-rsTile h5{margin:0 0 4px;font:600 10.5px/1.3 var(--ob-font);letter-spacing:.06em;text-transform:uppercase;color:var(--ob-muted)}.${NS}-rsTile>div{display:flex;justify-content:space-between;gap:6px}.${NS}-rsTile>div>span{color:var(--ob-muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.${NS}-rsTile b{font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .${NS}-rsPl{grid-column:1/-1;border:1px solid var(--ob-line);border-radius:8px;background:var(--ob-bg0);padding:4px 9px}.${NS}-rsPl>div{display:grid;grid-template-columns:1.2fr repeat(5,1fr);gap:8px;padding:3px 0;border-bottom:1px solid var(--ob-line)}.${NS}-rsPl>div:last-child{border-bottom:0}.${NS}-rsPl b{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}.${NS}-rsPl span{color:var(--ob-text2)}.${NS}-rsPlHead b,.${NS}-rsPlHead span{font:600 10.5px/1.6 var(--ob-font);letter-spacing:.06em;text-transform:uppercase;color:var(--ob-muted)}.${NS}-rsPlTot{border-top:2px solid var(--ob-line2)}.${NS}-rsPlTot span{color:var(--ob-text);font-weight:700}.${NS}-rsDim{color:var(--ob-dim)}.${NS}-rsOk{color:#7fe0a0}.${NS}-rsMid{color:#f1c84b}.${NS}-rsBad{color:#ff9f43}.${NS}-rsTile>div.${NS}-rsBig{font:700 20px/1.2 var(--ob-font);justify-content:flex-start;gap:3px}.${NS}-rsFoot{display:flex;align-items:center;gap:10px;padding-top:10px;border-top:2px solid var(--ob-line2)}.${NS}-rsExt{margin-left:auto;color:var(--ob-muted);font-size:12px}
+    @media (max-width:699px){.${NS}-rs{min-width:0}.${NS}-rsCols{grid-template-columns:1fr}.${NS}-rsCol+.${NS}-rsCol{padding-left:0;border-left:0;border-top:2px solid var(--ob-line2)}.${NS}-rsRes{grid-template-columns:1fr 1fr}}`; (document.head || document.documentElement).appendChild(s); })();
     // Facteur minimal de la flotte pour traverser toutes les vagues sans perte (≤ ×64), null si impossible.
     function simZeroLoss(fleet, tech, pct, waves, enemyTech, enemyPct) {
         const scale = k => Object.fromEntries(Object.entries(fleet).map(([id, n]) => [id, Math.ceil(num(n) * k)]));
@@ -14668,7 +15403,7 @@ function ognovaZoomLog(tag, content) {
                     const t = targets[i];
                     if (g.weapon >= 0.01 * t.shieldMax) {
                         const sh = t.shield[r];
-                        if (g.weapon <= sh) t.shield[r] = sh - g.weapon; else { t.shield[r] = 0; t.hull[r] -= g.weapon - sh; }
+                        /* 1.3.172 : comme dans le jeu, le tirage d'explosion (coque sous 70 %) se fait à chaque tir encaissé ; une unité détruite continue d'absorber des tirs jusqu'à la fin du tour. */ if (t.hull[r] > 0) { if (g.weapon <= sh) t.shield[r] = sh - g.weapon; else { t.shield[r] = 0; t.hull[r] -= g.weapon - sh; } const h = t.hull[r]; if (h > 0 && h < 0.7 * t.hullMax && Math.random() < 1 - h / t.hullMax) t.hull[r] = 0; }
                     }
                     const rf = rapidFire(g.id, t.id);
                     again = rf > 1 && Math.random() < (rf - 1) / rf;
@@ -14681,7 +15416,6 @@ function ognovaZoomLog(tag, content) {
             let keep = 0;
             for (let u = 0; u < g.n; u++) {
                 const h = g.hull[u]; if (h <= 0) continue;
-                if (h < 0.7 * g.hullMax && Math.random() < 1 - h / g.hullMax) continue;
                 g.hull[keep++] = h;
             }
             g.n = keep; g.shield.fill(g.shieldMax, 0, keep);
@@ -14869,7 +15603,7 @@ function ognovaZoomLog(tag, content) {
     const SIM_REAPER_RECYCLE = 0.25, SIM_SAFETY = 1;
     /* 1.3.72 (DeftFr, deux captures du jeu recoupées) : consommation du jeu = base × nombre × [distance / 35 000 × (1 + √(vitesse de la flotte / vitesse du vaisseau))²
        + heures de stationnement / 10], bonus et facteur de l'univers compris. */
-    function simSpeeds(fleet) {
+    function simSpeeds(fleet, over) { // over : bonus FdV imposés par vaisseau ({id:{sp}}), sinon ceux du compte
         const out = {};
         try {
             const rl = compute()?.researchLevels || {}, lv0 = id => num(rl[id]), lf = loadLfLevels(), cls = playerClassKey();
@@ -14878,13 +15612,13 @@ function ognovaZoomLog(tag, content) {
                 const sid = Number(id); if (!(num(fleet[id]) > 0)) continue;
                 const dr = optDrive(sid, lv0); if (!dr) continue;
                 const spB = general ? (IDS.militaryShips.includes(sid) || sid === 209 ? 1 : 0) : miner && (sid === 202 || sid === 203) ? 1 : 0;
-                out[id] = dr[1] * (1 + OPT_DRIVE[dr[0]][1] * lv0(dr[0]) + num(lf.ships?.[sid]?.sp) + spB * kCls);
+                out[id] = dr[1] * (1 + OPT_DRIVE[dr[0]][1] * lv0(dr[0]) + num((over || lf.ships)?.[sid]?.sp) + spB * kCls);
             }
         } catch { /* vitesses inconnues : tout compté comme le plus lent */ }
         return out;
     }
     function simFuel(fleet, dist, factor = 1, bon = simBonus(), holdH = 0) {
-        const sp = simSpeeds(fleet), ids = Object.keys(fleet).filter(id => num(fleet[id]) > 0);
+        const sp = simSpeeds(fleet, bon.known === false ? null : bon.lf), ids = Object.keys(fleet).filter(id => num(fleet[id]) > 0);
         const vMin = ids.every(id => sp[id] > 0) && ids.length ? Math.min(...ids.map(id => sp[id])) : 0;
         return ids.reduce((t, id) => { const k = vMin ? (1 + Math.sqrt(vMin / sp[id])) ** 2 : 4; return t + num(SIM_FUEL[id]) * num(fleet[id]) * Math.max(0.1, 1 - num(bon.fuelCls) - Math.abs(num(bon.lf?.[id]?.f))) * (num(dist) / 35000 * k + num(holdH) / 10); }, 0) * (num(factor) || 1);
     }
@@ -15902,6 +16636,10 @@ function ognovaZoomLog(tag, content) {
     }
     let serAsked = null;
     const fsData = () => fsGet();
+    /* 1.3.151 (ApO) : passage à l'astre suivant après un envoi. Noté aussi dans sessionStorage : si le rechargement du jeu l'emporte
+       (vu sur téléphone, non confirmé), la page suivante le rattrape une fois (voir « enchaînement : rattrapage »). */
+    const CHAIN_KEY = `${NS}:chainGo`;
+    function chainGo(url) { try { sessionStorage.setItem(CHAIN_KEY, JSON.stringify({ url, t: Date.now() })); } catch { /* stockage refusé */ } setTimeout(() => { location.href = url; }, 0); }
     let fsAsked = ''; // cible du fleet save demandé (touche E) sur cette page : seul CET envoi ouvre le corps suivant (1.2.93)
     /* 1.2.183 : réglage d'un raccourci perso → même forme qu'un fleet save de corps ; la cible est relative au corps courant. */
     function fsCustomData(c) {
@@ -15941,6 +16679,35 @@ function ognovaZoomLog(tag, content) {
     /* 1.2.293 (DeftFr) : le réglage du fleet save vit dans sa fiche de « Mes envois ». */
     function openFsSettings() { openEnvoisFs(fsKey()); }
     Object.assign(window.oglBilan ||= {}, { fsRun, openFsSettings, fsGet, openKeysEditor: () => openKeysEditor(), openEnvois: () => openEnvois() });
+    /* 1.3.152 (ApO) : crochet sur l'envoi (mémoire de la flotte, enchaînements) posé une seule fois, dès le chargement de la page Flotte,
+       sans attendre le panneau Flotte : sur téléphone il pouvait ne jamais être posé. */
+    function installFleetSendHook() {
+        if (installFleetSendHook.done || typeof window.$ !== 'function') return; installFleetSendHook.done = true; // sans jQuery encore : nouvel essai depuis installFleetExtras
+        try {
+            window.$?.(document).on('ajaxSuccess', (ev, xhr, s) => {
+                const url = String(s?.url || '');
+                if (/sendFleet/i.test(url)) {
+                    try { const r = JSON.parse(xhr.responseText || '{}'); if (r.success === false) return; } catch { /* réponse non JSON */ }
+                    rememberFleet(); safe('raid', markRaided);
+                    const fsMine = fsAsked && fsAsked === tgtKey(); fsAsked = '';
+                    /* 1.2.331 (DeftFr) : un Ghost choisi après la touche déplace la cible de quelques systèmes ; même mission vers la même position = toujours l'envoi du raccourci. */
+                    const serT = fd()?.targetPlanet || {}; const serMine = serAsked && (serAsked.key === tgtKey() || (serAsked.mission && num(fd()?.mission) === serAsked.mission && num(serT.position) === serAsked.pos)) ? serAsked : null; serAsked = null;
+                    if (serMine) { const next = serNextUrl(serMine.cid); if (next) chainGo(next); } /* 1.3.122 : sans délai, comme les expéditions (le jeu rechargeait la page avant) */
+                    if (fsMine) { const next = fsNextBody(); if (next) chainGo(`${location.pathname}?page=ingame&component=fleetdispatch&bilan=fs&cp=${next}`); }
+                    // Enchaînement d'expéditions : après un envoi en mission 15, page Flotte
+                    // du corps suivant, préremplie (bilan=expe) tant qu'il reste des créneaux. Le départ reste au joueur.
+                    // Jamais quand une série d'expéditions est active ou que ce corps en fait partie : la série choisit elle-même le
+                    // corps suivant (DeftFr : après 3:449:8 le chaînage simple l'a envoyé sur 4:15:8, hors de sa liste).
+                    const exch = exchState(), inSerie = exch.active || exch.planets.map(String).includes(String(curPlanetId()));
+                    if (!inSerie && expeAsked && settings().expeChain && num(fd()?.mission) === 15 && num(fd()?.expeditionCount) + 1 < num(fd()?.maxExpeditionCount)) {
+                        const next = siblingBody(1);
+                        if (next) chainGo(`${location.pathname}?page=ingame&component=fleetdispatch&cp=${next}&bilan=expe`); /* 1.2.142 : sans délai, le jeu rechargeait parfois la page avant */
+                    }
+                }
+                else if (/checkTarget/i.test(url)) setTimeout(() => { if (expeWant && fd()?.currentPage === 'fleet2') { if (num(fd().targetPlanet?.position) === 16 && expeSig(fd()) === expeWantSig) setExpeTime(expeWant); expeWant = 0; } applyDefaultMission(); if (todoForceMission && (!todoForceKey || todoForceKey === tgtKey())) { const f = fd(); try { if (num(f?.mission) !== todoForceMission) { f.selectMission?.(todoForceMission); f.refresh?.(); } } catch { /* rien */ } } }, 50);
+            });
+        } catch { /* pas de jQuery */ }
+    }
     function installFleetExtras(panel) {
         if (!panel || panel.dataset.fExtras) return;
         panel.dataset.fExtras = '1';
@@ -16002,30 +16769,7 @@ function ognovaZoomLog(tag, content) {
         installLoadGuard();
         if (!installFleetExtras.timer) installFleetExtras.timer = setInterval(() => { const p = document.getElementById(`${NS}-fleet`); if (p) paintFleetTimes(p); try { pmPaintDest(); } catch { /* menu absent */ } }, 1000);
         safe('vitesse', installSpeedBar);
-        try {
-            window.$?.(document).on('ajaxSuccess', (ev, xhr, s) => {
-                const url = String(s?.url || '');
-                if (/sendFleet/i.test(url)) {
-                    try { const r = JSON.parse(xhr.responseText || '{}'); if (r.success === false) return; } catch { /* réponse non JSON */ }
-                    rememberFleet(); safe('raid', markRaided);
-                    const fsMine = fsAsked && fsAsked === tgtKey(); fsAsked = '';
-                    /* 1.2.331 (DeftFr) : un Ghost choisi après la touche déplace la cible de quelques systèmes ; même mission vers la même position = toujours l'envoi du raccourci. */
-                    const serT = fd()?.targetPlanet || {}; const serMine = serAsked && (serAsked.key === tgtKey() || (serAsked.mission && num(fd()?.mission) === serAsked.mission && num(serT.position) === serAsked.pos)) ? serAsked : null; serAsked = null;
-                    if (serMine) { const next = serNextUrl(serMine.cid); if (next) setTimeout(() => { location.href = next; }, 0); } /* 1.3.122 : sans délai, comme les expéditions (le jeu rechargeait la page avant) */
-                    if (fsMine) { const next = fsNextBody(); if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&bilan=fs&cp=${next}`; }, 0); }
-                    // Enchaînement d'expéditions : après un envoi en mission 15, page Flotte
-                    // du corps suivant, préremplie (bilan=expe) tant qu'il reste des créneaux. Le départ reste au joueur.
-                    // Jamais quand une série d'expéditions est active ou que ce corps en fait partie : la série choisit elle-même le
-                    // corps suivant (DeftFr : après 3:449:8 le chaînage simple l'a envoyé sur 4:15:8, hors de sa liste).
-                    const exch = exchState(), inSerie = exch.active || exch.planets.map(String).includes(String(curPlanetId()));
-                    if (!inSerie && expeAsked && settings().expeChain && num(fd()?.mission) === 15 && num(fd()?.expeditionCount) + 1 < num(fd()?.maxExpeditionCount)) {
-                        const next = siblingBody(1);
-                        if (next) setTimeout(() => { location.href = `${location.pathname}?page=ingame&component=fleetdispatch&cp=${next}&bilan=expe`; }, 0); /* 1.2.142 : sans délai, le jeu rechargeait parfois la page avant */
-                    }
-                }
-                else if (/checkTarget/i.test(url)) setTimeout(() => { if (expeWant && fd()?.currentPage === 'fleet2') { if (num(fd().targetPlanet?.position) === 16 && expeSig(fd()) === expeWantSig) setExpeTime(expeWant); expeWant = 0; } applyDefaultMission(); if (todoForceMission && (!todoForceKey || todoForceKey === tgtKey())) { const f = fd(); try { if (num(f?.mission) !== todoForceMission) { f.selectMission?.(todoForceMission); f.refresh?.(); } } catch { /* rien */ } } }, 50);
-            });
-        } catch { /* pas de jQuery */ }
+        installFleetSendHook();
         const p = new URLSearchParams(location.search);
         // Todolist → page Flotte : fleetDispatcher n'est pas toujours prêt à 400 ms (DeftFr 21 déc. : ni cible ni mission remplies) →
         // on attend qu'il le soit (vaisseaux au sol lus), comme la série d'expéditions (1.0.84).
@@ -16064,7 +16808,7 @@ function ognovaZoomLog(tag, content) {
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmExch{grid-row:1;grid-column:1;font:800 11px/12px var(--ob-font)!important;text-align:center}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmBank{grid-row:2;grid-column:1}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmGhost{grid-row:3;grid-column:1}
-    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmDock{grid-row:2;grid-column:2}
+    body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmDock{grid-row:2;grid-column:1}body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges:has(.${NS}-pmDock) i.${NS}-pmBank{grid-row:3}body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges:has(.${NS}-pmDock):has(.${NS}-pmBank) i.${NS}-pmGhost{grid-column:2}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmBadges i.${NS}-pmMove{grid-row:3;grid-column:2}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge{left:-3px;top:-3px;bottom:auto;width:auto;min-width:10px;padding:0 2px;font:bold 10px/13px var(--ob-font)}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList .${NS}-pmAge.${NS}-pmAgeM{left:154px}
@@ -16105,7 +16849,7 @@ function ognovaZoomLog(tag, content) {
     body[data-oglbilan-menulayout].${NS}-pmOn #planetList.${NS}-pmList:before{display:none}
     /* 1.3.48 (DeftFr « aligne les icônes, et la taille ») : les deux barres du haut partagent la même grille de colonnes et la même taille d'icône. */
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide{display:grid;grid-template-columns:repeat(var(--ob-tbN,7),1fr);justify-items:center;align-items:center;gap:0;padding:0 2px;box-sizing:border-box}
-    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide .${NS}-evCount{grid-column:1/calc(var(--ob-tbN,7) - 2);justify-self:stretch;padding-left:8px}
+    body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide .${NS}-evCount{grid-column:1/calc(var(--ob-tbN,7) - var(--ob-tbT,3) + 1);justify-self:stretch;padding-left:8px}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar button,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide button{width:30px;height:28px;padding:0;font-size:18px!important}
     body[data-oglbilan-menulayout] #planetList.${NS}-pmList #${NS}-topbar button svg,body[data-oglbilan-menulayout].${NS}-pmOn #${NS}-evbar.${NS}-evSide button svg{width:18px;height:18px}
     body[data-oglbilan-menulayout] #${NS}-pmRecap .${NS}-rcNext{grid-template-columns:28px 1fr;gap:5px}
@@ -16117,7 +16861,7 @@ function ognovaZoomLog(tag, content) {
     `;
     (function installFleetsaveCss() { const s = document.createElement('style'); s.textContent = FLEETSAVE_CSS; document.head.appendChild(s); })();
     safe('disposition', applyMenuLayout);
-    safe('flotte+', () => { if ((new URLSearchParams(location.search)).get('component') !== 'fleetdispatch') return; let n = 0; const t = setInterval(() => { const p = document.getElementById(`${NS}-fleet`); if (p && fd()?.shipsOnPlanet) { clearInterval(t); installFleetExtras(p); } else if (++n > 80) clearInterval(t); }, 300); });
+    safe('flotte+', () => { if ((new URLSearchParams(location.search)).get('component') !== 'fleetdispatch') return; installFleetSendHook(); let n = 0; const t = setInterval(() => { const p = document.getElementById(`${NS}-fleet`); if (p && fd()?.shipsOnPlanet) { clearInterval(t); installFleetExtras(p); } else if (++n > 80) clearInterval(t); }, 300); });
     Object.assign(window.oglBilan ||= {}, { repeatFleet, todoCargo, cycleMenuLayout, fleetTimes });
     // ---------------------------------------------------------------- notifications, données, touches, porte de saut, foreuses
     // D1. (retiré 3.87.2 : les notifications du navigateur ne sont pas conservées pour la proposition à GF)
@@ -16233,6 +16977,7 @@ function ognovaZoomLog(tag, content) {
         // seuls les jours d'avant le début du suivi sont repris, les jours déjà relevés ici ne sont jamais écrasés.
         if (!json?.keys && json?.stats && typeof json.stats === 'object' && Object.keys(json.stats).some(k => /^\d{4}-\d{1,2}-\d{1,2}$/.test(k))) {
             if (!window.ogGains?.importHistory) throw new Error('suivi des gains indisponible sur cette page');
+            importData.history = true;
             return window.ogGains.importHistory(json);
         }
         if (!json?.keys || typeof json.keys !== 'object') throw new Error('fichier inattendu (ni un export d’OGNova, ni un historique de gains)');
@@ -16525,14 +17270,16 @@ function ognovaZoomLog(tag, content) {
     }
     function openEnvoisDist() {
         const off = !!keysOffAll().distrib;
-        const box = envoisCard('dist', '📦 Distribution', 'les transporteurs de la banque vont stationner sur chaque planète', `
+        const box = envoisCard('dist', '📦 Distribution', 'les transporteurs de la banque vont stationner sur les astres choisis', `
             <div class="${NS}-setRow"><label>Touche <small>Vue d’ensemble, Flotte</small></label><span class="${NS}-envKeys"><span class="${NS}-envKey">${envKeyInput('distrib')} lancer la distribution</span></span></div>
             <div class="${NS}-setRow"><label>Activée</label><span><input type="checkbox" data-envx="on"${off ? '' : ' checked'}></span></div>
             <div class="${NS}-setRow"><label>Astres de destination <small>où les transporteurs vont stationner ; aucun = toutes les planètes hors banques</small></label><span><button type="button" class="${NS}-pillBtn active" data-envx-pick>Choisir dans le menu ⛓ ${distTo().length}</button>${distTo().length ? ` <button type="button" class="${NS}-pillBtn" data-envx-none>Tout retirer</button>` : ''}</span></div>
+            <div class="${NS}-setRow"><label>Vaisseaux par astre <small>vide = calcul automatique d’après le stock</small></label><span><input type="text" inputmode="numeric" class="${NS}-num" data-envx-n value="${num(settings().distribN) > 0 ? fmtFull(num(settings().distribN)) : ''}" placeholder="auto" style="width:84px;text-align:right"></span></div>
             <div class="${NS}-setRow"><label>Banque de départ</label><span><small>${hvBanks().length} banque${hvBanks().length > 1 ? 's' : ''}, réglée${hvBanks().length > 1 ? 's' : ''} dans Collecte</small></span></div>`);
         if (!box) return;
         box.querySelector('[data-envx="on"]').addEventListener('change', e => { const o = { ...(settings().keysOff || {}) }; o.distrib = !e.target.checked; keysStore({ keysOff: o }); shortcutToast(e.target.checked ? 'Distribution activée' : 'Distribution désactivée'); });
         box.querySelector('[data-envx-pick]').addEventListener('click', () => envoisPick('dist'));
+        box.querySelector('[data-envx-n]')?.addEventListener('change', e => { const n = Math.max(0, Math.floor(num(String(e.target.value).replace(/\D/g, '')))); localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings(), distribN: n })); e.target.value = n > 0 ? fmtFull(n) : ''; shortcutToast(n > 0 ? `Distribution : ${fmtFull(n)} vaisseaux par astre` : 'Distribution : nombre de vaisseaux calculé d’après le stock'); });
         box.querySelector('[data-envx-none]')?.addEventListener('click', () => { distSave([]); if (envoisQuiet()) distDots(); openEnvoisDist(); });
     }
     /* 1.2.280 (DeftFr : « quand je clique sur Expéditions, ça m'envoie page raccourcis ») : réglages des expéditions sous la liste. */
@@ -17148,6 +17895,7 @@ function ognovaZoomLog(tag, content) {
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.192', '30/12/2026', [['new', 'Simulateur de combat OGNova : il s’ouvre depuis un rapport d’espionnage avec le défenseur et ta flotte (astre courant ou tout le compte), propose la composition idéale et donne pertes, butin, débris, carburant et gain net, avec un bilan par ressource. Technologies et bonus de formes de vie modifiables pour l’attaquant et le défenseur (bouton « Bonus FdV » : armes, bouclier, coque, fret, vitesse, carburant). Les bonus du défenseur sont lus dans le jeu, le moteur est vérifié face au simulateur officiel. Les simulateurs externes restent disponibles (réglage Simulateur).'], ['new', 'Empire : trois nouveaux tableaux par planète, « FdV · bâtiments », « FdV · recherches » et « Orion » (scanner et centre de contrôle). Bouton « Colonnes » pour choisir les colonnes à afficher et celles à surveiller : un niveau en retard se teinte en ambre avec son écart, et chaque planète affiche son retard total. Le retard se mesure sur la moyenne du compte, ou sur la cible que tu saisis ; « Retards » coupe les couleurs.'], ['new', 'Empire › Production : pourcentage de cases occupées et colonne des foreuses actives (en ambre quand il en manque). Les foreuses quittent l’onglet Vaisseaux.'], ['new', 'Barre d’icônes au choix : clic droit sur la barre (appui long sur téléphone) pour retirer, déplacer ou ajouter des icônes, dont Gains, Todolists et Lithium.'], ['new', 'Bilan : les vaisseaux récupérés au dock spatial comptent dans « Combats et débris » (ligne dépliable en Combats, Débris et Dock, avec le nombre de combats et de recyclages) et en positif dans la grille des vaisseaux.'], ['new', 'Prochaine évolution : un clic sur le niveau (« → 16 ») ouvre une petite fenêtre avec les planètes concernées et un bouton pour ajouter cette évolution à leur todolist, ou la retirer.'], ['new', 'Distribution (D) : nombre de vaisseaux par astre réglable dans Mes envois (vide = calcul automatique).'], ['imp', 'Tableau d’espionnage : plus de limite de 24 h, un rapport y reste tant que son message existe et en sort quand il part à la corbeille.'], ['imp', 'Constructions : un bâtiment, une recherche ou un lot de vaisseaux et de défenses lancé depuis sa fiche est noté tout de suite sur l’astre, et une annulation le retire aussitôt de la file.'], ['imp', 'Gains : chaque section se replie d’un clic sur son titre et affiche alors son total. Import d’un historique : un message confirme le nombre de jours repris, et le détail des expéditions par type est repris quand le fichier le contient.'], ['imp', 'Synchronisation PC et téléphone : une récompense d’anomalie est écrite dans les notes tout de suite après la collecte, et la note part aussitôt quand tu quittes l’onglet. Le diagnostic indique l’état de la synchronisation.'], ['fix', 'Synchronisation PC et téléphone : une récompense d’anomalie ou des vaisseaux du dock collectés sur un appareil ne sont plus perdus dans le bilan du jour de l’autre. Les astres de la série d’expéditions et le nombre d’expéditions par astre suivent d’un appareil à l’autre.'], ['fix', 'Routines de flotte (fleet save, envois préparés) : le passage à l’astre suivant après l’envoi est armé dès l’ouverture de la page Flotte, et rattrapé si le rechargement du jeu l’avait emporté (téléphone).'], ['fix', 'Une recherche en cours est de nouveau reconnue : son coût entre dans la carte « Construction » et son nom s’affiche dans la file.'], ['fix', 'Simulateur d’anomalies : pertes recalées sur un simulateur de référence (elles étaient surestimées), tir rapide de l’étoile de la mort aligné sur la fiche du jeu.'], ['fix', 'Affichage : dans la galaxie, les boutons ajoutés par un autre outil ne disparaissent plus et les noms gardent leur place ; l’icône du dock spatial ne recouvre plus les ressources du menu des planètes ; anneaux des graphiques de gains tracés proprement ; plus de fenêtre de survol pendant la modification de la barre d’icônes.']]],
         ['Bêta 1.3.134', '30/12/2026', [['new', 'Scanner d’anomalies : « Plan lithium ». Un bandeau propose les anomalies à faire selon ton lithium et tes missions libres ; chaque carte est classée « Priorité », « Si lithium en trop » ou « À laisser », et dit pourquoi. Chaque carte affiche les pertes de flotte estimées d’après tes anomalies passées, la force des vagues ennemies déjà vue sous ce nom de mission, le deutérium du trajet depuis ton astre le plus proche, le gain net qui en résulte, et l’écart avec la moyenne des anomalies proposées par tes scans. Le filtre PvE / PvP s’applique à la moyenne et au plan.'], ['new', 'Galaxie : sous le système affiché, la durée de vol depuis la planète active pour cinq vaisseaux au choix (clic sur un vaisseau pour le changer), avec la distance, la vitesse réglable et l’aller, l’aller-retour, l’heure d’arrivée ou de retour. Aucune requête au jeu.'], ['new', 'Alerte ghost : une ligne pour les planètes et une pour les lunes, chacune avec sa case et son seuil.'], ['new', 'Menu des planètes : choix entre coordonnées puis nom, nom puis coordonnées, coordonnées seules ou nom seul (Réglages › Interface).'], ['new', 'Téléphone : dans la galaxie, rester appuyé sur une touche de déplacement, de rechargement, de position suivante ou de planète suivante répète l’action.'], ['imp', 'Ressources du compte : la liste des flottes ne montre que celles qui transportent des ressources, et se replie en une ligne avec leur nombre et le total transporté.'], ['imp', 'Fluidité : le script ne se réveille plus chaque seconde à cause de l’horloge du jeu, et les boîtes de production se redessinent moins souvent.'], ['fix', 'Expéditions : sur une installation neuve, le butin maximum calculé était beaucoup trop bas tant que la page Flotte n’avait pas été ouverte. Le score du serveur est maintenant lu dès qu’il manque.'], ['fix', 'Menu des planètes : une expédition encore à l’aller ne compte plus pour deux flottes.'], ['fix', 'Une recherche lancée depuis une colonie reste affichée sur cette colonie, même en changeant d’astre juste après.'], ['fix', 'Thèmes : après avoir créé « Mon thème », on peut de nouveau revenir à un thème de la liste.'], ['fix', 'Affichage : la barre de raccourcis garde les mêmes touches et la même place d’une étape à l’autre de la page Flotte (PC et téléphone) ; téléphone, « Garder le zoom » : le gros zoom qui apparaissait parfois au changement de page (cause probable corrigée).']]],
         ['Bêta 1.3.87', '29/12/2026', [['imp', 'Téléphone : barre de raccourcis sans cadres, touches serrées avec un trait de couleur par famille, touche Entrée sur le côté (réglage pour la placer à gauche) ; elle couvre moins le jeu.'], ['fix', 'Téléphone : la liste des thèmes s’ouvre sur place dans les réglages, et la page peut de nouveau être déplacée avec le doigt posé sur le volet des réglages.'], ['fix', 'Tableau d’espionnage : un clic n’importe où sur la barre de butin ouvre le rapport.'], ['fix', 'Affichage : « Répéter × » ne chevauche plus le choix du chantier méca ; durée de plusieurs semaines affichée en entier dans la fiche d’un bâtiment.']]],
         ['Bêta 1.3.80', '29/12/2026', [['fix', 'Aperçu : les boutons « Actualiser » et « Empire » sont de nouveau toujours affichés.'], ['fix', 'Prochaine évolution : les niveaux de bâtiments sont mis à jour en passant sur les pages Ressources, Installations et Formes de vie, sans attendre une relecture de l’Empire.'], ['fix', 'Téléphone : sur une page zoomée, les fenêtres du jeu (phalange, fin d’anomalie…) s’ouvrent dans la zone visible ; avec « Garder le zoom », un zoom énorme n’est plus repris tout seul.'], ['fix', 'Menu des planètes : le nom de l’astre reste affiché quand une construction est en cours.'], ['imp', 'Fenêtre des gains : nouvelle présentation en un seul panneau continu (chiffres clés en bandeau, camemberts côte à côte, sections séparées par des traits fins).']]],
@@ -18084,6 +18832,59 @@ function ognovaZoomLog(tag, content) {
     .${NS}-brFoot{margin-top:14px;padding-top:8px;border-top:1px solid var(--ob-line);color:var(--ob-muted)}.${NS}-brFoot label{display:flex;align-items:center;gap:6px}`; document.head.appendChild(st); })();
     safe('résumé de visite', installBriefing);
     safe('planetMenu', installPlanetMenu);
+    safe('enchaînement : rattrapage', () => {
+        let j = null; try { j = JSON.parse(sessionStorage.getItem(`${NS}:chainGo`) || 'null'); sessionStorage.removeItem(`${NS}:chainGo`); } catch { return; }
+        if (!j || !j.url || Date.now() - Number(j.t) > 15000) return;
+        const want = new URL(j.url, location.origin).searchParams, cur = new URLSearchParams(location.search);
+        if (cur.get('cp') === want.get('cp') && cur.get('bilan') === want.get('bilan')) return;
+        location.replace(j.url);
+    });
+    /* 1.3.145 (DeftFr) : après une annulation le jeu recharge la page ; une boîte de production du jeu présente et vide
+       retire aussitôt de la file enregistrée les éléments de ce type (astre actif ; tout le compte pour la recherche). Sans requête. */
+    safe('file annulée', () => {
+        const run = () => { try {
+            const pid = curPlanetId(); if (!pid) return;
+            const BOX = { productionboxbuildingcomponent: 'building', productionboxresearchcomponent: 'research', productionboxlfbuildingcomponent: 'lifeformBuilding', productionboxlfresearchcomponent: 'lifeformResearch', productionboxshipyardcomponent: 'ship' };
+            const empty = Object.keys(BOX).filter(id => { const b = document.getElementById(id); return b && b.querySelector('td.idle') && !b.querySelector('time, .countdown'); }).map(id => BOX[id]);
+            if (!empty.length) return;
+            const st = pmLoad(PM_QUEUE_KEY, { time: 0, planets: {} }); if (!st.planets) return;
+            let ch = false;
+            for (const k of Object.keys(st.planets)) {
+                const a = st.planets[k] || [], keep = a.filter(x => !(empty.includes(x.kind) && (x.kind === 'research' || String(k) === String(pid))));
+                if (keep.length !== a.length) { st.planets[k] = keep; ch = true; }
+            }
+            if (ch) { pmSave(PM_QUEUE_KEY, st); try { renderPlanetMenu(); } catch (e2) { /* menu absent */ } }
+        } catch (err) { logError('file annulée', err); } };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(run, 300)); else setTimeout(run, 300);
+    });
+    /* 1.3.144 (DeftFr) : au clic sur le bouton de lancement du jeu, l'élément est noté de suite dans la file enregistrée (astre actif,
+       niveau, fin estimée), sans requête. La relecture de la file, une fois par minute, remplace cette note par les vraies données. */
+    safe('file au clic', () => document.addEventListener('click', e => {
+        try {
+            const btn = e.target.closest?.('#technologydetails button.upgrade, #technologydetails .build-it_wrap button');
+            if (!btn || btn.disabled || btn.closest(`[class*="${NS}"]`)) return;
+            const root = btn.closest('#technologydetails'), d = root && readTechDetails(root), pid = curPlanetId();
+            if (!d || !pid || !(d.duration > 0)) return;
+            if (d.isAmount) {
+                const inp = d.amountInput, qty = parseInt(String(inp.dataset.pmClamped || inp.value || '').replace(/\D/g, '')) || 0;
+                if (!qty) return;
+                const st2 = pmLoad(PM_QUEUE_KEY, { time: 0, planets: {} }), now2 = Date.now();
+                st2.planets = st2.planets || {};
+                if ((st2.planets[pid] || []).some(x => x.kind === 'ship' && x.end > now2)) return;
+                (st2.planets[pid] ||= []).push({ kind: 'ship', name: empName(d.id) || '', level: 0, end: now2 + Math.round(d.duration * 1000 * qty), id: d.id, img: '', click: 1, qty, cost: d.cost.map(v => Math.round(v * qty)) });
+                pmSave(PM_QUEUE_KEY, st2);
+                return;
+            }
+            const kind = { building: 'building', research: 'research', lfbuilding: 'lifeformBuilding', lfresearch: 'lifeformResearch' }[d.kind];
+            if (!kind) return;
+            const st = pmLoad(PM_QUEUE_KEY, { time: 0, planets: {} }), now = Date.now();
+            st.planets = st.planets || {};
+            const busy = kind === 'research' ? Object.values(st.planets).some(a => (a || []).some(x => x.kind === 'research' && x.end > now)) : (st.planets[pid] || []).some(x => x.kind === kind && x.end > now);
+            if (busy) return;
+            (st.planets[pid] ||= []).push({ kind, name: empName(d.id) || '', level: d.next, end: now + Math.round(d.duration * 1000), id: d.id, img: '', click: 1 });
+            pmSave(PM_QUEUE_KEY, st);
+        } catch (err) { logError('file au clic', err); }
+    }, true));
     safe('techPanel', installTechPanel);
     safe('class', recordClass);
     safe('lithium', readLithium);
