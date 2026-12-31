@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.214
+// @version      1.3.217
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -355,6 +355,15 @@ function ognovaZoomLog(tag, content) {
         for (const k of Object.keys(d)) if (num(d[k].at) < Date.now() / 1000 - 15 * 86400) delete d[k];
         state.seen[id] = when.ts;
         return true;
+    }
+    /* 1.3.216 (DeftFr, dock défensif) : vaisseaux réparés lus dans le détail du dock lui-même, crédités au jour au clic « Récupérer ».
+       Les vaisseaux en attente venus des messages pour cet astre sont effacés, pour ne pas les compter deux fois. */
+    function dockCredit(coords, ships) {
+        const day = getDay(dayKey()); day.combat.dock = day.combat.dock || {};
+        let n = 0;
+        for (const [sid, q] of Object.entries(ships || {})) { const v = Math.floor(num(q)); if (v > 0 && !isNaN(sid)) { add(day.combat.dock, sid, v); n += v; } }
+        if (n) { if (state.dockIn?.[coords]) delete state.dockIn[coords]; save(); }
+        return { ok: n > 0, n };
     }
     // Clic « Récupérer » du dock : les vaisseaux en attente pour cet astre sont crédités au jour, au prorata réparé (faits / total).
     function dockCollect(coords, done, total) {
@@ -2104,7 +2113,7 @@ function ognovaZoomLog(tag, content) {
     window.ogGains = {
         version: VERSION,
         storageKey: STORE_KEY,
-        dockCollect, dockPending: coords => ({ ...(state.dockIn?.[coords]?.ships || {}) }),
+        dockCollect, dockCredit, dockPending: coords => ({ ...(state.dockIn?.[coords]?.ships || {}) }),
         days: () => JSON.parse(JSON.stringify(state.days)),
         day: key => dayTotals(key),
         anomFights: () => anomFights(), anomFightSample: () => state.afx || '',
@@ -2494,7 +2503,7 @@ function ognovaZoomLog(tag, content) {
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.214';
+    const VERSION = '1.3.217';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
@@ -6710,6 +6719,18 @@ function ognovaZoomLog(tag, content) {
        #wreckfield_information .repair_order a.value = « 848 / 848 », bouton button.recomission = « Récupérer » (lu sur Hubble). */
     const dockKey = () => `${STORE_KEY}:dock`;
     const dockState = () => { const d = pmLoad(dockKey(), {}); for (const k of Object.keys(d)) if (Date.now() - num(d[k]?.time) > 7 * 86400000) delete d[k]; return d; };
+    /* 1.3.216 : vaisseaux réparés par type, lus dans la fenêtre « Détails » du dock (lu sur Orion : .repairlayer .ships#ship204 > .level « 8.133/8.133 »). */
+    const dockShipsMem = {};
+    const dockShipsFrom = root => { const sh = {}; root.querySelectorAll('.repairlayer .ships[id^="ship"], .ships_wrapper .ships[id^="ship"]').forEach(el => { const sid = el.id.replace(/\D/g, ''), m = /([\d.\s]+)\/([\d.\s]+)/.exec(el.querySelector('.level')?.textContent || ''); const q = m ? num(m[1].replace(/\D/g, '')) : 0; if (sid && q > 0) sh[sid] = q; }); return sh; };
+    const dockShipsSum = sh => Object.values(sh || {}).reduce((a, b) => a + num(b), 0);
+    function dockShipsLearn(id, box, done) {
+        const live = dockShipsFrom(document);
+        if (dockShipsSum(live) > 0) { dockShipsMem[id] = live; return; }
+        const a = box.querySelector('#wreckfield-btns a.overlay[href]'), tag = `${id}:${done}`;
+        if (!a || dockShipsLearn.asked === tag) return;
+        dockShipsLearn.asked = tag; /* une seule lecture par état du dock */
+        fetch(a.href, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(x => x.text()).then(t => { const sh = dockShipsFrom(new DOMParser().parseFromString(`<div class="repairlayer">${t}</div>`, 'text/html')); if (dockShipsSum(sh) > 0) dockShipsMem[id] = sh; }).catch(e => logError('dock : détail', e));
+    }
     function dockRead() {
         const box = document.querySelector('#technologydetails[data-technology-id="36"]'); if (!box || !box.querySelector('.content, .description, #wreckfield_information, .complex_action')) return;
         if (Date.now() - num(sessionStorage.getItem(`${NS}:dockTaken`)) < 15000) return; /* 1.2.173 : « Récupérer » vient d'être cliqué, le panneau affiche encore l'ancien état */
@@ -6719,7 +6740,7 @@ function ognovaZoomLog(tag, content) {
         const d = dockState(), old = d[id];
         /* 1.3.153 (DeftFr) : échantillon du bloc du dock, pour écrire la lecture du détail par vaisseau (bilan : dock compté au clic « Récupérer »). */
         if (total > 0) try { const wf = box.querySelector('#wreckfield_information') || box; const tips = [...wf.querySelectorAll('[title], [data-tooltip-title], [data-title]')].map(e => (e.getAttribute('data-tooltip-title') || e.getAttribute('title') || e.getAttribute('data-title') || '').slice(0, 600)).filter(Boolean).slice(0, 8); localStorage.setItem(`${STORE_KEY}:dockSample`, JSON.stringify({ t: Date.now(), v: VERSION, html: wf.outerHTML.replace(/token=[^&"']*/g, 'token=').slice(0, 6000), tips, links: [...wf.querySelectorAll('a[href]')].map(e => (e.getAttribute('href') || '').replace(/token=[^&"']*/g, 'token=').slice(0, 200)).slice(0, 6) })); } catch (e) { /* stockage plein */ }
-        if (total > 0 && box.querySelector('button.recomission')) { if (old && old.done === done && old.total === total) return; d[id] = { done, total, time: Date.now() }; }
+        if (total > 0 && box.querySelector('button.recomission')) { try { dockShipsLearn(id, box, done); } catch (e) { logError('dock : détail', e); } if (old && old.done === done && old.total === total) return; d[id] = { done, total, time: Date.now() }; }
         else if (old) delete d[id];
         else return;
         pmSave(dockKey(), d);
@@ -6730,10 +6751,10 @@ function ognovaZoomLog(tag, content) {
         dockRead();
         onDomChange('dock', dockRead);
         document.addEventListener('click', e => {
-            if (!e.target.closest?.('#technologydetails button.recomission')) return;
+            if (!e.target.closest?.('#technologydetails button.recomission, .repairlayer .reCommissionButton')) return;
             const id = document.querySelector('meta[name="ogame-planet-id"]')?.content, d = dockState();
             try { sessionStorage.setItem(`${NS}:dockTaken`, String(Date.now())); } catch { /* rien */ }
-            try { const co = (document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '').trim(), k = id && d[id], mm = /(\d[\d.\s]*)\s*\/\s*(\d[\d.\s]*)/.exec(document.querySelector('#technologydetails .repair_order .value')?.textContent || ''); const done = mm ? num(mm[1].replace(/\D/g, '')) : num(k?.done), total = mm ? num(mm[2].replace(/\D/g, '')) : num(k?.total); const res = window.ogGains?.dockCollect?.(co, done, total); shortcutToast(res?.ok ? `Dock : ${fmtFull(res.n)} vaisseaux ajoutés au bilan du jour` : 'Dock : détail des vaisseaux non lu (messages « Épave créée »), rien ajouté au bilan'); } catch (err) { logError('dock : bilan', err); }
+            try { const co = (document.querySelector('meta[name="ogame-planet-coordinates"]')?.content || '').trim(), k = id && d[id], mm = /(\d[\d.\s]*)\s*\/\s*(\d[\d.\s]*)/.exec(document.querySelector('#technologydetails .repair_order .value')?.textContent || ''); const done = mm ? num(mm[1].replace(/\D/g, '')) : num(k?.done), total = mm ? num(mm[2].replace(/\D/g, '')) : num(k?.total); const live = dockShipsFrom(document), det = dockShipsSum(live) > 0 ? live : dockShipsMem[id]; const res = det && dockShipsSum(det) > 0 && (!done || dockShipsSum(det) === done) && window.ogGains?.dockCredit ? window.ogGains.dockCredit(co, det) : window.ogGains?.dockCollect?.(co, done, total); if (id) delete dockShipsMem[id]; shortcutToast(res?.ok ? `Dock : ${fmtFull(res.n)} vaisseaux ajoutés au bilan du jour` : 'Dock : détail des vaisseaux non lu (messages « Épave créée »), rien ajouté au bilan'); } catch (err) { logError('dock : bilan', err); }
             if (id && d[id]) { delete d[id]; pmSave(dockKey(), d); try { renderPlanetMenu(); } catch { /* menu absent */ } }
         }, true);
     }
@@ -9469,7 +9490,7 @@ function ognovaZoomLog(tag, content) {
         const keyBtn = x => `<button type="button" data-key="${esc(x.key)}" data-kid="${esc(x.kid || '')}" data-fam="${famOf(x)}" title=""${esc(x.label)}">${x.icon ? `<i${x.color ? ` style="color:${x.color}"` : ''}>${x.icon}</i>` : ''}<span>${x.key === 'enter' ? '' : esc(x.key)}</span></button>`;
         /* 1.3.209 (DeftFr) : disposition logique au téléphone. Galaxie en croix comme les flèches d'un clavier, astre précédent au-dessus du suivant. */
         const padOf = x => /^galaxy(Up|Left|Down|Right)$/.test(x.kid || '') ? 'gal' : /^(prev|next)Planet$/.test(x.kid || '') ? 'body' : /^(prev|next)Sel$/.test(x.kid || '') ? 'psel' : /^(marks|galaxyReload)$/.test(x.kid || '') ? 'gmf' : x.kid === 'galaxyDiscovery' ? 'gu' : ''; const hasGal = list.some(x => /^galaxy(Up|Left|Down|Right)$/.test(x.kid || '')); /* 1.3.211 : en galaxie, O et U seuls restent en bas de leur colonne */ /* 1.3.210 : F au-dessus de M en galaxie */
-        const grpHtml = xs => { const out = [], pads = {}; for (const x of xs) { const pd = padOf(x); if (!pd || (xs.filter(y => padOf(y) === pd).length < 2 && !(hasGal && (pd === 'body' || pd === 'gu')))) { out.push(keyBtn(x)); continue; } if (!pads[pd]) { pads[pd] = { pd, xs: [] }; out.push(pads[pd]); } pads[pd].xs.push(x); } return out.map(o => typeof o === 'string' ? o : `<div class="${NS}-keyPad" data-pad="${o.pd}">${o.xs.map(keyBtn).join('')}</div>`).join(''); };
+        const grpHtml = xs => { const out = [], pads = {}; for (const x of xs) { const pd = padOf(x); if (!pd || !hasGal /* 1.3.217 (Ponycorn) : empilement seulement en galaxie, avec la croix */ || (xs.filter(y => padOf(y) === pd).length < 2 && !(hasGal && (pd === 'body' || pd === 'gu')))) { out.push(keyBtn(x)); continue; } if (!pads[pd]) { pads[pd] = { pd, xs: [] }; out.push(pads[pd]); } pads[pd].xs.push(x); } return out.map(o => typeof o === 'string' ? o : `<div class="${NS}-keyPad" data-pad="${o.pd}">${o.xs.map(keyBtn).join('')}</div>`).join(''); };
         const fams = []; for (const x of list) { const f = famOf(x); if (f === 'ent') continue; let g = fams.find(y => y[0] === f); if (!g) { g = [f, []]; fams.push(g); } g[1].push(x); }
         wrap.innerHTML = (TOUCH && settings().palette !== false ? `<button type="button" data-palette title="Palette de commandes (Ctrl+K)"><i>⌘</i></button>` : '') + `<div class="${NS}-keyRows">` + fams.map(([f, xs]) => `<div class="${NS}-keyGrp" data-fam="${f}">${grpHtml(xs)}</div>`).join('') + '</div>' + list.filter(x => famOf(x) === 'ent').map(keyBtn).join('');
         /* 1.3.89 (DeftFr) : au doigt, rester appuyé répète l'action comme une touche maintenue au clavier. Mêmes limites : galaxie seulement,
@@ -12931,7 +12952,7 @@ function ognovaZoomLog(tag, content) {
     #warning>.${NS}-fReqLone .${NS}-fRow[data-lim]{flex:0 0 100%;box-sizing:border-box;margin:0!important;padding:0;border:0;background:none;min-height:0;flex-wrap:nowrap}
     #warning>.${NS}-fReqLone .${NS}-fRow[data-lim] label{flex:1;justify-content:center;padding:3px 8px}
     .${NS}-fReqLone .${NS}-fRow[data-lim]{margin-top:8px;flex-wrap:wrap}
-    .${NS}-lim{position:absolute;right:2px;bottom:2px;padding:0 4px;border-radius:var(--ob-rx);background:#2b2416;color:#f0b44c;font:10px/14px var(--ob-font);pointer-events:none}
+    .${NS}-lim{position:absolute;right:2px;bottom:19px;/* 1.3.215 : au-dessus de la quantité, plus dessus */padding:0 4px;border-radius:var(--ob-rx);background:#2b2416;color:#f0b44c;font:10px/14px var(--ob-font);pointer-events:none}
     #fleet2 #resources .${NS}-lim{position:static;display:inline-block;margin-left:6px}
     .${NS}-limEmpty{opacity:.45}
     .${NS}-fRow[data-lim]{justify-content:center;gap:8px}
@@ -18003,6 +18024,7 @@ function ognovaZoomLog(tag, content) {
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.217', '31/12/2026', [['fix', 'Dock spatial : les vaisseaux récupérés sont comptés au bilan d’après le détail du dock, même sans message « Épave créée » lu.'], ['fix', 'Affichage : sur la page Flotte, le nombre de vaisseaux gardés par le limiteur ne recouvre plus la quantité du vaisseau ; sur téléphone, hors galaxie, les touches I et O reviennent sur une seule rangée avec les autres.']]],
         ['Bêta 1.3.214', '31/12/2026', [['new', 'Diagnostic : bouton « Envoyer sur Discord » dans Réglages › Données, le fichier part directement dans le salon des diagnostics.'], ['imp', 'Todolist : l’envoi respecte le limiteur de l’astre de départ (planète ou lune), ressources et vaisseaux ; les ressources gardées par le limiteur sur l’astre qui reçoit ne sont plus déduites du besoin à envoyer.'], ['imp', 'Todolist : total de vaisseaux ou nombre de niveaux à côté du nom de chaque technologie, et case « Total » métal, cristal et deutérium après les niveaux.'], ['imp', 'Convertisseur de combat et simulateurs externes : la page s’ouvre dans la langue d’affichage de ton jeu, sinon en anglais.'], ['imp', 'Téléphone : touches de navigation de la galaxie rangées en croix comme les flèches d’un clavier, astre précédent au-dessus du suivant.'], ['imp', 'Scanner d’anomalies : le niveau « Si lithium en trop » devient « À prendre », en vert.'], ['fix', 'Durées de plus d’une semaine (bâtiments, recherches, formes de vie, vaisseaux) : la semaine n’est plus lue comme une seconde.'], ['fix', 'Vaisseaux et défenses : la saisie du nombre et « Répéter × » sont limités à 99 999 unités par commande, la limite du jeu.'], ['fix', 'Téléphone, « Garder le zoom » : le gros zoom en haut à gauche au chargement venait d’un étalonnage faussé, il est maintenant lu sur l’appareil.'], ['fix', 'Affichage : séparateur de milliers toujours visible dans le champ « Nombre » des vaisseaux et défenses ; sur téléphone avec la page zoomée, les info-bulles et les fenêtres du jeu (phalange…) s’ouvrent dans la zone visible.']]],
         ['Bêta 1.3.192', '30/12/2026', [['new', 'Simulateur de combat OGNova : il s’ouvre depuis un rapport d’espionnage avec le défenseur et ta flotte (astre courant ou tout le compte), propose la composition idéale et donne pertes, butin, débris, carburant et gain net, avec un bilan par ressource. Technologies et bonus de formes de vie modifiables pour l’attaquant et le défenseur (bouton « Bonus FdV » : armes, bouclier, coque, fret, vitesse, carburant). Les bonus du défenseur sont lus dans le jeu, le moteur est vérifié face au simulateur officiel. Les simulateurs externes restent disponibles (réglage Simulateur).'], ['new', 'Empire : trois nouveaux tableaux par planète, « FdV · bâtiments », « FdV · recherches » et « Orion » (scanner et centre de contrôle). Bouton « Colonnes » pour choisir les colonnes à afficher et celles à surveiller : un niveau en retard se teinte en ambre avec son écart, et chaque planète affiche son retard total. Le retard se mesure sur la moyenne du compte, ou sur la cible que tu saisis ; « Retards » coupe les couleurs.'], ['new', 'Empire › Production : pourcentage de cases occupées et colonne des foreuses actives (en ambre quand il en manque). Les foreuses quittent l’onglet Vaisseaux.'], ['new', 'Barre d’icônes au choix : clic droit sur la barre (appui long sur téléphone) pour retirer, déplacer ou ajouter des icônes, dont Gains, Todolists et Lithium.'], ['new', 'Bilan : les vaisseaux récupérés au dock spatial comptent dans « Combats et débris » (ligne dépliable en Combats, Débris et Dock, avec le nombre de combats et de recyclages) et en positif dans la grille des vaisseaux.'], ['new', 'Prochaine évolution : un clic sur le niveau (« → 16 ») ouvre une petite fenêtre avec les planètes concernées et un bouton pour ajouter cette évolution à leur todolist, ou la retirer.'], ['new', 'Distribution (D) : nombre de vaisseaux par astre réglable dans Mes envois (vide = calcul automatique).'], ['imp', 'Tableau d’espionnage : plus de limite de 24 h, un rapport y reste tant que son message existe et en sort quand il part à la corbeille.'], ['imp', 'Constructions : un bâtiment, une recherche ou un lot de vaisseaux et de défenses lancé depuis sa fiche est noté tout de suite sur l’astre, et une annulation le retire aussitôt de la file.'], ['imp', 'Gains : chaque section se replie d’un clic sur son titre et affiche alors son total. Import d’un historique : un message confirme le nombre de jours repris, et le détail des expéditions par type est repris quand le fichier le contient.'], ['imp', 'Synchronisation PC et téléphone : une récompense d’anomalie est écrite dans les notes tout de suite après la collecte, et la note part aussitôt quand tu quittes l’onglet. Le diagnostic indique l’état de la synchronisation.'], ['fix', 'Synchronisation PC et téléphone : une récompense d’anomalie ou des vaisseaux du dock collectés sur un appareil ne sont plus perdus dans le bilan du jour de l’autre. Les astres de la série d’expéditions et le nombre d’expéditions par astre suivent d’un appareil à l’autre.'], ['fix', 'Routines de flotte (fleet save, envois préparés) : le passage à l’astre suivant après l’envoi est armé dès l’ouverture de la page Flotte, et rattrapé si le rechargement du jeu l’avait emporté (téléphone).'], ['fix', 'Une recherche en cours est de nouveau reconnue : son coût entre dans la carte « Construction » et son nom s’affiche dans la file.'], ['fix', 'Simulateur d’anomalies : pertes recalées sur un simulateur de référence (elles étaient surestimées), tir rapide de l’étoile de la mort aligné sur la fiche du jeu.'], ['fix', 'Affichage : dans la galaxie, les boutons ajoutés par un autre outil ne disparaissent plus et les noms gardent leur place ; l’icône du dock spatial ne recouvre plus les ressources du menu des planètes ; anneaux des graphiques de gains tracés proprement ; plus de fenêtre de survol pendant la modification de la barre d’icônes.']]],
         ['Bêta 1.3.134', '30/12/2026', [['new', 'Scanner d’anomalies : « Plan lithium ». Un bandeau propose les anomalies à faire selon ton lithium et tes missions libres ; chaque carte est classée « Priorité », « Si lithium en trop » ou « À laisser », et dit pourquoi. Chaque carte affiche les pertes de flotte estimées d’après tes anomalies passées, la force des vagues ennemies déjà vue sous ce nom de mission, le deutérium du trajet depuis ton astre le plus proche, le gain net qui en résulte, et l’écart avec la moyenne des anomalies proposées par tes scans. Le filtre PvE / PvP s’applique à la moyenne et au plan.'], ['new', 'Galaxie : sous le système affiché, la durée de vol depuis la planète active pour cinq vaisseaux au choix (clic sur un vaisseau pour le changer), avec la distance, la vitesse réglable et l’aller, l’aller-retour, l’heure d’arrivée ou de retour. Aucune requête au jeu.'], ['new', 'Alerte ghost : une ligne pour les planètes et une pour les lunes, chacune avec sa case et son seuil.'], ['new', 'Menu des planètes : choix entre coordonnées puis nom, nom puis coordonnées, coordonnées seules ou nom seul (Réglages › Interface).'], ['new', 'Téléphone : dans la galaxie, rester appuyé sur une touche de déplacement, de rechargement, de position suivante ou de planète suivante répète l’action.'], ['imp', 'Ressources du compte : la liste des flottes ne montre que celles qui transportent des ressources, et se replie en une ligne avec leur nombre et le total transporté.'], ['imp', 'Fluidité : le script ne se réveille plus chaque seconde à cause de l’horloge du jeu, et les boîtes de production se redessinent moins souvent.'], ['fix', 'Expéditions : sur une installation neuve, le butin maximum calculé était beaucoup trop bas tant que la page Flotte n’avait pas été ouverte. Le score du serveur est maintenant lu dès qu’il manque.'], ['fix', 'Menu des planètes : une expédition encore à l’aller ne compte plus pour deux flottes.'], ['fix', 'Une recherche lancée depuis une colonie reste affichée sur cette colonie, même en changeant d’astre juste après.'], ['fix', 'Thèmes : après avoir créé « Mon thème », on peut de nouveau revenir à un thème de la liste.'], ['fix', 'Affichage : la barre de raccourcis garde les mêmes touches et la même place d’une étape à l’autre de la page Flotte (PC et téléphone) ; téléphone, « Garder le zoom » : le gros zoom qui apparaissait parfois au changement de page (cause probable corrigée).']]],
