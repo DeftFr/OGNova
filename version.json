@@ -1,5 +1,5 @@
 {
-  "version": "1.3.214",
+  "version": "1.3.217",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -26,14 +26,12 @@
     "1.3.87",
     "1.3.134",
     "1.3.192",
-    "1.3.214"
+    "1.3.214",
+    "1.3.217"
   ],
   "notes": [
-    "Diagnostic : envoi sur Discord en un clic",
-    "Todolist : limiteur respecté, totaux par technologie",
-    "Convertisseur et simulateurs dans la langue du jeu",
-    "Durées de plus d’une semaine corrigées",
-    "Téléphone : zoom et touches de la galaxie",
-    "Corrections d’affichage"
+    "Dock spatial : vaisseaux récupérés comptés au bilan",
+    "Flotte : le limiteur ne recouvre plus la quantité",
+    "Téléphone : touches I et O sur une rangée hors galaxie"
   ]
 }
