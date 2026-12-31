@@ -1,5 +1,5 @@
 {
-  "version": "1.3.217",
+  "version": "1.3.218",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -27,11 +27,10 @@
     "1.3.134",
     "1.3.192",
     "1.3.214",
-    "1.3.217"
+    "1.3.217",
+    "1.3.218"
   ],
   "notes": [
-    "Dock spatial : vaisseaux récupérés comptés au bilan",
-    "Flotte : le limiteur ne recouvre plus la quantité",
-    "Téléphone : touches I et O sur une rangée hors galaxie"
+    "Téléphone : barre de touches centrée sur toutes les pages"
   ]
 }
