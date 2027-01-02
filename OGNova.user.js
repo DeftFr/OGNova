@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         OGNova (bêta)
 // @namespace    ogame-tools
-// @version      1.3.218
+// @version      1.3.247
 // @description  OGNova : bilan complet sur la vue générale : répartition des points (formes de vie inactives et Orion inclus), séquence des évolutions les plus rentables, production et gains journaliers, gains par jour et par classe. Intègre le suivi autonome des gains (expéditions, combats, anomalies). Affichage seul, aucune action dans le jeu.
 // @match        https://*.ogame.gameforge.com/game/*
 // @grant        none
@@ -2503,13 +2503,15 @@ function ognovaZoomLog(tag, content) {
         });
         onDomChange.mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     }
-    const VERSION = '1.3.218';
+    const VERSION = '1.3.247';
     // Version publique : la recette de publication met true (le mode développeur n'existe qu'en version privée).
     const PUBLIC_BUILD = true;
     /* 1.2.148 (DeftFr 23 déc. 15:47) : la composition auto du simulateur part en version publique ; true la masquerait de nouveau. */
     const SIM_AUTO_OFF = false;
     /* 1.2.415 (DeftFr 28 déc. 19:28) : plus aucune requête vers PTRE tant que son administrateur n'a pas donné son accord ; false les rétablit. */
-    const PTRE_OFF = true;
+    /* 1.3.224 (DeftFr 2 janv. 2027) : l'administrateur de PTRE a déclaré l'identifiant « ognova » et autorise des essais. La liaison est
+       rétablie en version privée seulement ; la version publique (PUBLIC_BUILD) reste coupée tant qu'il n'a pas donné son accord complet. */
+    const PTRE_OFF = PUBLIC_BUILD;
     // Deux copies installées (ancien script séparé et script fusionné) : la plus récente seule tourne.
     const verNum = v => String(v || '0').split('.').reduce((a, x, i) => a + (parseInt(x) || 0) / 1000 ** i, 0);
     if (window.oglBilan?.version && verNum(window.oglBilan.version) >= verNum(VERSION)) return;
@@ -3191,8 +3193,10 @@ function ognovaZoomLog(tag, content) {
         ];
         const sc = scanInfo();
         const isErr = v => typeof v === 'string' && /^erreur/i.test(v);
-        const stepErr = k => isErr(sc.steps?.[k]) ? sc.steps[k] : '';
-        const errs = Object.entries(sc.steps || {}).filter(([, v]) => isErr(v)).map(([k, v]) => `${k} : ${v}`);
+        /* 1.3.221 (ApO) : une erreur du dernier scan ne compte plus si la page a été relue correctement depuis (visite du joueur). */
+        const healed = k => { const its = items.filter(it => it.step === k); return its.length > 0 && its.every(it => it.ok && num(it.time) > num(sc.time)); };
+        const stepErr = k => isErr(sc.steps?.[k]) && !healed(k) ? sc.steps[k] : '';
+        const errs = Object.entries(sc.steps || {}).filter(([k, v]) => isErr(v) && !healed(k)).map(([k, v]) => `${k} : ${v}`);
         const prog = scanProgress;
         const tile = it => {
             const loading = prog && prog.current === it.step;
@@ -5543,7 +5547,7 @@ function ognovaZoomLog(tag, content) {
       html body #${NS}-keys .${NS}-keyRows{justify-content:flex-end;align-content:flex-end}html body #${NS}-keys[data-side=l] .${NS}-keyRows{justify-content:flex-start}
       html body #${NS}-keys>button[data-key="enter"]{height:72px;min-height:72px;align-self:flex-end}
       /* 1.3.209 (DeftFr) : croix de navigation. Cases de même largeur, les blocs en croix prennent deux rangées, les autres touches se rangent autour. */
-      html body #${NS}-keys .${NS}-keyRows:has(.${NS}-keyPad){display:grid;grid-template-columns:repeat(auto-fill,46px);grid-auto-rows:34px;grid-auto-flow:dense;flex:1 1 auto;justify-content:end;align-content:end}
+      html body #${NS}-keys .${NS}-keyRows:has(.${NS}-keyPad){display:grid;grid-template-columns:repeat(auto-fit,46px);grid-auto-rows:34px;grid-auto-flow:dense;flex:1 1 auto;justify-content:end;align-content:end}
       html body #${NS}-keys[data-side=l] .${NS}-keyRows:has(.${NS}-keyPad){justify-content:start}html body #${NS}-keys:not(:has(>button[data-key="enter"]:not([style*="display: none"]))) .${NS}-keyRows:has(.${NS}-keyPad){justify-content:center}
       html body #${NS}-keys .${NS}-keyRows:has(.${NS}-keyPad) button{width:46px;min-width:0;padding:0 2px}
       /* 1.3.218 (DeftFr « Centre tout », Ponycorn) : le bloc de touches est centré sur toutes les pages, Entrée comprise ; elle reste du côté choisi. */
@@ -5879,8 +5883,13 @@ function ognovaZoomLog(tag, content) {
                 ])}
                 ${sec('messages', '✉', 'Messages', [
                     row('Butin du tableau d’espionnage', 'MSU : chaque ressource pondérée par ton taux (1M + 1M + 1M = 5,5M à 3:2:1, par exemple) ; Ressources : simple addition (1M + 1M + 1M = 3M)', tilesHtml('data-cfg="spyMsu"', [{ v: 'msu', label: 'MSU' }, { v: 'res', label: 'Ressources' }], settings().spyMsu === false ? 'res' : 'msu')),
-                    row('Convertisseur de combat', 'bouton sur les rapports de combat', tilesHtml('data-cfg="converter"', [{ v: 'ogotcha', label: 'Ogotcha' }, { v: 'ogamedb', label: 'OGameDB' }], settings().converter === 'ogamedb' ? 'ogamedb' : 'ogotcha')),
+                ])}
+                /* 1.3.243 (DeftFr) : rubrique Outils = les outils extérieurs (EasyPTRE, simulateur, convertisseur). */
+                ${sec('outils', '🧰', 'Outils', [
+                    /* 1.3.240 (DeftFr) : plus de clé PTRE à saisir dans OGNova ; tout le partage passe par EasyPTRE, qu'on propose d'installer. */
+                    row('EasyPTRE', `partage avec ton équipe PTRE (rapports d’espionnage, activités, galaxie) : c’est EasyPTRE, le script officiel de PTRE, qui s’en charge. OGNova y relie ses boutons. <b style="color:${easyPtreState().col}">${esc(easyPtreState().txt)}</b>`, `<span class="${NS}-btns">${easyPtreHere() ? `<a class="${NS}-pillBtn" href="#" data-easy-menu style="text-decoration:none">Ouvrir EasyPTRE</a>` : ''}<a class="${NS}-pillBtn" href="https://openuserjs.org/install/GeGe_GM/EasyPTRE.user.js" target="_blank" rel="noopener" style="text-decoration:none">${easyPtreHere() ? 'Mettre à jour' : 'Installer EasyPTRE'}</a></span>`),
                     row('Simulateur', 'bouton sur les rapports d’espionnage', tilesHtml('data-cfg="sim"', [{ v: 'ognova', label: 'OGNova' }, ...Object.entries(SIMULATORS).map(([k, v]) => ({ v: k, label: v[0] }))], settings().sim || 'ognova')),
+                    row('Convertisseur de combat', 'bouton sur les rapports de combat', tilesHtml('data-cfg="converter"', [{ v: 'ogotcha', label: 'Ogotcha' }, { v: 'ogamedb', label: 'OGameDB' }], settings().converter === 'ogamedb' ? 'ogamedb' : 'ogotcha')),
                 ])}
                 ${sec('donnees', '💾', 'Données', [
                     row('Partager le bilan', 'copie un résumé du compte à coller sur un forum ou dans Discord ; l’image évite la limite de 2 000 caractères de Discord', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="shareBb">BBCode</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareTxt">Texte</button><button type="button" class="${NS}-pillBtn" data-cfg-act="shareImg">Image</button><button type="button" class="${NS}-pillBtn" data-cfg-act="dayImg">Image du jour</button></span>`),
@@ -5889,9 +5898,6 @@ function ognovaZoomLog(tag, content) {
                     row('Sauvegarde', 'bilan et suivi des gains, en JSON. « Importer » accepte aussi le fichier d’export de données d’un autre script de suivi : ses gains des jours d’avant ton installation sont repris, sans toucher aux jours déjà relevés ici. À refaire sur chaque appareil : la synchronisation ne transporte que les 7 derniers jours.', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="export">Exporter</button><label class="${NS}-pillBtn">Importer<input type="file" data-cfg-import="all" hidden></label><label class="${NS}-pillBtn">Suivi seul<input type="file" data-cfg-import="stats" hidden></label></span>`),
                     row('Signaler', 'bug, souci d’affichage ou idée d’amélioration, envoyé sur le Discord de l’équipe (diagnostic joint, sans clé PTRE)', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="bug">🐞 Bug</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugUi">🎨 Affichage</button><button type="button" class="${NS}-pillBtn" data-cfg-act="bugIdea">💡 Idée</button></span>`),
                     row('Diagnostic', 'à coller dans ton message pour signaler un problème', `<button type="button" class="${NS}-pillBtn" data-cfg-act="diag">Copier</button><button type="button" class="${NS}-pillBtn" data-cfg-act="diagSend" title="Envoie le diagnostic en pièce jointe dans le salon des diagnostics du Discord OGNova">Envoyer sur Discord</button>`),
-                    ...(PTRE_OFF ? [] : [
-                    row('Clé d’équipe PTRE', 'ptre.chez.gg › Team key (TM-XXXX-…) ; rapports d’espionnage, positions et activités envoyés à ton équipe', `<span class="${NS}-inl" style="flex-wrap:wrap;justify-content:flex-end"><input type="text" class="${NS}-num ${NS}-wide" style="flex:1 1 100%;min-width:210px;box-sizing:border-box" data-cfg="ptreKey" placeholder="colle ta clé ici" value="${esc(settings().ptreKey || '')}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" name="${NS}-tk-${Date.now()}"><button type="button" class="${NS}-pillBtn" data-cfg-act="ptrePaste" title="Colle la clé copiée">Coller</button><button type="button" class="${NS}-pillBtn" data-cfg-act="ptreTest">Tester</button><i data-ptre-dot class="${NS}-ptreDot"></i></span>`),
-                    sw('ptreGalaxy', 'Galaxie → PTRE', 'positions (changements de propriétaire) et activités des joueurs épinglés envoyées quand tu regardes la galaxie', settings().ptreGalaxy !== false)]),
                     row('À propos', 'version, auteur et licences', `<span class="${NS}-inl"><b>v${VERSION}</b> · © DeftFr <button type="button" class="${NS}-pillBtn" data-cfg-act="licence">Licences</button></span>`),
                     ...(otherAccounts().length ? [row('Autres comptes', 'données d’autres comptes ou univers gardées dans ce navigateur (deux clics pour purger)', `<span class="${NS}-accList">${otherAccounts().map(a => `<span><b>${esc(a.host.split('.')[0])}</b> · joueur ${esc(a.pid)} · ${(a.size / 1024).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} Ko${a.last ? ` · vu ${esc(ago(a.last))}` : ''}<button type="button" class="${NS}-pillBtn" data-cfg-act="purge" data-purge="${esc(`${a.host}:${a.pid}`)}">Purger</button></span>`).join('')}</span>`)] : []),
                     row('Zone sensible', 'deux clics pour confirmer', `<span class="${NS}-btns"><button type="button" class="${NS}-pillBtn" data-cfg-act="resetMarks">Effacer marques et drapeaux</button><button type="button" class="${NS}-pillBtn" data-cfg-act="resetPlayers">Effacer les joueurs connus</button><button type="button" class="${NS}-pillBtn" data-cfg-act="resetStats">Effacer le suivi des gains</button><button type="button" class="${NS}-pillBtn" data-cfg-act="reset">Réinitialiser le bilan</button></span>`, `${NS}-setDanger`),
@@ -7173,7 +7179,7 @@ function ognovaZoomLog(tag, content) {
         // l'activité sur le corps visé → mémorisée en attente, appliquée quand l'heure est passée (le jeu retire alors la ligne).
         const act = pmLoad(PM_ACT_KEY, { pending: {}, at: {} });
         const bodyIdOf = (coords, moon) => { const r = [...list.querySelectorAll('.smallplanet')].find(x => (x.querySelector('.planet-koords')?.textContent || '').replace(/[[\]]/g, '').trim() === coords); if (!r) return null; const a = r.querySelector(moon ? '.moonlink' : '.planetlink'); return a ? new URLSearchParams(a.getAttribute('href')?.split('#')[0].split('?')[1] || '').get('cp') : null; };
-        for (const l of ev.list) { if (!l.arrival || !l.to?.coords) continue; const id = bodyIdOf(l.to.coords, !!l.to.moon); if (!id) continue; act.pending[`${id}@${l.arrival}`] = { id, t: l.arrival }; }
+        for (const l of ev.list) { /* 1.3.225 (DeftFr) : un retour arrive sur l'astre de départ */ const tg = l.isBack && l.from?.own ? l.from : l.to; if (!l.arrival || !tg?.coords) continue; const id = bodyIdOf(tg.coords, !!tg.moon); if (!id) continue; act.pending[`${id}@${l.arrival}`] = { id, t: l.arrival }; }
         for (const [k, p] of Object.entries(act.pending)) { if (p.t <= now) { act.at[p.id] = Math.max(num(act.at[p.id]), p.t); delete act.pending[k]; } else if (p.t > now + 3 * 86400e3) delete act.pending[k]; }
         for (const k of Object.keys(act.at)) if (now - act.at[k] > 7 * 86400e3) delete act.at[k];
         pmSave(PM_ACT_KEY, act);
@@ -10665,6 +10671,7 @@ function ognovaZoomLog(tag, content) {
             p.status = STATUS_TAG(line.player);
             p.alliance = line.player.allianceTag || line.player.allianceName || p.alliance || '';
             p.seen = now;
+            if (!line.player?.isInactive) actLogNote(uid, coords, act[0], mid > -1 ? act[1] : null, now);
             p.planets ||= {};
             if (p.gone?.[coords]) { delete p.gone[coords]; changed = true; }
             p.planets[coords] = { pid, mid, seen: now, act, deb: debris.m + debris.c + debris.d };
@@ -10810,7 +10817,7 @@ function ognovaZoomLog(tag, content) {
     }
     // Infobulle joueur au survol du rang : rang, statut, alliance, scores connus, drapeau et actions ; clic = fiche complète.
     const TIP_SCORES = [[0, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M4 18h16l1-10-5 4-4-7-4 7-5-4z"/></svg>', '#f0b44c', 'Total'], [1, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M6 4h12l4 5-10 11L2 9z"/></svg>', '#8fd3f4', 'Éco.'], [2, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3h5M10.5 3v6l-5 9.5a1.5 1.5 0 0 0 1.3 2.2h10.4a1.5 1.5 0 0 0 1.3-2.2L13.5 9V3M7.5 15h9"/></svg>', '#3fd6a7', 'Rech.'], [8, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3c0 6 10 6 10 12s-10 3-10 6M17 3c0 6-10 6-10 12s10 3 10 6M8.5 7h7M8.5 17h7"/></svg>', '#c58af0', 'FdV'], [3, '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><path fill="currentColor" d="M12 2c3 3 4 6.5 4 10l3 3v4l-4.5-1.5L13 21h-2l-1.5-3.5L5 19v-4l3-3c0-3.5 1-7 4-10z"/></svg>', '#ff8ac8', 'Flotte'], ['d', '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.500-3.300 7.800-8 9-4.700-1.200-8-4.500-8-9V6z"/></svg>', '#f0a040', 'Défense']];
-    const SHEET_IC = { mail: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17v12h-17zM4 6.5l8 6.5 8-6.5"/></svg>', ami: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.4"/><path d="M3 19.5c.6-3.6 3.1-5.5 6.500-5.500s5.900 1.900 6.500 5.500M18.500 6.500v6M15.500 9.500h6"/></svg>', ign: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></svg>', rank: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18" opacity=".55"/><path d="M6.5 16l5-5 3.500 3 6-6.500"/><path d="M16.500 7.500H21V12"/></svg>', mmo: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#10206b"/><path fill="#f28a1a" d="M4 17V8.500h3.200v1.100C7.900 8.700 8.900 8.200 10 8.200c1.200 0 2.100.5 2.600 1.500.8-1 1.900-1.500 3.200-1.500 2.200 0 3.700 1.400 3.700 3.800V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500s-1.300.6-1.300 1.500V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500S7.300 11.700 7.300 12.600V17z"/></svg>', date: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>' };
+    const SHEET_IC = { acti: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 13.5v-3M6.2 13.5v-7M9.8 13.5v-5M13.5 13.5v-10"/></svg>', best: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>', mail: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6h17v12h-17zM4 6.5l8 6.5 8-6.5"/></svg>', ami: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="8" r="3.4"/><path d="M3 19.5c.6-3.6 3.1-5.5 6.500-5.500s5.900 1.900 6.500 5.500M18.500 6.500v6M15.500 9.500h6"/></svg>', ign: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M6.4 6.4l11.2 11.2"/></svg>', rank: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18" opacity=".55"/><path d="M6.5 16l5-5 3.500 3 6-6.500"/><path d="M16.500 7.500H21V12"/></svg>', mmo: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true"><rect width="24" height="24" rx="4" fill="#10206b"/><path fill="#f28a1a" d="M4 17V8.500h3.200v1.100C7.900 8.700 8.900 8.200 10 8.200c1.200 0 2.100.5 2.600 1.500.8-1 1.900-1.500 3.200-1.500 2.200 0 3.700 1.400 3.700 3.800V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500s-1.300.6-1.300 1.500V17h-3.300v-4.400c0-.9-.5-1.500-1.300-1.500S7.300 11.700 7.300 12.600V17z"/></svg>', date: '<svg viewBox="0 0 24 24" width="1em" height="1em" style="vertical-align:-.14em" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg>' };
     // Fiche joueur commune : ligne de drapeaux (clic = épingler), actions, points colorés par catégorie,
     // planètes avec marque rapide, planètes d'un même système reliées par un crochet. mode 'tip' (galaxie) ou 'card' (volet).
     function playerSheetHtml(uid, p, mode, loading) {
@@ -10820,9 +10827,11 @@ function ognovaZoomLog(tag, content) {
         const hsHist = pmLoad(HS_HIST_KEY, {});
         const scoreOf = t => { const live = hsHist[t]?.[uid]; const a = api?.scores?.[t]; if (live && (!a || live.time > (api.serverTime || api.time || 0))) return { rank: live.rank, score: live.score, ships: a?.ships, src: `classement du ${new Date(live.time).toLocaleString('fr-FR')}` }; return a ? { ...a, src: `API du ${new Date(api.serverTime || api.time).toLocaleString('fr-FR')}` } : null; };
         const cur = pinFlagOf(uid);
-        const flags = `<div class="${NS}-pFlags">${Object.entries(PIN_FLAGS).map(([k, f]) => `<i class="${NS}-pFlagDot${cur === k ? ` ${NS}-on` : ''}" data-pin-set="${uid}|${k}" style="--c:${f[1]}" title="${esc(f[2])}${cur === k ? ' · clic : retirer' : ''}"><b>${f[0]}</b><span>${esc(f[2].split(' / ')[0])}</span></i>`).join('')}</div>`;
+        const flags = `<div class="${NS}-pFlags">${Object.entries(PIN_FLAGS).filter(([k]) => pinChoice(k, cur)).map(([k, f]) => `<i class="${NS}-pFlagDot${cur === k ? ` ${NS}-on` : ''}" data-pin-set="${uid}|${k}" style="--c:${f[1]}" title="${esc(f[2])}${cur === k ? ' · clic : retirer' : ''}"><b>${f[0]}</b><span>${esc(f[2].split(' / ')[0])}</span></i>`).join('')}${easyActs(uid, 'i')}</div>`;
         const chat = document.querySelector('#chatBar') ? `<a href="#" class="js_openChat" data-playerid="${uid}" title="Écrire">${SHEET_IC.mail}</a>` : `<a href="/game/index.php?page=ingame&component=chat&playerId=${uid}" title="Écrire">${SHEET_IC.mail}</a>`;
-        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">${SHEET_IC.ami}</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">${SHEET_IC.ign}</a><s></s>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Ouvrir la fiche sur le côté">${CARD_ICON}</a>`}<a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">${SHEET_IC.rank}</a><s></s>${ptreKey() ? `<a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">${PTRE_ICON}</a>` : ''}<a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)">${SHEET_IC.mmo}</a></div>`;
+        const acts = `<div class="${NS}-pSheetActs">${chat}<a href="/game/index.php?page=componentOnly&component=buddies&action=fetchWriteRequestForm&id=${uid}&ajax=1" class="overlay" title="Demande d’ami">${SHEET_IC.ami}</a><a href="/game/index.php?page=ignorelist&action=1&id=${uid}" title="Ignorer">${SHEET_IC.ign}</a><s></s>${card ? '' : `<a href="#" data-tip-card="${uid}" title="Ouvrir la fiche sur le côté">${CARD_ICON}</a>`}<a href="/game/index.php?page=ingame&component=highscore&site=${Math.max(1, Math.ceil((Number(p.rank || api?.scores?.[0]?.rank) || 1) / 100))}&category=1&searchRelId=${uid}" title="Classement">${SHEET_IC.rank}</a></div>`;
+        /* 1.3.229 (DeftFr) : les outils externes (PTRE, MMORPG-stat) ont leur propre rubrique sous le nombre de planètes. */
+        const tools = `<div class="${NS}-pToolBox"><span>Outils</span><div class="${NS}-pSheetActs"><a href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener" title="Profil PTRE">${PTRE_ICON}</a>${ptreKey() ? `<a href="#" data-ptre-best="${uid}" title="Plus grosse flotte jamais vue par ton équipe PTRE">${SHEET_IC.best}</a>` : ''}<a href="#" data-acti-open="${uid}" title="Activités du joueur : ${ptreKey() ? 'total PTRE de ton équipe et ' : ''}tes relevés planète par planète">${SHEET_IC.acti}</a><a href="${mmoPlayerUrl(uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur (MMORPG-stat)">${SHEET_IC.mmo}</a>${easyIcon(uid) ? `<a href="#" data-easy-open="${uid}" title="Ouvrir ce joueur dans EasyPTRE : notes partagées avec l’équipe, table d’activité, événements, classements">${EASY_OPEN_IC}</a>` : ''}</div></div>${easySheetLines(uid, cur)}`;
         /* 1.2.350 (DeftFr) : défense = militaire − (total − économie − recherche − FdV) ; flotte = militaire − défense. */
         const fd = (() => { const v = t => scoreOf(t)?.score; const mil = scoreOf(3); if (!mil || v(0) == null || v(1) == null || v(2) == null) return null; const def = Math.max(mil.score - (v(0) - v(1) - v(2) - (v(8) || 0)), 0); return { def, fleet: mil.score - def, mil }; })();
         const any = TIP_SCORES.some(([t]) => t !== 'd' && scoreOf(t));
@@ -10875,7 +10884,7 @@ function ognovaZoomLog(tag, content) {
         const slots = !list.length ? '' : maxPl
             ? `<div class="${NS}-pSlots${missing > 0 ? ` ${NS}-pSlotsWarn` : ''}" title="Astrophysique ${astro}, ${p.astro.src === 'ptre' ? 'connue de PTRE au' : 'lue dans un rapport d’espionnage du'} ${new Date(p.astro.time).toLocaleDateString('fr-FR')}. Elle a pu monter depuis.${missing > 0 ? ` ${missing} planète${missing > 1 ? 's' : ''} possible${missing > 1 ? 's' : ''} non connue${missing > 1 ? 's' : ''}.` : ''}">Planètes : <b>${list.length} / ${maxPl}</b>${missing > 0 ? ` <em>· ${missing} non connue${missing > 1 ? 's' : ''}</em>` : ''}</div>`
             : `<div class="${NS}-pSlots" title="Le maximum vient du niveau d’astrophysique, visible dans un rapport d’espionnage qui montre les recherches du joueur, ou connu de ton équipe PTRE.">Planètes : <b>${list.length} / Max ?</b></div>`;
-        return `<div class="${NS}-pSheet ${NS}-pSheet-${mode}">${head}${flags}<div class="${NS}-pSheetCols"><div class="${NS}-pSheetLeft">${acts}${scores}${slots}</div>${planets}</div>${note}${foot}</div>`;
+        return `<div class="${NS}-pSheet ${NS}-pSheet-${mode}">${head}${flags}<div class="${NS}-pSheetCols"><div class="${NS}-pSheetLeft">${acts}${scores}${slots}${tools}</div>${planets}</div>${note}${foot}</div>`;
     }
     function playerTipHtml(uid, p, loading) { return playerSheetHtml(uid, p, 'tip', loading); }
     // Drapeau choisi sur la fiche : même drapeau → retiré ; la fiche (bulle ou volet) se redessine.
@@ -11114,6 +11123,7 @@ function ognovaZoomLog(tag, content) {
     .${NS}-pBox{width:min(560px,96vw)}
     .${NS}-pSlots{font-size:12px;color:#b06ad8;margin:6px 0 2px;padding:3px 8px;border:1px solid #b06ad866;border-radius:var(--ob-r);background:var(--ob-bg1)}
     .${NS}-pSlots b{color:#c98bf0}
+    .${NS}-pToolBox{display:block;clear:both;margin-top:8px;text-align:left}.${NS}-pToolBox .${NS}-pSheetActs{justify-content:flex-start}.${NS}-pToolBox>span{display:block;font:600 10px/1.4 var(--ob-font);letter-spacing:.08em;text-transform:uppercase;color:var(--ob-dim);margin:0 0 3px 2px}.${NS}-pToolBox .${NS}-pSheetActs a{flex:0 0 34px}.${NS}-pEasy{margin:6px 2px 0;clear:both;font:600 11px/1.35 var(--ob-font);display:flex;gap:6px;align-items:baseline}.${NS}-pEasy::before{content:'';flex:0 0 7px;height:7px;border-radius:50%;background:currentColor}.${NS}-pEasy small{font-weight:400;color:var(--ob-dim)}.${NS}-pEasy-dnp{color:#ff6b6b}.${NS}-pEasy-hot{color:#3fd67a}.${NS}-pEasy a{color:var(--ob-accent);text-decoration:none}.${NS}-pEasy-tg{color:var(--ob-dim)}
     .${NS}-pSlots em{font-style:normal;color:#e6a05a}
     .${NS}-pHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
     .${NS}-pHead b{font-size:14px;color:var(--ob-text)}
@@ -11392,13 +11402,150 @@ function ognovaZoomLog(tag, content) {
     function ptreStatus(ok) { document.querySelectorAll('[data-ptre-dot]').forEach(d => { d.className = `${NS}-ptreDot ${ok ? `${NS}-ptreOk` : `${NS}-ptreKo`}`; d.title = ok ? 'PTRE : dernière requête OK' : 'PTRE : dernière requête en erreur (voir le diagnostic)'; }); }
     // `tool` identifie l'API utilisée ; la version envoyée est celle du Bilan.
     function ptreRequest(page, params, body, method) {
+        /* 1.3.239 (DeftFr, 2 janv. 2027 : « on passe tout avec EasyPTRE ») : OGNova n'ENVOIE plus rien à PTRE. Rapports, activités et positions
+           sont envoyés par EasyPTRE ; OGNova ne garde que des lectures (classements, fiche joueur) et des boutons qui relaient vers ceux d'EasyPTRE. */
+        if (/import/i.test(String(page))) return Promise.reject(new Error('envois confiés à EasyPTRE'));
         if (PTRE_OFF) return Promise.reject(new Error('liaison en pause'));
         const key = ptreKey(); if (!key) return Promise.reject(new Error('Clé d’équipe PTRE absente (Réglages › Données)'));
         const srv = ptreServer();
-        const q = new URLSearchParams({ tool: 'oglight', team_key: key, country: srv.lang, univers: srv.id, version: VERSION, ...(params || {}) });
+        const q = new URLSearchParams({ tool: 'ognova', team_key: key, country: srv.lang, univers: srv.id, version: VERSION, ...(params || {}) });
         const opt = { method: method || (body ? 'POST' : 'GET') }; if (body) opt.body = JSON.stringify(body);
         return fetch(`${PTRE_URL}${page}?${q}`, opt).then(r => r.json()).then(d => { ptreLog(d?.code, `${page} country=${srv.lang} univers=${srv.id} → ${d?.message_verbose || d?.message || ''}`); ptreStatus(d?.code == 1); return d; })
             .catch(e => { ptreLog('erreur', e.message); ptreStatus(false); throw e; });
+    }
+    /* Relais vers EasyPTRE : il pose dans chaque rapport d'espionnage de la page Messages une image « sendRE-<clé du rapport> ».
+       Au clic du joueur sur le bouton d'OGNova, on clique cette image : c'est EasyPTRE qui envoie, avec sa propre identité. */
+    const easyPtreHere = () => !!document.querySelector('#optionPTRE, #ptreTopRightMenuButton, .ptreMessageButton, [id^="sendRE-"]');
+    /* Les boutons de relais ne se voient que si EasyPTRE est là. Il s'installe un peu après le chargement : on regarde la page quelques fois, sans rien demander au serveur. */
+    (function easyPtreWatch() {
+        const st = document.createElement('style'); st.textContent = `body:not(.${NS}-easyPtre) :is([data-spy-ptre],[data-easy-only]){display:none!important}.${NS}-sent{opacity:.45}`; (document.head || document.documentElement).appendChild(st);
+        st.textContent += `:is(.${NS}-ptreOk,[data-easy-ok]){color:#3fd67a!important;opacity:1!important}.${NS}-ptreKo{color:#ff6b6b!important;opacity:1!important}.${NS}-footEasy i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ob-easy,#3fd67a);margin-right:4px;vertical-align:1px}`;
+        const look = () => { if (!document.body || !easyPtreHere()) return; document.body.classList.add(`${NS}-easyPtre`); try { easyPtrePaint(); } catch { /* rien */ } };
+        [300, 1200, 3000, 6000, 12000].forEach(t => setTimeout(look, t));
+        document.addEventListener('click', e => { look(); const a = e.target.closest?.(`.${NS}-mPtre[data-spy-ptre]`); if (!a) return; e.preventDefault(); e.stopPropagation(); if (easyPtreSend(a.dataset.spyPtre)) a.classList.add(`${NS}-sent`); }, true);
+    })();
+    /* 1.3.242 (DeftFr « tout me va ») : mieux se servir d'EasyPTRE depuis OGNova. Tout est LU sur la page (ce qu'EasyPTRE affiche) ou relayé par un clic du joueur : aucun appel à PTRE, aucun code d'EasyPTRE repris. */
+    const EASY_HL_KEY = `${STORE_KEY}:easyHl`, EASY_SENT_KEY = `${STORE_KEY}:easySent`, EASY_TG_KEY = `${STORE_KEY}:easyTg`, EASY_NOKEY = `${STORE_KEY}:easyNoKey`;
+    const EASY_OPEN_IC = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5L7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg>';
+    const easyIcon = uid => Number(uid) > 0 ? document.querySelector(`.ptreGalaxyActionBtn[data-player-id="${Number(uid)}"]`) : null;
+    /* État d'EasyPTRE, d'après ce qu'il montre : son menu (erreur, mise à jour) et, en galaxie, sa barre (clé d'équipe absente, compteurs). */
+    function easyPtreState() {
+        if (!easyPtreHere()) return { here: false, lvl: '', col: 'var(--ob-dim)', txt: 'Il n’est pas installé sur cette page.' };
+        const bar = document.getElementById('ptreGalaxyToolBar');
+        if (bar) pmSave(EASY_NOKEY, bar.querySelector('.ptreMessageBlock-error') ? 1 : 0);
+        const state = document.getElementById('optionPTRE')?.dataset.state || document.getElementById('ptreTopRightMenuButton')?.dataset.state || '';
+        const n = id => { const t = (document.getElementById(id)?.textContent || '').trim(); return /^\d+$/.test(t) ? Number(t) : null; };
+        const a = n('ptreGalaxyActivityCount'), ev = n('ptreGalaxyEventCount');
+        const cnt = a != null || ev != null ? ` Depuis l’ouverture de cette page : ${a ?? 0} activité${a > 1 ? 's' : ''} et ${ev ?? 0} événement${ev > 1 ? 's' : ''} de galaxie partagés.` : '';
+        if (pmLoad(EASY_NOKEY, 0)) return { here: true, lvl: 'warn', col: '#ffb547', txt: 'Installé, mais sans clé d’équipe : rien n’est partagé. Ouvre EasyPTRE pour la saisir.' };
+        if (state === 'error') return { here: true, lvl: 'warn', col: '#ffb547', txt: 'Installé, mais il signale une erreur : ouvre EasyPTRE pour la lire.' };
+        if (state === 'update') return { here: true, lvl: 'warn', col: '#ffb547', txt: 'Installé, une mise à jour est disponible.' + cnt };
+        return { here: true, lvl: 'ok', col: '#3fd67a', txt: 'Installé et en état de marche.' + cnt };
+    }
+    /* 1.3.244 (DeftFr) : le voyant vit dans le pied de page du jeu, à côté de « OGNova bêta » ; un clic ouvre EasyPTRE. */
+    function easyPtrePaint() {
+        const v = document.querySelector(`#siteFooter .${NS}-footVer`); if (!v) return;
+        const s = easyPtreState(); if (!s.here) return;
+        let a = document.querySelector(`#siteFooter .${NS}-footEasy`);
+        if (!a) { v.insertAdjacentHTML('beforebegin', `<a href="#" class="${NS}-footEasy" data-easy-menu><i></i>EasyPTRE</a> | `); a = document.querySelector(`#siteFooter .${NS}-footEasy`); }
+        a.style.setProperty('--ob-easy', s.col); a.title = `EasyPTRE : ${s.txt} Clic : l’ouvrir.`;
+    }
+    /* « À ne pas sonder » (rouge) et « espionné récemment » (vert) : EasyPTRE les montre par la bordure de son icône en galaxie. On les note au passage pour la fiche joueur. */
+    function easyHlRead() {
+        const list = document.querySelectorAll('.ptreGalaxyActionBtn[data-player-id]'); if (!list.length) return;
+        const db = pmLoad(EASY_HL_KEY, {}), now = Date.now(); let ch = false;
+        list.forEach(b => {
+            const uid = Number(b.dataset.playerId); if (!(uid > 0)) return;
+            const c = String(b.style.borderColor || b.style.border || '');
+            const st = /red/i.test(c) ? 'dnp' : /green/i.test(c) ? 'hot' : '';
+            if (st) { db[uid] = [st, now]; ch = true; } else if (db[uid]) { delete db[uid]; ch = true; }
+        });
+        if (!ch) return;
+        Object.keys(db).forEach(k => { if (now - db[k][1] > 2 * 3600e3) delete db[k]; });
+        pmSave(EASY_HL_KEY, db);
+    }
+    function easySheetLines(uid, flag) {
+        let out = '';
+        try {
+            easyHlRead();
+            const h = pmLoad(EASY_HL_KEY, {})[Number(uid)];
+            if (h && Date.now() - h[1] < 2 * 3600e3) {
+                const min = Math.max(0, Math.round((Date.now() - h[1]) / 6e4)), age = min < 1 ? 'vu à l’instant' : `vu il y a ${min} min`;
+                out += h[0] === 'dnp' ? `<div class="${NS}-pEasy ${NS}-pEasy-dnp" title="État affiché par EasyPTRE en galaxie (liste « ne pas sonder » de ton équipe PTRE)"><span>À ne pas sonder <small>· équipe PTRE, ${age}</small></span></div>`
+                    : `<div class="${NS}-pEasy ${NS}-pEasy-hot" title="État affiché par EasyPTRE en galaxie : un rapport récent est partagé sur PTRE"><span>Espionné récemment par l’équipe <small>· ${age}</small></span></div>`;
+            }
+            if (flag === 'cible' && easyIcon(uid) && !pmLoad(EASY_TG_KEY, {})[Number(uid)]) out += `<div class="${NS}-pEasy ${NS}-pEasy-tg"><span><a href="#" data-easy-target="${Number(uid)}" title="Ouvre ce joueur dans EasyPTRE et clique son bouton « Ajouter à la liste »">Ajouter aussi aux cibles PTRE de l’équipe</a></span></div>`;
+        } catch { /* rien */ }
+        return out;
+    }
+    /* Relais du clic du joueur vers l'icône d'EasyPTRE en galaxie (sa fenêtre du joueur). */
+    function easyPtreOpen(uid, then) {
+        const ic = easyIcon(uid); const img = ic?.querySelector('img') || ic;
+        if (!img) { shortcutToast('EasyPTRE n’affiche ce joueur qu’en galaxie : ouvre un de ses systèmes.'); return false; }
+        setTimeout(() => { img.click(); if (then) setTimeout(then, 200); }, 0);
+        return true;
+    }
+    /* 1.3.246 (DeftFr) : « Ne pas sonder » et « Cible d'équipe » dans le choix des marques. Ce ne sont pas des marques d'OGNova mais deux gestes relayés à EasyPTRE (ses boutons DNP et « Ajouter à la liste »), visibles quand son icône du joueur est sur la page. */
+    const EASY_ACT_IC = { dnp: '<svg viewBox="0 0 16 16" width="1em" height="1em" style="vertical-align:-.14em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M3.9 3.9l8.2 8.2"/></svg>', tg: '<svg viewBox="0 0 16 16" width="1em" height="1em" style="vertical-align:-.14em" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.5" cy="9.5" r="4"/><path d="M6.5 3.5v2M6.5 13.5v2M.5 9.5h2M10.5 9.5h2M13 1.5v5M10.5 4h5"/></svg>' };
+    /* 1.3.247 (DeftFr, choix « 6 marques + 2 gestes équipe ») : Flotteur et Mineur ne sont plus proposés ; un joueur qui porte déjà l'une d'elles la garde. */
+    const pinChoice = (k, cur) => (k !== 'flotteur' && k !== 'mineur') || k === cur;
+    function easyActs(uid, tag) {
+        if (!easyIcon(uid)) return '';
+        const one = (k, col, t) => tag === 'i' ? `<i class="${NS}-pFlagDot" data-easy-act="${k}|${Number(uid)}" style="--c:${col};color:${col}" title="${t}"><b>${EASY_ACT_IC[k]}</b></i>` : `<b data-easy-act="${k}|${Number(uid)}" style="color:${col}" title="${t}">${EASY_ACT_IC[k]}</b>`;
+        return (tag === 'i' ? '' : `<s style="flex:0 0 1px;align-self:stretch;background:var(--ob-line2);margin:2px 3px"></s>`) + one('dnp', '#ff6b6b', 'Ne pas sonder : prévient ton équipe PTRE (bouton DNP d’EasyPTRE)') + one('tg', '#3fd67a', 'Cible d’équipe : ajoute ce joueur aux cibles PTRE (bouton d’EasyPTRE)');
+    }
+    function easyPtreDnp(uid) {
+        easyPtreOpen(uid, () => {
+            const b = document.getElementById('btnDNP');
+            if (!b) { shortcutToast('EasyPTRE n’a pas proposé son bouton « ne pas sonder » (clé d’équipe ?).'); return; }
+            b.click(); shortcutToast('« Ne pas sonder » demandé à EasyPTRE');
+            const db = pmLoad(EASY_HL_KEY, {}); db[Number(uid)] = ['dnp', Date.now()]; pmSave(EASY_HL_KEY, db);
+        });
+    }
+    document.addEventListener('click', e => {
+        const a = e.target.closest?.('[data-easy-act]'); if (!a) return;
+        e.preventDefault();
+        const [k, uid] = a.dataset.easyAct.split('|'); if (k === 'dnp') easyPtreDnp(uid); else easyPtreTarget(uid);
+    }, true);
+    function easyPtreTarget(uid) {
+        easyPtreOpen(uid, () => {
+            const b = document.getElementById('btnManageList'); const tg = pmLoad(EASY_TG_KEY, {});
+            if (!b) { shortcutToast('EasyPTRE n’a pas proposé sa liste de cibles (clé d’équipe ?).'); return; }
+            if (/ajouter|add|hinzu|añadir|adicionar|aggiungi/i.test(b.textContent || '')) { b.click(); shortcutToast('Ajout aux cibles PTRE demandé à EasyPTRE'); }
+            else shortcutToast('Ce joueur est déjà dans tes cibles PTRE (ou le bouton est dans une autre langue : il est ouvert devant toi).');
+            tg[Number(uid)] = 1; pmSave(EASY_TG_KEY, tg);
+            document.querySelectorAll(`[data-easy-target="${Number(uid)}"]`).forEach(a => a.closest(`.${NS}-pEasy`)?.remove());
+        });
+    }
+    document.addEventListener('click', e => {
+        const o = e.target.closest?.('[data-easy-open]'); if (o) { e.preventDefault(); e.stopPropagation(); easyPtreOpen(o.dataset.easyOpen); return; }
+        const t = e.target.closest?.('[data-easy-target]'); if (t) { e.preventDefault(); e.stopPropagation(); easyPtreTarget(t.dataset.easyTarget); return; }
+        const m = e.target.closest?.('[data-easy-menu]'); if (m) { e.preventDefault(); e.stopPropagation(); const b = document.getElementById('ptreTopRightMenuButton') || document.getElementById('ptreMenuText'); setTimeout(() => b?.click(), 0); }
+    }, true);
+    /* Retour d'envoi : EasyPTRE change l'image de son bouton puis affiche un message de réussite ou d'erreur. On le note pour nos propres boutons. */
+    const easySentAttr = api => { const v = pmLoad(EASY_SENT_KEY, {})[api]; return v ? ` data-easy-ok="1" title="Envoyé à PTRE par EasyPTRE le ${new Date(v).toLocaleString('fr-FR')} · clic : renvoyer"` : ' title="Envoyer ce rapport à PTRE (c’est EasyPTRE qui l’envoie)"'; };
+    function easySentNote(api, ok) {
+        const db = pmLoad(EASY_SENT_KEY, {});
+        if (ok) { db[api] = Date.now(); const ks = Object.keys(db); if (ks.length > 400) ks.sort((a, b) => db[a] - db[b]).slice(0, ks.length - 400).forEach(k => delete db[k]); pmSave(EASY_SENT_KEY, db); }
+        document.querySelectorAll('[data-spy-ptre]').forEach(a => { if (a.dataset.spyPtre !== api) return; a.classList.remove(`${NS}-sent`); a.classList.toggle(`${NS}-ptreOk`, ok); a.classList.toggle(`${NS}-ptreKo`, !ok); if (!ok) a.removeAttribute('data-easy-ok'); a.title = ok ? 'Envoyé à PTRE par EasyPTRE' : 'EasyPTRE a refusé cet envoi : lis son message'; });
+    }
+    function easySentWatch(api, el) {
+        try {
+            const mo = new MutationObserver(() => { mo.disconnect(); const t = [...document.querySelectorAll('#ptreToasts .ptreToast')].pop(); easySentNote(api, !(t && /ptreToast-(error|warning)/.test(t.className))); });
+            mo.observe(el, { attributes: true, attributeFilter: ['src'] }); setTimeout(() => mo.disconnect(), 20000);
+        } catch { /* rien */ }
+    }
+    function easyPtreSend(api, quiet) {
+        const el = api ? document.getElementById(`sendRE-${api}`) : null;
+        if (el) easySentWatch(api, el);
+        if (!el) { if (!quiet) shortcutToast('EasyPTRE n’a pas de bouton pour ce rapport sur cette page : ouvre l’onglet Espionnage des Messages.'); return false; }
+        el.click(); if (!quiet) shortcutToast('Rapport confié à EasyPTRE'); return true;
+    }
+    function easyPtreSendAll(apis) {
+        const list = [...new Set(apis.filter(Boolean))].filter(a => document.getElementById(`sendRE-${a}`));
+        if (!list.length) { shortcutToast('EasyPTRE n’a de bouton pour aucun de ces rapports sur cette page.'); return; }
+        list.forEach((a, i) => setTimeout(() => easyPtreSend(a, true), i * 500));
+        shortcutToast(`${list.length} rapport${list.length > 1 ? 's' : ''} confié${list.length > 1 ? 's' : ''} à EasyPTRE`);
     }
     const ptreMsg = (d, ok) => `PTRE : ${d?.message_verbose || d?.message || (ok ? 'OK' : 'erreur')}`;
     function ptrePostSpyReport(api) {
@@ -11420,10 +11567,169 @@ function ognovaZoomLog(tag, content) {
     const MMO_ICON = '<svg viewBox="0 0 18 14" width="16" height="12" style="vertical-align:-2px" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1v12h16" opacity=".55"/><path d="M3.6 10.2l3.6-3.6 2.6 2.2 5.4-5.6"/><path d="M11.8 3h3.6v3.6"/></svg>';
     function mmoPlayerUrl(uid) { const srv = ptreServer(); const i = mmoLangs().indexOf(srv.lang); return `https://www.mmorpg-stat.eu/0_fiche_joueur.php?pays=${i >= 0 ? i : srv.lang}&ftr=${uid}.dat&univers=_${srv.id}`; }
     function ptreProfileUrl(uid) { const srv = ptreServer(); return `https://ptre.chez.gg/?country=${srv.lang}&univers=${srv.id}&player_id=${uid}`; }
+
+    /* 1.3.226 (DeftFr 2 janv. 2027, demande de ZabOu) : meilleure flotte d'un joueur connue par l'équipe PTRE. Une requête, au clic du joueur
+       seulement ; la flotte s'affiche d'abord, puis « Simuler » l'ouvre dans le simulateur choisi dans les réglages. */
+    function ptreBestList(raw) {
+        let list = raw; if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+        const out = {}; for (const it of Array.isArray(list) ? list : []) { const id = num(it?.ship_type ?? it?.id), n = num(it?.count ?? it?.amount); if (id && n > 0) out[id] = num(out[id]) + n; }
+        return out;
+    }
+    /* 1.3.230, essai (version privée) : même page PTRE sans « noacti », pour apprendre ce que PTRE renvoie sur les activités d'un joueur.
+       Un clic = une requête. On n'affiche que la FORME de la réponse (noms des champs, types, tailles, un extrait), le temps de construire le vrai affichage. */
+    function ptreShape(v, depth = 0) {
+        if (Array.isArray(v)) return `liste de ${v.length}${v.length && depth < 3 ? ` [${ptreShape(v[0], depth + 1)}]` : ''}`;
+        if (v && typeof v === 'object') { const ks = Object.keys(v); return depth < 3 ? `{${ks.slice(0, 14).map(k => `${k}: ${ptreShape(v[k], depth + 1)}`).join(', ')}${ks.length > 14 ? `, … ${ks.length} champs` : ''}}` : `objet de ${ks.length} champs`; }
+        if (typeof v === 'string') { if (v.length > 1 && /^[[{]/.test(v)) { try { return `texte JSON → ${ptreShape(JSON.parse(v), depth + 1)}`; } catch { /* texte simple */ } } return `texte « ${v.slice(0, 24)}${v.length > 24 ? '…' : ''} »`; }
+        return v === null ? 'vide' : `${typeof v === 'number' ? 'nombre' : typeof v} ${String(v).slice(0, 16)}`;
+    }
+    /* 1.3.232 : activités d'un joueur connues de PTRE. Forme vue le 2 janv. 2027 : activity_array = { activity_array: texte JSON → 49 lignes de 2
+       (créneaux de 30 minutes), check_array: idem (relevés faits par l'équipe), nb_activities, nb_imported_activities, max_acti_per_slot, planet_nb }.
+       Une requête au clic. Si la forme change, on retombe sur l'affichage brut de la réponse. */
+    function ptreActiRows(raw) { let v = raw; if (typeof v === 'string') { try { v = JSON.parse(v); } catch { v = []; } } return (Array.isArray(v) ? v : []).filter(r => Array.isArray(r) && r.length >= 2 && r[1] !== '' && Number.isFinite(Number(r[1]))).map(r => [String(r[0]), Number(r[1])]); }
+    function ptreActiProbe(uid, name, out) {
+        if (!out) return; out.hidden = false; out.textContent = 'Lecture chez PTRE…';
+        ptreRequest('oglight_get_player_infos.php', { player_id: uid, pseudo: name }, null, 'GET').then(d => {
+            const a = d?.activity_array || {}, acts = ptreActiRows(a.activity_array), chk = ptreActiRows(a.check_array);
+            try { ptreLog(d?.code, `activités : ${acts.length} créneaux · ex. ${JSON.stringify(acts.slice(0, 2))} / ${JSON.stringify(chk.slice(0, 2))}`.slice(0, 200)); } catch { /* rien */ }
+            if (d?.code != 1 || !acts.length) { out.classList.add(`${NS}-agQuiet`); out.textContent = /not found/i.test(String(d?.message || '')) || d?.code == 31 ? 'PTRE ne connaît pas encore ce joueur : ton équipe n’a partagé ni rapport ni activité sur lui.' : `PTRE n’a pas d’activités pour ce joueur${d?.message_verbose || d?.message ? ` (${String(d.message_verbose || d.message).slice(0, 80)})` : ''}.`; return; }
+            if (acts.length < 12) { const lines = Object.keys(d || {}).filter(k => !['fleet_json', 'top_sr_link', 'top_sr_fleet_points'].includes(k)).map(k => `${k} : ${ptreShape(d[k])}`); out.textContent = `PTRE n’a pas renvoyé d’activités lisibles pour ce joueur.\n${lines.join('\n')}`; return; }
+            /* 1.3.238 : même axe glissant que la grille, l'heure actuelle à droite (quand PTRE renvoie bien 48 créneaux). */
+            if (acts.length === 48) { const k = (actHalf(Math.floor(Date.now() / 18e5)) + 1) % 48, rot = l => l.slice(k).concat(l.slice(0, k)); const a2 = rot(acts); acts.length = 0; acts.push(...a2); if (chk.length === 48) { const c2 = rot(chk); chk.length = 0; chk.push(...c2); } }
+            /* 1.3.241 (DeftFr) : mêmes couleurs que la grille. Rouge = activité vue (hauteur = nombre), vert = relevé sans activité, gris = aucun relevé.
+               Heures en haut, une séparation plus large à chaque heure, colonnes alignées sur la grille du dessous. */
+            const max = Math.max(1, ...acts.map(r => r[1])), n48 = acts.length === 48, ax = n48 ? actAxis() : null;
+            const lab = t => { const m = /^(\d{1,2})\D?(\d{2})?/.exec(t); return m ? `${m[1].padStart(2, '0')}h${m[2] && m[2] !== '00' ? m[2] : ''}` : t; };
+            const tpl = ax ? ax.tpl : `repeat(${acts.length},1fr)`, at = i => ax ? ` style="grid-column:${ax.col[i]};grid-row:1` : ' style="';
+            const bars = acts.map((r, i) => { const c = chk[i]?.[1]; const cls = r[1] > 0 ? 'agHi' : c > 0 ? 'agNo' : 'agVoid'; return `<i class="${NS}-${cls}"${at(i)};height:${r[1] > 0 ? Math.max(8, Math.round(r[1] / max * 100)) : 6}%" title="${esc(lab(r[0]))} : ${r[1] > 0 ? `${fmtFull(r[1])} activité${r[1] > 1 ? 's' : ''}` : c > 0 ? 'aucune activité' : 'aucun relevé'}${c != null ? ` · ${fmtFull(c)} relevé${c > 1 ? 's' : ''} de l’équipe` : ''}"></i>`; }).join('');
+            const step = Math.max(1, Math.round(acts.length / 12)), axis = ax ? ax.html : `<div class="${NS}-agRow ${NS}-agAxis"><b></b><div class="${NS}-agCells" style="grid-template-columns:${tpl}">${acts.map((r, i) => `<span>${i % step === 0 ? esc(lab(r[0])) : ''}</span>`).join('')}</div></div>`;
+            const quiet = acts.map((r, i) => ({ l: r[0], v: r[1], c: chk[i]?.[1] ?? 1 })).filter(x => x.c > 0).sort((x, y) => x.v - y.v).slice(0, 3).map(x => esc(lab(x.l))).join(', ');
+            out.classList.add(`${NS}-pbChartBox`);
+            out.innerHTML = `${axis}<div class="${NS}-agRow"><b>Équipe</b><div class="${NS}-agCells ${NS}-agBars" style="grid-template-columns:${tpl}">${bars}</div></div><p>${num(a.nb_activities) ? `${fmtFull(num(a.nb_activities))} activités` : ''}${num(a.nb_imported_activities) ? ` sur ${fmtFull(num(a.nb_imported_activities))} relevés` : ''}${num(a.planet_nb) ? ` · ${num(a.planet_nb)} planètes` : ''}${quiet ? ` · créneaux les plus calmes : ${quiet}` : ''}. Rouge = activité vue par l’équipe (plus la barre est haute, plus il y en a), vert = relevé sans activité, gris = aucun relevé.</p>`;
+        }).catch(err => { out.textContent = `PTRE injoignable : ${err?.message || err}`; });
+    }
+    /* 1.3.233 (DeftFr, 2 janv. 2027) : historique LOCAL des activités vues en galaxie, planète par planète.
+       Rien n'est lu en arrière-plan : une ligne est notée quand le joueur affiche lui-même un système. Forme : log[uid] = [[créneau, coords, planète, lune], …]
+       créneau = demi-heure depuis 1970 ; activité 2 = moins de 15 min, 1 = 15 à 60 min, 0 = aucune, -1 = pas de lune. 14 jours, 15 000 lignes au plus. */
+    const ACT_LOG_KEY = `${STORE_KEY}:actLog`, ACT_LOG_DAYS = 14, ACT_LOG_MAX = 15000;
+    let actLogMem = null, actLogTimer = 0;
+    const actLogDb = () => (actLogMem ||= pmLoad(ACT_LOG_KEY, {}));
+    const actLevel = v => v == null ? -1 : v === '*' ? 2 : num(v) > 0 && num(v) < 60 ? 1 : 0;
+    function actLogNote(uid, coords, pa, ma, now) {
+        try {
+            const db = actLogDb(), slot = Math.floor(now / 18e5), list = (db[uid] ||= []), a = actLevel(pa), m = actLevel(ma);
+            const prev = list.find(r => r[0] === slot && r[1] === coords);
+            if (prev) { if (a <= prev[2] && m <= prev[3]) return; prev[2] = Math.max(prev[2], a); prev[3] = Math.max(prev[3], m); } else list.push([slot, coords, a, m]);
+            clearTimeout(actLogTimer); actLogTimer = setTimeout(actLogSave, 400);
+        } catch { /* l'historique ne doit jamais gêner la galaxie */ }
+    }
+    function actLogSave() {
+        const db = actLogDb(), min = Math.floor(Date.now() / 18e5) - ACT_LOG_DAYS * 48; let n = 0;
+        for (const uid of Object.keys(db)) { db[uid] = db[uid].filter(r => r[0] >= min); if (!db[uid].length) delete db[uid]; else n += db[uid].length; }
+        if (n > ACT_LOG_MAX) { const all = []; for (const l of Object.values(db)) for (const r of l) all.push(r[0]); all.sort((x, y) => x - y); const cutAt = all[n - ACT_LOG_MAX]; for (const uid of Object.keys(db)) { db[uid] = db[uid].filter(r => r[0] > cutAt); if (!db[uid].length) delete db[uid]; } }
+        pmSave(ACT_LOG_KEY, db);
+    }
+    /* Grille : une ligne par planète ou lune, une case par demi-heure. 1.3.238 (DeftFr) : l'heure actuelle est tout à droite et la grille glisse sur 24 h.
+       Deux vues : « 24 dernières heures » (ce qui a vraiment été vu depuis hier à la même heure) et « Habitudes, 14 jours » (même axe, cases cumulées par heure de la journée). */
+    let actGridMode = '24h';
+    const actHalf = slot => { const d = new Date(slot * 18e5); return d.getHours() * 2 + (d.getMinutes() >= 30 ? 1 : 0); };
+    /* Axe commun aux deux graphiques : 48 demi-heures, maintenant à droite, une piste étroite vide avant chaque heure pleine pour bien séparer les heures. */
+    function actAxis() {
+        const nowSlot = Math.floor(Date.now() / 18e5), first = nowSlot - 47, colH = Array.from({ length: 48 }, (_, i) => actHalf(first + i));
+        const col = [], parts = []; let track = 0;
+        colH.forEach((h, i) => { if (i > 0 && h % 2 === 0) { parts.push('6px'); track++; } parts.push('minmax(0,1fr)'); track++; col.push(track); });
+        const tpl = parts.join(' ');
+        const html = `<div class="${NS}-agRow ${NS}-agAxis"><b></b><div class="${NS}-agCells" style="grid-template-columns:${tpl}">${colH.map((h, i) => h % 2 === 0 && i < 47 ? `<span style="grid-column:${col[i]} / span 2;grid-row:1">${String(h / 2).padStart(2, '0')}h</span>` : '').join('')}<em style="grid-column:${col[47]};grid-row:1">▾</em></div></div>`;
+        return { nowSlot, first, colH, col, tpl, html };
+    }
+    function actGridHtml(uid) {
+        const list = actLogDb()[uid] || [], p = playersDb()[uid] || {}, day = actGridMode === '24h';
+        const ax = actAxis(), { nowSlot, first, colH } = ax; /* colH = demi-heure de la journée de chaque colonne, la dernière = maintenant */
+        const colOfH = {}; colH.forEach((h, i) => { colOfH[h] = i; });
+        const bodies = new Map(); /* clé « coords » ou « coords:m » → 48 cases { n, hi, mid } */
+        const cellOf = (key, c) => { let b = bodies.get(key); if (!b) bodies.set(key, b = Array.from({ length: 48 }, () => ({ n: 0, hi: 0, mid: 0 }))); return b[c]; };
+        let used = 0;
+        for (const [slot, coords, a, m] of list) {
+            const c = day ? slot - first : colOfH[actHalf(slot)];
+            if (c == null || c < 0 || c > 47) continue; used++;
+            const add = (key, v) => { const x = cellOf(key, c); x.n++; if (v === 2) x.hi++; else if (v === 1) x.mid++; };
+            add(coords, a); if (m >= 0) add(`${coords}:m`, m);
+        }
+        const moons = new Set(list.filter(r => r[3] >= 0).map(r => r[1]));
+        const known = [...new Set([...(p.api?.planets || []).map(pl => pl.coords), ...Object.keys(p.planets || {}), ...list.map(r => r[1])])].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+        const tabs = `<div class="${NS}-agTabs"><a href="#" data-acti-mode="24h|${uid}"${day ? ` class="${NS}-on"` : ''}>24 dernières heures</a><a href="#" data-acti-mode="14j|${uid}"${day ? '' : ` class="${NS}-on"`}>Habitudes, 14 jours</a></div>`;
+        if (!known.length) return `${tabs}<div class="${NS}-pbNone">Aucune planète connue pour ce joueur.</div>`;
+        const empty = Array.from({ length: 48 }, () => ({ n: 0, hi: 0, mid: 0 }));
+        const hh = h => `${String(Math.floor(h / 2)).padStart(2, '0')}h${h % 2 ? '30' : '00'}`;
+        const when = i => day && first + i < nowSlot - actHalf(nowSlot) ? `hier ${hh(colH[i])}` : hh(colH[i]);
+        const pos = i => ` style="grid-column:${ax.col[i]};grid-row:1"`;
+        const row = (label, cells) => `<div class="${NS}-agRow"><b>${label}</b><div class="${NS}-agCells" style="grid-template-columns:${ax.tpl}">${cells.map((c, i) => { const now = i === 47 ? ` ${NS}-agNow` : ''; if (!c.n) return `<i${now ? ` class="${now.trim()}"` : ''}${pos(i)} title=""${when(i)} : jamais relevé"></i>`; const cls = c.hi / c.n >= 0.5 ? 'agHi' : (c.hi + c.mid) / c.n >= 0.25 ? 'agMid' : 'agNo'; return `<i class="${NS}-${cls}${now}"${pos(i)} title="${when(i)} : ${c.n} relevé${c.n > 1 ? 's' : ''} · ${c.hi} actif${c.hi > 1 ? 's' : ''} · ${c.mid} entre 15 et 60 min · ${c.n - c.hi - c.mid} sans activité"></i>`; }).join('')}</div></div>`;
+        const rows = known.map(c => row(esc(c), bodies.get(c) || empty) + (moons.has(c) ? row(`${esc(c)} ☾`, bodies.get(`${c}:m`) || empty) : '')).join('');
+        const axis = ax.html;
+        return `${tabs}<div class="${NS}-agGrid">${axis}${rows}</div><p class="${NS}-agLeg"><span><i class="${NS}-agHi"></i>actif (moins de 15 min)</span><span><i class="${NS}-agMid"></i>actif il y a 15 à 60 min</span><span><i class="${NS}-agNo"></i>vu sans activité</span><span><i></i>jamais relevé</span></p><p class="${NS}-agNote">${used ? `${fmtFull(used)} relevé${used > 1 ? 's' : ''} ${day ? 'sur les 24 dernières heures' : 'sur 14 jours'}` : day ? 'Aucun relevé sur les 24 dernières heures' : 'Aucun relevé pour l’instant'} · l’heure actuelle est tout à droite (▾). La grille se remplit quand tu affiches ses systèmes en galaxie (14 jours gardés, sur cet appareil).${day ? '' : ' Une case cumule plusieurs jours : elle est rouge quand le joueur y était actif au moins une fois sur deux.'}</p>`;
+    }
+    function openPlayerActi(uid) {
+        uid = Number(uid); const p = playersDb()[uid] || {}, name = p.api?.name || p.name || '';
+        const box = openModal(`Activités · ${name || `joueur ${uid}`}`, `<div class="${NS}-actiWin">${ptreKey() ? `<h4>PTRE, toute ton équipe <i>total du compte, par heure de la journée</i></h4><div class="${NS}-pbActi ${NS}-agPtre">Lecture chez PTRE…</div>` : ''}<h4>Tes relevés en galaxie <i>planète par planète</i></h4><div data-acti-grid>${actGridHtml(uid)}</div></div>`);
+        if (ptreKey()) ptreActiProbe(uid, name, box.querySelector(`.${NS}-agPtre`));
+    }
+    document.addEventListener('click', e => { const a = e.target.closest?.('[data-acti-mode]'); if (!a) return; e.preventDefault(); e.stopPropagation(); const [mode, uid] = a.dataset.actiMode.split('|'); actGridMode = mode; const g = a.closest('[data-acti-grid]'); if (g) g.innerHTML = actGridHtml(Number(uid)); }, true);
+    document.addEventListener('click', e => { const a = e.target.closest?.('[data-acti-open]'); if (!a) return; e.preventDefault(); e.stopPropagation(); openPlayerActi(a.dataset.actiOpen); }, true);
+    function ptreBestOpen(uid) {
+        const p = playersDb()[uid] || {}, name = p.api?.name || p.name || '', coords = p.api?.planets?.[0]?.coords || Object.keys(p.planets || {}).sort()[0] || '';
+        const title = `Plus grosse flotte connue · ${name || `joueur ${uid}`}`;
+        const box = openModal(title, `<div class="${NS}-empty">Lecture chez PTRE…</div>`);
+        const body = () => box.isConnected ? box.querySelector(`.${NS}-modalBody`) : null;
+        ptreRequest('oglight_get_player_infos.php', { player_id: uid, pseudo: name, noacti: 'yes' }, null, 'GET').then(d => {
+            const el = body(); if (!el) return;
+            if (d?.code != 1) { el.innerHTML = `<div class="${NS}-empty">${d?.code == 31 || /not found/i.test(String(d?.message || '')) ? 'PTRE ne connaît pas encore ce joueur : ton équipe n’a partagé aucun rapport sur lui. Espionne-le et envoie le rapport à PTRE pour le voir ici.' : `PTRE : ${esc(d?.message_verbose || d?.message || 'aucune donnée pour ce joueur')}`}</div>`; return; }
+            const ships = ptreBestList(d.fleet_json), ids = Object.keys(ships).map(Number).sort((a, b) => a - b);
+            const link = /^https:\/\/ptre\.chez\.gg\//.test(String(d.top_sr_link || '')) ? String(d.top_sr_link) : '';
+            const nameOf = id => SHIP_NAMES[id] || { 212: 'Satellite solaire', 217: 'Foreuse' }[id] || String(id);
+            const CIVIL = [202, 203, 208, 209, 210, 212, 217], war = ids.filter(id => !CIVIL.includes(id)), civ = ids.filter(id => CIVIL.includes(id));
+            const cell = id => `<div class="${NS}-pbShip">${shipIcon(id)}<span>${esc(nameOf(id))}</span><b>${fmtFull(ships[id])}</b></div>`;
+            const grp = (lab, list) => list.length ? `<h4>${lab} <i>${fmtFull(list.reduce((t, id) => t + ships[id], 0))}</i></h4><div class="${NS}-pbGrid">${list.map(cell).join('')}</div>` : '';
+            let val = 0; try { const tot = [0, 0, 0]; for (const id of ids) { const c = UNIT_COST[id]; if (c) for (let k = 0; k < 3; k++) tot[k] += num(c[k]) * ships[id]; } val = toMsu(tot, msuRatio()); } catch { val = 0; }
+            const kpi = (lab, v) => `<div class="${NS}-pbKpi"><span>${lab}</span><b>${v}</b></div>`;
+            /* Date du rapport : PTRE ne documente pas ce champ ; on prend le premier champ daté de la réponse s'il y en a un. */
+            /* Champs datés de PTRE (vus le 2 janv. 2027) : top_sr_timestamp = date du rapport de la plus grosse flotte, last_sr_timestamp = dernier rapport reçu. */
+            const tsOf = v => { const t = num(v); return t > 1e9 ? (t < 1e11 ? t * 1000 : t) : 0; };
+            const when = tsOf(d.top_sr_timestamp), last = tsOf(d.last_sr_timestamp);
+            const agoOf = t => { const dd = Math.floor((Date.now() - t) / 864e5); return dd < 1 ? 'aujourd’hui' : dd === 1 ? 'hier' : `il y a ${dd} j`; };
+            const dt = t => `${new Date(t).toLocaleDateString('fr-FR')} à ${new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+            const ago = when ? agoOf(when) : '';
+            /* Tes propres rapports d'espionnage sur ce joueur (lus par OGNova dans tes messages) : la seule source de sa flotte ACTUELLE tant que PTRE ne renvoie que la plus grosse. */
+            const mine = Object.values(spyDb()).filter(r => r && Number(r.uid) === Number(uid) && r.fleet >= 0).sort((a, b) => b.time - a.time).slice(0, 6);
+            const mineHtml = `<h4>Tes rapports d’espionnage <i>${mine.length ? 'du plus récent au plus ancien' : ''}</i></h4>${mine.length ? `<div class="${NS}-pbMine">${mine.map((r, i) => { const u = raidUnits(r.ships), n = Object.values(u).reduce((t, x) => t + x, 0); return `<div><b>${esc(r.coords || '?')}${r.type === 3 ? ' ☾' : ''}</b><span>${dt(r.time)} · ${agoOf(r.time)}</span><span>${n ? `${fmtUnit(n)} vaisseaux` : 'aucune flotte à quai'}</span><a href="#" class="${NS}-pbBtn" data-ptre-mine="${i}">⚔ Simuler</a></div>`; }).join('')}</div>` : `<div class="${NS}-pbNone">Aucun rapport à toi sur ce joueur. Espionne-le depuis la galaxie pour voir sa flotte actuelle ici.</div>`}`;
+            /* Noms des champs reçus (sans leurs valeurs), pour savoir ce que PTRE fournit d'autre : visible dans le diagnostic. */
+            try { ptreLog(d.code, `oglight_get_player_infos.php champs : ${Object.keys(d).join(', ')}`); } catch { /* rien */ }
+            el.innerHTML = `<div class="${NS}-ptreBest">
+                <div class="${NS}-pbKpis">${num(d.top_sr_fleet_points) ? kpi('Points de flotte', fmtUnit(num(d.top_sr_fleet_points))) : ''}${kpi('Vaisseaux', fmtUnit(ids.reduce((t, id) => t + ships[id], 0)))}${val ? kpi('Valeur MSU', fmtUnit(val)) : ''}${when ? kpi('Rapport du', `${new Date(when).toLocaleDateString('fr-FR')} <em>${new Date(when).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · ${ago}</em>`) : ''}</div>
+                <div class="${NS}-pbWarn">Plus grosse flotte que ton équipe ait jamais vue chez ce joueur, pas sa flotte actuelle : elle a pu être détruite depuis. ${last && last > when + 6e4 ? `<b>PTRE a reçu un rapport plus récent, le ${dt(last)}</b> : sa flotte n’est pas fournie ici, ouvre le profil PTRE pour la voir. ` : ''}Vérifie avant d’attaquer.</div>
+                ${mineHtml}<h4>Plus grosse flotte connue de PTRE <i>${when ? `rapport du ${dt(when)}` : ''}</i></h4>
+                ${ids.length ? grp('Combat', war) + grp('Civils', civ) : `<div class="${NS}-empty">Aucun vaisseau dans ce rapport.</div>`}
+                <p class="${NS}-ptreBestA">${ids.length ? `<a href="#" class="${NS}-pbBtn ${NS}-pbMain" data-ptre-best-sim>⚔ Simuler</a>` : ''}${link ? `<a class="${NS}-pbBtn" href="${esc(link)}" target="_blank" rel="noopener">Voir le rapport sur PTRE</a>` : ''}<a class="${NS}-pbBtn" href="${ptreProfileUrl(uid)}" target="_blank" rel="noopener">Profil PTRE</a><small>Source : PTRE, rapports partagés par ton équipe</small></p></div>`;
+            el.querySelectorAll('[data-ptre-mine]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); const r = mine[Number(a.dataset.ptreMine)]; if (!r) return; if (simChoice() === 'ognova') openRaidSim(r); else window.open(simulatorLink('', r.coords, { ships: raidUnits(r.ships), mine: false }), '_blank', 'noopener'); }));
+            el.querySelector('[data-ptre-best-sim]')?.addEventListener('click', e => {
+                e.preventDefault();
+                try {
+                    if (simChoice() === 'ognova') openRaidSim({ id: `ptre:${uid}`, src: 'ptre', uid, name, coords: coords || (myCoordsNow() || []).join(':'), type: 1, time: Date.now(), ships, defs: {}, res: [0, 0, 0], loot: 0, fleet: 1, def: 0 });
+                    else window.open(simulatorLink('', coords, { ships, mine: false }), '_blank', 'noopener');
+                } catch (err) { logError('ptre:simuler', err); }
+            });
+        }).catch(e => { const el = body(); if (el) el.innerHTML = `<div class="${NS}-empty">PTRE : ${esc(e.message)}</div>`; });
+    }
+    document.addEventListener('click', e => { const a = e.target.closest?.('[data-ptre-best]'); if (!a) return; e.preventDefault(); e.stopPropagation(); try { ptreBestOpen(Number(a.getAttribute('data-ptre-best'))); } catch (err) { logError('ptre:meilleure-flotte', err); } }, true);
+    (function installPtreBestCss() { const st = document.createElement('style'); st.textContent = `.${NS}-modalBox:has(.${NS}-ptreBest){width:min(640px,100%)}.${NS}-pbActi{margin-top:10px;padding:8px 10px;background:var(--ob-bg1);border:1px dashed var(--ob-line2);border-radius:7px;white-space:pre-wrap;word-break:break-word;font:11px/1.5 ui-monospace,monospace;color:var(--ob-text2);user-select:text}.${NS}-pbWarn{margin:0 0 8px;padding:6px 10px;border-left:3px solid #e6a05a;background:color-mix(in srgb,#e6a05a 10%,var(--ob-bg1));border-radius:5px;color:var(--ob-text2);font-size:11.5px;line-height:1.45}.${NS}-pbMine{display:grid;gap:4px}.${NS}-pbMine>div{display:grid;grid-template-columns:86px 1fr auto auto;align-items:center;gap:10px;padding:4px 6px 4px 10px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:6px}.${NS}-pbMine b{color:var(--ob-text)}.${NS}-pbMine span{color:var(--ob-text2);font-size:12px}.${NS}-pbMine .${NS}-pbBtn{padding:3px 9px}.${NS}-pbNone{padding:6px 10px;color:var(--ob-dim);font-size:12px;border:1px dashed var(--ob-line2);border-radius:6px}.${NS}-pbChartBox{white-space:normal;font:12px/1.5 var(--ob-font);border-style:solid}.${NS}-pbChartBox h4{margin-top:0}.${NS}-pbChart{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2px;height:84px;align-items:end;border-bottom:1px solid var(--ob-line2)}.${NS}-pbChart i{position:relative;display:block;height:max(2px,var(--h));background:var(--ob-accent);border-radius:2px 2px 0 0;opacity:.85}.${NS}-pbChk{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2px;margin-top:2px}.${NS}-pbChk i{display:block;height:4px;border-radius:1px;background:var(--ob-text2);opacity:calc(.08 + var(--c) * .9)}.${NS}-pbChart i:hover{opacity:1;outline:1px solid var(--ob-text)}.${NS}-pbAxis{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2px;margin-top:2px;color:var(--ob-dim);font-size:10px}.${NS}-pbAxis span{white-space:nowrap;overflow:visible}.${NS}-pbChartBox p{margin:6px 0 0;color:var(--ob-dim);font-size:11px}.${NS}-modalBox:has(.${NS}-actiWin){width:min(820px,100%)}.${NS}-actiWin h4{margin:12px 0 6px;font:600 11px/1.3 var(--ob-font);letter-spacing:.08em;text-transform:uppercase;color:var(--ob-accent)}.${NS}-actiWin h4:first-child{margin-top:0}.${NS}-actiWin h4 i{font-style:normal;color:var(--ob-dim);letter-spacing:0;margin-left:6px;text-transform:none}.${NS}-agPtre{margin-top:0}.${NS}-agGrid{overflow-x:auto}.${NS}-agRow{display:flex;align-items:center;margin-bottom:2px;min-width:560px}.${NS}-agRow>b{flex:0 0 84px;font-weight:600;font-size:12px;color:var(--ob-text);white-space:nowrap}.${NS}-agCells{flex:1;display:grid;grid-template-columns:repeat(48,1fr);gap:2px}.${NS}-agCells i{display:block;height:15px;border-radius:2px;border:1px dashed var(--ob-line);box-sizing:border-box}:is(.${NS}-agCells,.${NS}-agLeg) i:is(.${NS}-agHi,.${NS}-agMid,.${NS}-agNo){border:0}.${NS}-agCells{column-gap:2px}.${NS}-agHi{background:#e0573f}.${NS}-agMid{background:#d8a23a}.${NS}-agNo{background:#1f4a36}.${NS}-agCells i:hover{outline:1px solid var(--ob-text)}.${NS}-agAxis .${NS}-agCells span{font-size:10px;color:var(--ob-text2);white-space:nowrap;border-left:1px solid var(--ob-line2);padding-left:2px;line-height:12px}.${NS}-agAxis .${NS}-agCells em{position:static;font-style:normal;font-size:10px;color:var(--ob-accent);text-align:center}.${NS}-agBars{height:56px;align-items:end;border-bottom:1px solid var(--ob-line2)}.${NS}-agBars i{height:auto;border:0;border-radius:2px 2px 0 0}.${NS}-agCells i.${NS}-agVoid{background:#3a464c;border:0}.${NS}-agPtre{padding:8px 0 8px 0;border:0;background:none}.${NS}-agPtre p{padding:0}.${NS}-agTabs{display:flex;gap:4px;margin:0 0 8px}.${NS}-agTabs a{padding:3px 10px;border:1px solid var(--ob-line2);border-radius:7px;font-size:12px;color:var(--ob-text2)!important;text-decoration:none!important}.${NS}-agTabs a.${NS}-on{border-color:var(--ob-accent);color:var(--ob-accent)!important}.${NS}-agCells i.${NS}-agNow{box-shadow:inset 0 0 0 1px var(--ob-accent)}.${NS}-agAxis{position:relative}.${NS}-agAxis em{position:absolute;right:0;top:0;font-style:normal;font-size:10px;color:var(--ob-accent)}.${NS}-agAxis span{font-size:10px;color:var(--ob-dim);white-space:nowrap}.${NS}-agLeg{display:flex;flex-wrap:wrap;gap:4px 14px;margin:8px 0 0;font-size:11px;color:var(--ob-text2)}.${NS}-agLeg i{display:inline-block;width:12px;height:12px;border-radius:2px;border:1px dashed var(--ob-line2);box-sizing:border-box;vertical-align:-2px;margin-right:4px}.${NS}-agNote{margin:6px 0 0;font-size:11px;color:var(--ob-dim)}.${NS}-agQuiet{font:12px/1.5 var(--ob-font);color:var(--ob-dim);white-space:normal}.${NS}-pbKpis{display:flex;gap:8px;margin-bottom:10px}.${NS}-pbKpi{flex:1;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:8px;padding:7px 10px}.${NS}-pbKpi span{display:block;font-size:11px;color:var(--ob-dim)}.${NS}-pbKpi b{font-size:16px;color:var(--ob-text)}.${NS}-pbKpi b{white-space:nowrap}.${NS}-pbKpi small{display:inline}.${NS}-pbKpi em{display:block;font-style:normal;font-size:11px;font-weight:400;color:var(--ob-dim)}
+    .${NS}-ptreBest h4{margin:10px 0 5px;font:600 11px/1.3 var(--ob-font);letter-spacing:.08em;text-transform:uppercase;color:var(--ob-accent)}.${NS}-ptreBest h4 i{font-style:normal;color:var(--ob-dim);letter-spacing:0;margin-left:6px}
+    .${NS}-pbGrid{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px}.${NS}-pbShip{display:flex;align-items:center;gap:8px;min-width:0;padding:3px 8px 3px 3px;background:var(--ob-bg1);border:1px solid var(--ob-line);border-radius:6px}.${NS}-pbShip .${NS}-shipIcon{flex:0 0 auto}.${NS}-pbShip span:not(.${NS}-shipIcon){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ob-text2)}.${NS}-pbShip b{color:var(--ob-text);font-variant-numeric:tabular-nums}
+    .${NS}-ptreBestA{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 0}.${NS}-ptreBestA small{margin-left:auto;color:var(--ob-dim);font-size:11px}.${NS}-pbBtn{display:inline-block;padding:5px 12px;border:1px solid var(--ob-line2);border-radius:7px;background:var(--ob-bg1);color:var(--ob-text2)!important;text-decoration:none!important;font-size:12px}.${NS}-pbBtn:hover{border-color:var(--ob-accent);color:var(--ob-accent)!important}.${NS}-pbMain{border-color:var(--ob-accent);color:var(--ob-accent)!important;background:color-mix(in srgb,var(--ob-accent) 12%,var(--ob-bg1))}
+    @media (max-width:520px){.${NS}-pbGrid{grid-template-columns:1fr}}`; (document.head || document.documentElement).appendChild(st); })();
     // Galaxie : positions (changements de propriétaire / lune) et activités des joueurs épinglés, construites AVANT la mise à jour
     // de notre base (il faut l'ancien propriétaire).
     function ptreGalaxy(sys, g, s, db) {
-        const key = ptreKey(); if (!key || settings().ptreGalaxy === false) return;
+        return; /* 1.3.239 : envoi galaxie confié à EasyPTRE */
+        const key = ptreKey(); if (!key || settings().ptreGalaxy === false) return; // eslint-disable-line no-unreachable
         const now = Date.now(); const positions = {}, activities = {};
         const ownerOf = coords => Object.entries(db).find(([, p]) => p.planets?.[coords]);
         for (const line of sys.galaxyContent || []) {
@@ -11455,7 +11761,8 @@ function ognovaZoomLog(tag, content) {
     const PTRE_COUNTER_KEY = `${STORE_KEY}:ptreCounter`;
     const ptreCounterDone = new Set(pmLoad(PTRE_COUNTER_KEY, []));
     function ptreCounterSpy(id, d) {
-        const key = ptreKey(); if (!key) return;
+        return; /* 1.3.239 : envoi confié à EasyPTRE */
+        const key = ptreKey(); if (!key) return; // eslint-disable-line no-unreachable
         const uid = num(d.rawSourceplayerid); const [g, s, p] = String(d.rawSourceplanetcoordinates || '').split(':').map(Number); if (!uid || !g) return;
         const sig = `${uid}|${g}:${s}:${p}|${d.rawTimestamp || d.rawDatetime || id}`;
         if (ptreCounterDone.has(sig)) return;
@@ -11551,13 +11858,32 @@ function ognovaZoomLog(tag, content) {
             return r;
         }
     }
+    /* 1.3.219 (DeftFr) : vrai tant que la dernière liste de messages demandée par le jeu est la corbeille. */
+    let spyTrashView = false;
+    safe('espionnage : vue corbeille', () => { try { window.$?.(document).on('ajaxSend', (ev, xhr, st) => { try {
+        const u = String(st?.url || ''); if (!u.includes('getMessagesList')) return;
+        const q = u + '&' + (typeof st.data === 'string' ? st.data : JSON.stringify(st.data || ''));
+        spyTrashView = /showTrash"?[=:]"?(true|1)/.test(q);
+    } catch (err) { /* rien */ } }); } catch (e) { /* pas de jQuery */ } });
+    /* 1.3.220 (DeftFr, vu sur Orion) : un rapport qui n'est plus dans la boîte (effacé ailleurs, purgé) sort du tableau.
+       On ne juge que la plage d'identifiants de la page affichée de l'onglet Espionnage, hors corbeille. */
+    function spyPrune() {
+        const om = window.ogame?.messages; if (!om || spyTrashView || om.activeShowTrash || num(om.activeSubTab) !== 20) return;
+        const ids = [...document.querySelectorAll('.msg[data-msg-id]')].map(m => num(m.getAttribute('data-msg-id'))).filter(Boolean);
+        const cp = num(om.currentPage) || 1, pc = num(om.pageCount) || 1;
+        if (!ids.length && !(cp <= 1 && pc <= 1)) return;
+        const hi = cp <= 1 ? Infinity : Math.max(...ids), lo = cp >= pc ? -Infinity : Math.min(...ids), here = new Set(ids);
+        const db = pmLoad(SPY_KEY, {}); let ch = false;
+        Object.keys(db).forEach(id => { const n = num(id); if (n >= lo && n <= hi && !here.has(n)) { delete db[id]; ch = true; } });
+        if (ch) pmSave(SPY_KEY, db);
+    }
     function readSpyReports(root) {
         const me = Number(document.querySelector('meta[name="ogame-player-id"]')?.content);
         const db = spyDb();
         let changed = false;
         root.querySelectorAll('.msg[data-msg-id]').forEach(m => {
             const id = m.getAttribute('data-msg-id');
-            if (m.querySelector('.msgRestoreBtn')) { if (db[id]) { delete db[id]; changed = true; } return; } // 1.3.150 : message dans la corbeille
+            if (spyTrashView || m.querySelector('.msgRestoreBtn')) { if (db[id]) { delete db[id]; changed = true; } return; } // 1.3.150 : message dans la corbeille ; 1.3.219 : corbeille reconnue par la requête du jeu
             const d = m.querySelector('.rawMessageData')?.dataset;
             if (!d || d.rawCoordinates == null || d.rawLoot == null) return;
             const prev = db[id];
@@ -11683,11 +12009,11 @@ function ognovaZoomLog(tag, content) {
                 <td class="${NS}-sLoot ${NS}-sGauge" style="--sp:${Math.max(0.02, Math.min(1, num(val(r)) / lootMax)).toFixed(3)}" title="${esc(`Butin 1re vague (${Math.round(r.loot * 100)} %) : ${fmtFull(r.res[0] * r.loot)} / ${fmtFull(r.res[1] * r.loot)} / ${fmtFull(r.res[2] * r.loot)}\nVagues : ${waves.map(fmtUnit).join(' · ').replace(/<[^>]+>/g, '')}`)}"><a href="${location.origin}/game/index.php?page=ajax&component=messagedetails&messageId=${esc(r.id)}" data-spy-open="${esc(r.id)}">${fmtUnit(val(r))}</a></td>
                 <td class="${r.fleet > 0 ? NS + '-sWarn' : ''}">${hidden(r.fleet)}</td>
                 <td class="${r.def > 0 ? NS + '-sWarn' : ''}">${hidden(r.def)}</td>
-                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}" title="Simuler le combat (simulateur OGNova)">▶</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}" title="Envoyer ce rapport à PTRE${ptreKey() ? '' : ' (clé d’équipe à saisir dans Réglages › Données)'}">${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
+                <td class="${NS}-sActions"><a href="#" data-spy-more="${esc(r.id)}" class="${open ? NS + '-on' : ''}" title="Plus de vagues : butin et vaisseaux par vague">…</a><a href="${spyAttackHref(r, 0)}" title="Attaquer (page Flotte : cible et mission, sans vaisseau présélectionné)">⚔</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}" title="Simuler le combat (simulateur OGNova)">▶</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener" title="Simuler le combat">▶</a>` : ''}${r.api ? `<a href="#" class="${NS}-sPtre" data-spy-ptre="${esc(r.api)}"${easySentAttr(r.api)}>${PTRE_ICON}</a>` : ''}<a href="#" data-spy-del="${esc(r.id)}" title="Supprimer ce rapport">✕</a>${r.attacking ? `<i title="Une de tes flottes est déjà en route">➶</i>` : ''}</td>
             </tr>${wavesHtml}`;
         }).join('');
         return `<div class="${NS}-spy"><table class="${NS}-table ${NS}-spyTable"><thead><tr>${th('n', '#', 'ordre')}${th('time', 'âge')}${th('activity', '*', 'activité')}<th>type</th>${th('coords', 'coord.')}${th('name', 'joueur')}${th('loot', useMsu ? 'MSU' : 'ress.', 'butin de la première vague (clic sur le total : MSU / ressources)')}${th('fleet', 'flotte')}${th('def', 'déf.')}<th></th></tr></thead>
-            <tbody>${rows}</tbody><tfoot><tr><td colspan="6"><span data-spy-sum>${sum.n} rapport${sum.n > 1 ? 's' : ''} · ${resIcon('m')} ${fmtUnit(sum.m)} ${resIcon('c')} ${fmtUnit(sum.c)} ${resIcon('d')} ${fmtUnit(sum.d)}</span><span data-spy-sumsep> · </span><a href="#" data-spy-del-all title="Supprimer tous les rapports listés (deux clics)">tout supprimer</a>${PTRE_OFF ? '' : ` · <a href="#" data-spy-ptre-all title="Envoyer tous les rapports listés à PTRE">tout → PTRE</a>`} · <a href="#" data-spy-rules title="Ignorer ou mettre en valeur des rapports selon un seuil">règles${spyRules().length ? ` (${spyRules().length})` : ''}</a>${ignored ? ` · <a href="#" data-spy-ignored>${showIgnored ? 'masquer' : 'afficher'} ${ignored} ignoré${ignored > 1 ? 's' : ''}</a>` : ''}</td><td class="${NS}-sLoot"><b data-spy-msu title="${useMsu ? 'Afficher les ressources' : 'Afficher les MSU'}">${fmtUnit(sum.loot)}</b></td><td colspan="3"></td></tr></tfoot></table></div>`;
+            <tbody>${rows}</tbody><tfoot><tr><td colspan="6"><span data-spy-sum>${sum.n} rapport${sum.n > 1 ? 's' : ''} · ${resIcon('m')} ${fmtUnit(sum.m)} ${resIcon('c')} ${fmtUnit(sum.c)} ${resIcon('d')} ${fmtUnit(sum.d)}</span><span data-spy-sumsep> · </span><a href="#" data-spy-del-all title="Supprimer tous les rapports listés (deux clics)">tout supprimer</a><span data-easy-only> · <a href="#" data-spy-ptre-all title="Confier à EasyPTRE tous les rapports listés présents sur cette page">tout → PTRE</a></span> · <a href="#" data-spy-rules title="Ignorer ou mettre en valeur des rapports selon un seuil">règles${spyRules().length ? ` (${spyRules().length})` : ''}</a>${ignored ? ` · <a href="#" data-spy-ignored>${showIgnored ? 'masquer' : 'afficher'} ${ignored} ignoré${ignored > 1 ? 's' : ''}</a>` : ''}</td><td class="${NS}-sLoot"><b data-spy-msu title="${useMsu ? 'Afficher les ressources' : 'Afficher les MSU'}">${fmtUnit(sum.loot)}</b></td><td colspan="3"></td></tr></tfoot></table></div>`;
     }
     // Capacité du vaisseau de fret par défaut : relevée sur la page Flotte (fleetDispatcher), sinon valeurs de base.
     const CARGO_BASE = { 202: 5000, 203: 25000, 209: 20000, 210: 5, 219: 10000 };
@@ -11723,8 +12049,8 @@ function ognovaZoomLog(tag, content) {
             const op = e.target.closest('[data-spy-open]');
             if (op) { e.preventDefault(); const link = document.querySelector(`.msg[data-msg-id="${op.dataset.spyOpen}"] message-footer-details a, .msg[data-msg-id="${op.dataset.spyOpen}"] .msg_actions a.overlay`); if (link) setTimeout(() => link.click(), 0); /* hors de notre gestionnaire, sinon le jeu n'ouvre rien */ else if (typeof window.openOverlay === 'function') window.openOverlay(op.getAttribute('href'), { title: 'Plus de détails' }); else location.href = op.getAttribute('href'); return; }
             const pt = e.target.closest('[data-spy-ptre]');
-            if (pt) { e.preventDefault(); pt.textContent = '…'; ptrePostSpyReport(pt.dataset.spyPtre).then(ok => { pt.textContent = ok ? '✓' : 'PTRE'; }); return; }
-            if (e.target.closest('[data-spy-ptre-all]')) { e.preventDefault(); ptrePostSpyReports([...table.querySelectorAll('tr[data-spy-id] [data-spy-ptre]')].map(a => a.dataset.spyPtre)); return; }
+            if (pt) { e.preventDefault(); if (easyPtreSend(pt.dataset.spyPtre)) pt.classList.add(`${NS}-sent`); return; }
+            if (e.target.closest('[data-spy-ptre-all]')) { e.preventDefault(); easyPtreSendAll([...table.querySelectorAll('tr[data-spy-id] [data-spy-ptre]')].map(a => a.dataset.spyPtre)); return; }
             const more = e.target.closest('[data-spy-more]');
             if (more) { e.preventDefault(); const id = more.dataset.spyMore; if (spyOpenIds.has(id)) spyOpenIds.delete(id); else spyOpenIds.add(id); renderSpyTable(); return; }
             if (e.target.closest('[data-spy-ignored]')) { e.preventDefault(); const st = uiState(); st.spyShowIgnored = !st.spyShowIgnored; localStorage.setItem(UI_KEY, JSON.stringify(st)); renderSpyTable(); return; }
@@ -11907,7 +12233,7 @@ function ognovaZoomLog(tag, content) {
         const title = `<a href="#" class="${NS}-gName" data-uid="${r.uid}" data-tip-card="${r.uid}">${esc(r.name || '?')}</a>${r.ally ? `<span class="${NS}-mAlly">[${esc(r.ally)}]</span>` : ''}${f ? `<span class="${NS}-mFlag" style="color:${f[1]};border-color:${f[1]}">${f[0]} ${esc(f[2])}</span>` : ''}${st ? `<span class="${NS}-mFlag" style="color:${st[1]};border-color:${st[1]}">${esc(st[0])}</span>` : ''}<small>· ${r.type === 3 ? 'lune' : 'planète'} ${esc(r.coords)} · activité ${r.activity >= 60 ? '> 60 min' : `${r.activity} min`}${r.attacking ? ' · <b>attaque en cours</b>' : ''}</small>${tokens}`;
         const kv = `<div class="${NS}-mKv"><span>Butin ${Math.round(r.loot * 100)} % <b>${fmt(wave)}</b></span><span title="${esc(ships || 'aucun vaisseau vu')}">Flotte <b${r.fleet > 0 ? ` class="${NS}-mO"` : ''}>${fleetTxt}</b></span><span title="${esc(defs || 'aucune défense vue')}">Défense <b${r.def > 0 ? ` class="${NS}-mO"` : ''}>${defTxt}</b></span>${tech ? `<span>Technos <b>${tech}</b></span>` : ''}<span title="${esc(`${fmtFull(nOther)} ${shipAbbr(otherId)} · vaisseau choisi dans les réglages`)}">Vaisseaux <b>${fmtFull(nShip)} ${shipAbbr(shipId)}</b></span></div>`;
         const meter = `<div class="${NS}-mMeter"><i style="width:${r.res[0] / tot * 100}%;background:var(--ob-metal)"></i><i style="width:${r.res[1] / tot * 100}%;background:var(--ob-crystal)"></i><i style="width:${r.res[2] / tot * 100}%;background:var(--ob-deut)"></i></div>`;
-        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}">⚔ Simuler</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api && !PTRE_OFF ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}">PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
+        const acts = `<a class="ogGains-sumP ${NS}-mP" href="${spyAttackHref(r, nShip)}">⚔ Attaquer avec ${fmtFull(nShip)} ${shipAbbr(shipId)}</a>${simChoice() === 'ognova' ? `<a href="#" data-raid-sim="${esc(r.id)}">⚔ Simuler</a>` : r.api ? `<a href="${simulatorLink(r.api, r.coords)}" target="_blank" rel="noopener">⚔ Simuler</a>` : ''}${r.api ? `<a href="#" class="${NS}-mPtre" data-spy-ptre="${esc(r.api)}"${easySentAttr(r.api)}>PTRE</a>` : ''}${r.uid ? `<a href="${mmoPlayerUrl(r.uid)}" target="_blank" rel="noopener" title="Statistiques et suivi du joueur">${MMO_ICON} MMORPG-stat</a>` : ''}<a href="/game/index.php?page=ingame&component=galaxy&galaxy=${g}&system=${s}">◎ Galaxie</a>`;
         return sumCard({ kind: 'spy', title, res: resList({ m: r.res[0], c: r.res[1], d: r.res[2] }), total: tot, rows: [kv, meter], actions: acts }, '🔭', `${NS}-mOk`);
     }
     function counterSpyCardHtml(d, text, msgId, head) {
@@ -12075,7 +12401,7 @@ function ognovaZoomLog(tag, content) {
         if ((new URLSearchParams(location.search)).get('component') !== 'messages') return;
         const scan = () => { try { readSpyReports(document); const html = (window.ogame?.messages?.content || []).join(''); if (html) readSpyReports(new DOMParser().parseFromString(html, 'text/html')); } catch (e) { logError('espionnage', e); } renderSpyTable(); try { pmNoteSpied(document); const h2 = (window.ogame?.messages?.content || []).join(''); if (h2) pmNoteSpied(new DOMParser().parseFromString(h2, 'text/html')); } catch (e) { logError('espionné', e); } };
         setTimeout(scan, 600);
-        try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (String(st?.url || '').includes('getMessagesList')) setTimeout(scan, 120); }); } catch { /* pas de jQuery */ }
+        try { window.$?.(document).on('ajaxSuccess', (ev, xhr, st) => { if (String(st?.url || '').includes('getMessagesList')) setTimeout(() => { try { spyPrune(); } catch (e) { logError('espionnage : tri', e); } scan(); }, 120); }); } catch { /* pas de jQuery */ }
     }
     const SPY_CSS = `
     .${NS}-spy{margin:0 0 10px;padding:4px;box-sizing:border-box;width:100%;max-width:100%;overflow-x:auto;border-radius:var(--ob-rs);background:var(--ob-bg1);border:1px solid var(--ob-line);color:var(--ob-text2);font:10.5px var(--ob-font)}.${NS}-spy .${NS}-spyTable{box-sizing:border-box;padding:3px 4px;width:100%;border-collapse:collapse}.${NS}-spyTable td,.${NS}-spyTable th{white-space:nowrap}.${NS}-spyTable .${NS}-sName{max-width:90px;overflow:hidden;text-overflow:ellipsis}.${NS}-sActions a{margin:0 1px}
@@ -12254,10 +12580,10 @@ function ognovaZoomLog(tag, content) {
         document.querySelector(`.${NS}-tagPick`)?.remove();
         const pick = document.createElement('div');
         pick.className = `${NS}-tagPick ${NS}-pinPick`;
-        pick.innerHTML = Object.entries(PIN_FLAGS).map(([k, [g, c, l]]) => `<b data-flag="${k}" style="color:${c}" title="${l}">${g}</b>`).join('') + `<b data-flag="" title="retirer">✕</b>`;
+        pick.innerHTML = Object.entries(PIN_FLAGS).filter(([k]) => pinChoice(k, pinFlagOf(el.dataset.pinFlag))).map(([k, [g, c, l]]) => `<b data-flag="${k}" style="color:${c}" title="${l}">${g}</b>`).join('') + easyActs(el.dataset.pinFlag, 'b') + `<b data-flag="" title="retirer">✕</b>`;
         const r = el.getBoundingClientRect();
-        pick.style.left = `${Math.min(window.innerWidth - 260, r.left + window.scrollX)}px`; pick.style.top = `${r.bottom + window.scrollY + 4}px`;
-        pick.addEventListener('click', e => { const b = e.target.closest('[data-flag]'); if (!b) return; e.preventDefault(); e.stopPropagation(); setPinFlag(el.dataset.pinFlag, b.dataset.flag); pick.remove(); });
+        pick.style.left = `${Math.min(window.innerWidth - 330, r.left + window.scrollX)}px`; pick.style.top = `${r.bottom + window.scrollY + 4}px`;
+        pick.addEventListener('click', e => { if (e.target.closest('[data-easy-act]')) { setTimeout(() => pick.remove(), 0); return; } const b = e.target.closest('[data-flag]'); if (!b) return; e.preventDefault(); e.stopPropagation(); setPinFlag(el.dataset.pinFlag, b.dataset.flag); pick.remove(); });
         document.body.appendChild(pick);
         setTimeout(() => document.addEventListener('click', function off(e) { if (!pick.contains(e.target)) { pick.remove(); document.removeEventListener('click', off); } }), 0);
     }
@@ -14064,6 +14390,13 @@ function ognovaZoomLog(tag, content) {
         f.refresh?.(); f.focusSubmitFleet1?.();
         return true;
     }
+    /* 1.3.223 (DeftFr) : un seul envoi par page. Après un envoi réussi le jeu recharge la page ; un second envoi parti de l'ancienne page
+       (Entrée répétée) pendant le passage à l'astre suivant partait du NOUVEL astre vers l'ancienne cible. */
+    let fleetSentAt = 0;
+    safe('flotte : envoi unique', () => { try { window.$?.(document)
+        .on('ajaxSuccess', (ev, xhr, s) => { try { if (!/sendFleet/i.test(String(s?.url || ''))) return; const r = JSON.parse(xhr.responseText || '{}'); if (r && r.success === true) fleetSentAt = Date.now(); } catch (e) { /* réponse non JSON */ } })
+        .on('ajaxSend', (ev, xhr, s) => { try { if (fleetSentAt && /sendFleet/i.test(String(s?.url || '')) && /component=fleetdispatch/.test(location.search)) { xhr.abort(); shortcutToast('Flotte déjà envoyée : second envoi annulé, la page se recharge'); } } catch (e) { /* rien */ } });
+    } catch (e) { /* pas de jQuery */ } });
     function exchStop(msg) {
         exchSave({ active: false, idx: -1, model: null, paused: 0, pending: false });
         // Après les autres écoutes de l'envoi, qui viennent peut-être de mémoriser cette dernière expédition.
@@ -15400,7 +15733,7 @@ function ognovaZoomLog(tag, content) {
         const aBase = simBonus(), dBase = raidFoePct(r);
         const row = (id, attr, n, extra, side) => `<div class="${NS}-rsRow"><span>${id < 400 ? shipIcon(id) : ''}${esc(names(id))}</span>${extra}<input type="text" inputmode="numeric" ${attr}="${id}" value="${fmtFull(n)}"></div>`;
         const html = `<div class="${NS}-rs">
-            <div class="${NS}-rsTop">${pill(`Rapport ${r.coords}${r.type === 3 ? ' (lune)' : ''} · ${r.name || '?'} · ${spyAge(r.time)}`)}<span data-rs-bonus></span>${hiddenRep ? `<span class="${NS}-rsPill ${NS}-rsWarn">Flotte ou défense non visible dans ce rapport</span>` : ''}<span class="${NS}-rsUnit"><a href="#" data-rs-unit="1">MSU</a> / <a href="#" data-rs-unit="0">Ressources</a></span></div>
+            <div class="${NS}-rsTop">${pill(r.src === 'ptre' ? `Plus grosse flotte connue (PTRE) · ${r.name || '?'}` : `Rapport ${r.coords}${r.type === 3 ? ' (lune)' : ''} · ${r.name || '?'} · ${spyAge(r.time)}`)}<span data-rs-bonus></span>${hiddenRep ? `<span class="${NS}-rsPill ${NS}-rsWarn">Flotte ou défense non visible dans ce rapport</span>` : ''}<span class="${NS}-rsUnit"><a href="#" data-rs-unit="1">MSU</a> / <a href="#" data-rs-unit="0">Ressources</a></span></div>
             <div class="${NS}-rsCols">
                 <div class="${NS}-rsCol"><h4>Attaquant${me ? ` · depuis ${esc(me.join(':'))}` : ''}<span class="${NS}-rsSrc"><a href="#" data-rs-src="1" class="${raidSimAll ? NS + '-on' : ''}" title="Vaisseaux de tous tes astres (flottes en vol non comptées)">Compte</a> / <a href="#" data-rs-src="0" class="${raidSimAll ? '' : NS + '-on'}" title="Vaisseaux posés sur l’astre courant">Astre courant</a></span></h4>
                     <div class="${NS}-rsPills">${techIn('a', my)}${CLASS_LABEL[cls] ? pill(CLASS_LABEL[cls]) : ''}<a href="#" class="${NS}-rsPill ${NS}-rsLfBtn" data-rs-lfopen="a" title="Voir et modifier les bonus de formes de vie de chaque vaisseau">Bonus FdV ✎</a></div>
@@ -18027,6 +18360,7 @@ function ognovaZoomLog(tag, content) {
     const NEWS_SEEN_KEY = `${NS}:newsSeen`;
     // Types : new (Nouveauté), imp (Amélioration), fix (Correctif). Les versions les plus récentes en premier.
     const CHANGELOG = [
+        ['Bêta 1.3.247', '02/01/2027', [['new', 'Fiche joueur : fenêtre « Activités ». OGNova garde 14 jours des activités que tu vois en galaxie et les montre dans une grille, une ligne par planète ou lune, les heures en haut, l’heure actuelle à droite. Deux vues : « 24 dernières heures » et « Habitudes, 14 jours ». Rien n’est lu en arrière-plan.'], ['new', 'EasyPTRE : OGNova n’envoie rien à PTRE lui-même, c’est EasyPTRE (le script officiel de PTRE) qui partage avec ton équipe. OGNova y relie ses boutons : bouton PTRE du tableau d’espionnage et « tout → PTRE » (vert quand EasyPTRE confirme), voyant d’état en bas de page, « à ne pas sonder » et « espionné récemment par l’équipe » sur la fiche joueur, bouton « Ouvrir dans EasyPTRE ». OGNova lit seulement ce qu’EasyPTRE affiche sur la page.'], ['new', 'Marques : six marques proposées (Allié, Cible, Menace, Farm, À surveiller, Commerce), suivies en galaxie de deux gestes d’équipe EasyPTRE, « Ne pas sonder » et « Cible d’équipe ». Flotteur et Mineur ne sont plus proposées ; les joueurs qui les portent déjà les gardent.'], ['imp', 'Fiche joueur : rubrique « Outils » sous le nombre de planètes (profil PTRE, Activités, MMORPG-stat, EasyPTRE).'], ['imp', 'Paramètres : rubrique « Outils » avec EasyPTRE (bouton d’installation), le choix du simulateur et celui du convertisseur de combat. La clé d’équipe PTRE n’est plus demandée.'], ['fix', 'Flotte : une fois la flotte partie, un second envoi depuis la même page est annulé (une expédition pouvait partir de l’astre suivant vers le système de l’astre précédent).'], ['fix', 'Tableau d’espionnage : les rapports effacés ou purgés sortent du tableau, et ouvrir la corbeille ne les y remet plus.'], ['fix', 'Actualiser : une tuile en « erreur au scan » repasse à jour dès que tu as ouvert la page concernée. Menu des planètes : le retour d’une flotte remet la pastille d’activité à zéro.'], ['fix', 'Affichage : barre de touches centrée sur la page Galaxie au téléphone.']]],
         ['Bêta 1.3.218', '31/12/2026', [['imp', 'Téléphone : la barre de touches est centrée sur toutes les pages, touche Entrée comprise']]],
         ['Bêta 1.3.217', '31/12/2026', [['fix', 'Dock spatial : les vaisseaux récupérés sont comptés au bilan d’après le détail du dock, même sans message « Épave créée » lu.'], ['fix', 'Affichage : sur la page Flotte, le nombre de vaisseaux gardés par le limiteur ne recouvre plus la quantité du vaisseau ; sur téléphone, hors galaxie, les touches I et O reviennent sur une seule rangée avec les autres.']]],
         ['Bêta 1.3.214', '31/12/2026', [['new', 'Diagnostic : bouton « Envoyer sur Discord » dans Réglages › Données, le fichier part directement dans le salon des diagnostics.'], ['imp', 'Todolist : l’envoi respecte le limiteur de l’astre de départ (planète ou lune), ressources et vaisseaux ; les ressources gardées par le limiteur sur l’astre qui reçoit ne sont plus déduites du besoin à envoyer.'], ['imp', 'Todolist : total de vaisseaux ou nombre de niveaux à côté du nom de chaque technologie, et case « Total » métal, cristal et deutérium après les niveaux.'], ['imp', 'Convertisseur de combat et simulateurs externes : la page s’ouvre dans la langue d’affichage de ton jeu, sinon en anglais.'], ['imp', 'Téléphone : touches de navigation de la galaxie rangées en croix comme les flèches d’un clavier, astre précédent au-dessus du suivant.'], ['imp', 'Scanner d’anomalies : le niveau « Si lithium en trop » devient « À prendre », en vert.'], ['fix', 'Durées de plus d’une semaine (bâtiments, recherches, formes de vie, vaisseaux) : la semaine n’est plus lue comme une seconde.'], ['fix', 'Vaisseaux et défenses : la saisie du nombre et « Répéter × » sont limités à 99 999 unités par commande, la limite du jeu.'], ['fix', 'Téléphone, « Garder le zoom » : le gros zoom en haut à gauche au chargement venait d’un étalonnage faussé, il est maintenant lu sur l’appareil.'], ['fix', 'Affichage : séparateur de milliers toujours visible dans le champ « Nombre » des vaisseaux et défenses ; sur téléphone avec la page zoomée, les info-bulles et les fenêtres du jeu (phalange…) s’ouvrent dans la zone visible.']]],

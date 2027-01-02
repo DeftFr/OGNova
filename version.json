@@ -1,5 +1,5 @@
 {
-  "version": "1.3.218",
+  "version": "1.3.247",
   "versions": [
     "1.2.0",
     "1.2.1",
@@ -28,9 +28,14 @@
     "1.3.192",
     "1.3.214",
     "1.3.217",
-    "1.3.218"
+    "1.3.218",
+    "1.3.247"
   ],
   "notes": [
-    "Téléphone : barre de touches centrée sur toutes les pages"
+    "Fiche joueur : fenêtre Activités (grille planète par planète, 24 h glissantes)",
+    "EasyPTRE relié à OGNova : envoi des rapports, voyant d’état, ne pas sonder, cible d’équipe",
+    "Marques simplifiées et rubrique Outils",
+    "Paramètres : rubrique Outils, bouton Installer EasyPTRE",
+    "Corrections : flotte, tableau d’espionnage, Actualiser, affichage"
   ]
 }
